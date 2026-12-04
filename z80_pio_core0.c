@@ -1,103 +1,121 @@
-#include <stdio.h>
-#include <stdint.h>
+
 #include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 
-#include "pico/stdlib.h"
 #include "pico/multicore.h"
+#include "pico/stdlib.h"
 
-#include "hardware/pio.h"
 #include "hardware/clocks.h"
+#include "hardware/pio.h"
+#include "hardware/sync.h"
 
-#include "z80_rp2350a.pio.h"
 #include "z80_clk.h"
-
-//
-// PIO初期化
-//
+#include "z80_rp2350a.pio.h"
 
 //
 // Z80 GPIO assignment
 //
 
-#define PIN_D0      16u
+#define PIN_D0 16u
+#define PIN_IORQ 24u
+#define PIN_RD 25u
+#define PIN_WR 26u
+#define PIN_WAIT 27u
+#define PIN_RESET 28u
 
-#define PIN_IORQ    24u
-#define PIN_RD      25u
-#define PIN_WR      26u
-#define PIN_WAIT    27u
-#define PIN_RESET   28u
+#define Z80_DATA_MASK (0xFFu << PIN_D0)
 
 //
 // Initial development configuration
 //
 
-#define Z80_USE_TEST_PIN    1
+#define Z80_USE_TEST_PIN 1
 
 #if Z80_USE_TEST_PIN
-#define PIN_TEST            15u
-#define Z80_ADDRESS_MASK    0x7FFFu
-#define TOGGLE()   gpio_xor_mask(1u<<PIN_TEST)
-#define TEST_SET() gpio_set_mask(1u<<PIN_TEST) 
-#define TEST_CLR() gpio_clr_mask(1u<<PIN_TEST) 
+
+#define PIN_TEST 15u
+#define Z80_ADDRESS_MASK 0x7FFFu
+
+#define TOGGLE() gpio_xor_mask(1u << PIN_TEST)
+#define TEST_SET() gpio_set_mask(1u << PIN_TEST)
+#define TEST_CLR() gpio_clr_mask(1u << PIN_TEST)
+
 #else
-#define Z80_ADDRESS_MASK    0xFFFFu
-#define TOGGLE()   ((void)0)
+
+#define Z80_ADDRESS_MASK 0xFFFFu
+
+#define TOGGLE() ((void)0)
 #define TEST_SET() ((void)0)
 #define TEST_CLR() ((void)0)
+
 #endif
 
 //
-// Initial Z80 clock frequency
+// Z80 clock configuration
 //
 
-//
-// STEP 0.5 test mode
-//
-
-#define Z80_CLK_TEST_CONTINUOUS    0
-#define Z80_CLK_TEST_START_STOP    1
-
-//
-// Select test mode.
-//
-
-#define Z80_CLK_TEST_MODE \
-    Z80_CLK_TEST_CONTINUOUS
-
-//
-// Initial clock frequency.
-//
-
-#define Z80_INITIAL_CLK_HZ         18750000u
-
-//
-// Start/stop test interval.
-//
-
-#define Z80_CLK_TEST_ON_US         100u
-#define Z80_CLK_TEST_OFF_US        100u
-
-#define Z80_CLK_TEST_MODE Z80_CLK_TEST_START_STOP
-
+#define Z80_INITIAL_CLK_HZ 100000u
+#define Z80_RESET_HOLD_US 1000u
 
 //
 // Z80 main memory
-// 64KiB, 16-bit alignment
+// Reserved for STEP 4 and later.
 //
 
 _Alignas(2) uint8_t mem[65536];
 
 //
-// Initial GPIO configuration
-//
-// PIOを起動する前の安全なGPIO状態を設定する。
+// PIO state machine assignment
 //
 
-static void z80_gpio_init(void)
-{
+#define SM_DIR_LOW 0u
+#define SM_DIR_HIGH 1u
+#define SM_DATA_OUT 2u
+
+#define SM_CYCLE_DETECT 0u
+#define SM_WAITGEN 1u
+
+#define PIO0_SM_MASK 0x07u
+#define PIO1_SM_MASK 0x03u
+
+//
+// PIO program offsets
+//
+
+static uint off_pindirs;
+static uint off_data_out;
+static uint off_cycle_detect;
+static uint off_waitgen;
+
+static bool pio_initialized = false;
+
+//
+// Z80 bus cycle
+//
+// bit 0: IORQ#
+// bit 1: RD#
+// bit 2: WR#
+//
+
+#define Z80_CYCLE_INVALID0 0u
+#define Z80_CYCLE_INVALID1 1u
+#define Z80_CYCLE_IO_WRITE 2u
+#define Z80_CYCLE_MEM_WRITE 3u
+#define Z80_CYCLE_IO_READ 4u
+#define Z80_CYCLE_MEM_READ 5u
+#define Z80_CYCLE_IO_PENDING 6u
+#define Z80_CYCLE_IDLE 7u
+
+//
+// Initial GPIO configuration
+//
+
+static void z80_gpio_init(void) {
+
     //
     // RESET# assert
-    // 最初にZ80をRESET状態にする。
     //
 
     gpio_init(PIN_RESET);
@@ -106,7 +124,6 @@ static void z80_gpio_init(void)
 
     //
     // CLK: Low
-    // 後でCore1がPWM機能に切り替える。
     //
 
     gpio_init(Z80_CLK_PIN);
@@ -122,23 +139,29 @@ static void z80_gpio_init(void)
     gpio_set_dir(PIN_WAIT, GPIO_OUT);
 
     //
-    // Address bus
-    // Data bus
-    // IORQ#, RD#, WR#
-    //
-    // GP0 - GP26
+    // Address, data and control bus
     //
 
     for (uint pin = 0; pin <= PIN_WR; pin++) {
-
         gpio_init(pin);
         gpio_set_dir(pin, GPIO_IN);
         gpio_disable_pulls(pin);
     }
 
     //
-    // TEST pin
+    // Control signal pull-ups
     //
+
+    gpio_pull_up(PIN_IORQ);
+    gpio_pull_up(PIN_RD);
+    gpio_pull_up(PIN_WR);
+
+    //
+    // Restore normal RD input.
+    // No STEP 2 input override.
+    //
+
+    gpio_set_inover(PIN_RD, GPIO_OVERRIDE_NORMAL);
 
 #if Z80_USE_TEST_PIN
 
@@ -148,336 +171,440 @@ static void z80_gpio_init(void)
 #endif
 }
 
-void z80_pio_init(void)
-{
+//
+// PIO reset
+//
+// Preconditions:
+//   Z80 RESET asserted.
+//   Z80 CLK stopped.
+//   No concurrent PIO access.
+//
+
+void z80_pio_reset(void) {
+
     PIO p0 = pio0;
     PIO p1 = pio1;
 
-    uint off_pindirs;
-    uint off_data_out;
-
-    uint off_cycle_detect;
-    uint off_waitgen;
-
-    //
-    // --------------------------------------------------
-    // GPIO function select
-    // --------------------------------------------------
-    //
-
-    for(int gpio=16; gpio<=27; gpio++) {
-        pio_gpio_init(p0, gpio);
-        pio_gpio_init(p1, gpio);
+    if (!pio_initialized) {
+        panic("PIO not initialized");
     }
 
     //
-    // --------------------------------------------------
-    // load programs
-    // --------------------------------------------------
+    // Data bus: temporarily return to SIO input.
     //
 
-    off_pindirs =      pio_add_program(p0, &set_pindirs_program);
-    off_data_out =     pio_add_program(p0, &data_out_program);
-    off_cycle_detect = pio_add_program(p1, &cycle_detect_program);
-    off_waitgen =      pio_add_program(p1, &waitgen_program);
-
-    //
-    // ==================================================
-    // PIO0 SM0
-    // set_pindirs
-    // IN: RD, count 1
-    // GPIO16-19
-    // ==================================================
-    //
-
-    for (int pin = 16; pin < 24; pin += 4) {
-        // pin = 16 and 20
-        pio_sm_config c = 
-            set_pindirs_program_get_default_config(off_pindirs);
-        sm_config_set_in_pins(&c, PIN_RD);
-        sm_config_set_sideset_pins(&c, pin);
-        pio_sm_set_consecutive_pindirs(p0, 0, pin, 4, true);
-        pio_sm_init(p0, 0, off_pindirs, &c);
-        pio_sm_set_enabled(p0, 0, true);
-    }
-
-    //
-    // ==================================================
-    // PIO0 SM1
-    // set_pindirs
-    // GPIO20-23
-    // ==================================================
-    //
-
-    {
-        pio_sm_config c =
-            set_pindirs_program_get_default_config(off_pindirs);
-        sm_config_set_in_pins(&c, PIN_RD);
-        sm_config_set_sideset_pins(&c, 20);
-        pio_sm_set_consecutive_pindirs(p0, 1, 20, 4, true);
-        pio_sm_init(p0, 1, off_pindirs, &c);
-        pio_sm_set_enabled(p0, 1, true);
-    }
-
-    //
-    // ==================================================
-    // PIO0 SM2
-    // data_out
-    // GPIO16-23
-    // ==================================================
-    //
-
-    {
-        pio_sm_config c =
-            data_out_program_get_default_config(off_data_out);
-        sm_config_set_out_pins(&c, PIN_D0, 8);
-        sm_config_set_out_shift(&c, false, true, 8);        // autopull==true, 
-                                                            //  so need not pull in PIO machine code
-        pio_sm_set_consecutive_pindirs(p0, 2, PIN_D0, 8, true);
-        pio_sm_init(p0, 2, off_data_out, &c);
-        pio_sm_set_enabled(p0, 2, true);
-    }
-
-    //
-    // ==================================================
-    // PIO1 SM0
-    // cycle_detect
-    // GPIO24-26
-    // ==================================================
-    //
-
-    {
-        pio_sm_config c =
-            cycle_detect_program_get_default_config(off_cycle_detect);
-        sm_config_set_in_pins(&c, PIN_IORQ);
-        sm_config_set_in_pin_count(&c, 3);
-        sm_config_set_in_shift(&c, false, true, 3);
-        pio_sm_init(p1, 0, off_cycle_detect, &c);
-        pio_sm_set_enabled(p1, 0, true);
-    }
-
-    //
-    // ==================================================
-    // PIO1 SM1
-    // waitgen
-    // IN: IORQ, count: 1
-    // SET: WAIT, count 1
-    // ==================================================
-    //
-
-    {
-        pio_sm_config c = 
-            waitgen_program_get_default_config(off_waitgen);
-        sm_config_set_in_pins(&c, PIN_IORQ);
-        sm_config_set_in_pin_count(&c, 1);
-        sm_config_set_set_pins(&c, PIN_WAIT, 1);
-        pio_sm_set_consecutive_pindirs(p1, 1, PIN_WAIT, 1, true);
-        pio_sm_init(p1, 1, off_waitgen, &c);
-        pio_sm_set_enabled(p1, 1, true);
+    for (uint pin = PIN_D0; pin < PIN_D0 + 8u; pin++) {
+        gpio_set_dir(pin, GPIO_IN);
+        gpio_set_function(pin, GPIO_FUNC_SIO);
     }
 
     //
     // WAIT# idle = High
     //
 
-    pio_sm_exec(p1, 1, pio_encode_set(pio_pins, 1));
+    gpio_put(PIN_WAIT, 1);
+    gpio_set_dir(PIN_WAIT, GPIO_OUT);
+    gpio_set_function(PIN_WAIT, GPIO_FUNC_SIO);
+
+    //
+    // Stop all state machines.
+    //
+
+    pio_set_sm_mask_enabled(p0, PIO0_SM_MASK, false);
+    pio_set_sm_mask_enabled(p1, PIO1_SM_MASK, false);
+
+    //
+    // PIO0 SM0 / SM1
+    // Data bus direction control
+    //
+
+    for (uint sm = SM_DIR_LOW; sm <= SM_DIR_HIGH; sm++) {
+
+        uint pin = PIN_D0 + sm * 4u;
+
+        pio_sm_config c =
+            set_pindirs_program_get_default_config(off_pindirs);
+
+        sm_config_set_in_pins(&c, PIN_RD);
+        sm_config_set_in_pin_count(&c, 1);
+        sm_config_set_sideset_pins(&c, pin);
+        sm_config_set_clkdiv(&c, 1.0f);
+
+        //
+        // Initial PC = 1: Hi-Z
+        //
+
+        pio_sm_init(p0, sm, off_pindirs + 1u, &c);
+
+        pio_sm_set_consecutive_pindirs(
+            p0, sm, pin, 4, false);
+    }
+
+    //
+    // PIO0 SM2
+    // Data output
+    //
+
+    {
+        pio_sm_config c =
+            data_out_program_get_default_config(off_data_out);
+
+        sm_config_set_out_pins(&c, PIN_D0, 8);
+        sm_config_set_out_shift(&c, true, true, 8);
+        sm_config_set_clkdiv(&c, 1.0f);
+
+        pio_sm_init(p0, SM_DATA_OUT, off_data_out, &c);
+
+        //
+        // Initial output latch = 0x00
+        //
+
+        pio_sm_set_pins_with_mask(
+            p0, SM_DATA_OUT, 0u, Z80_DATA_MASK);
+    }
+
+    //
+    // PIO1 SM0
+    // I/O cycle detection
+    //
+
+    {
+        pio_sm_config c =
+            cycle_detect_program_get_default_config(
+                off_cycle_detect);
+
+        sm_config_set_in_pins(&c, PIN_IORQ);
+        sm_config_set_in_pin_count(&c, 1);
+        sm_config_set_in_shift(&c, false, true, 1);
+        sm_config_set_clkdiv(&c, 1.0f);
+
+        pio_sm_init(
+            p1, SM_CYCLE_DETECT, off_cycle_detect, &c);
+    }
+
+    //
+    // PIO1 SM1
+    // WAIT generation
+    //
+
+    {
+        pio_sm_config c =
+            waitgen_program_get_default_config(off_waitgen);
+
+        sm_config_set_in_pins(&c, PIN_IORQ);
+        sm_config_set_in_pin_count(&c, 1);
+        sm_config_set_set_pins(&c, PIN_WAIT, 1);
+        sm_config_set_clkdiv(&c, 1.0f);
+
+        pio_sm_init(p1, SM_WAITGEN, off_waitgen, &c);
+
+        pio_sm_exec(
+            p1, SM_WAITGEN,
+            pio_encode_set(pio_pins, 1));
+
+        pio_sm_set_consecutive_pindirs(
+            p1, SM_WAITGEN, PIN_WAIT, 1, true);
+    }
+
+    //
+    // Clear all FIFOs.
+    //
+
+    for (uint sm = 0; sm < 3u; sm++) {
+        pio_sm_clear_fifos(p0, sm);
+    }
+
+    for (uint sm = 0; sm < 2u; sm++) {
+        pio_sm_clear_fifos(p1, sm);
+    }
+
+    //
+    // GPIO function select
+    //
+
+    for (uint pin = PIN_D0; pin < PIN_D0 + 8u; pin++) {
+        pio_gpio_init(p0, pin);
+    }
+
+    // pio_gpio_init(p1, PIN_WAIT);
+
+    //
+    // Synchronous SM start
+    //
+
+    pio_enable_sm_mask_in_sync(p0, PIO0_SM_MASK);
+    // pio_enable_sm_mask_in_sync(p1, PIO1_SM_MASK);
 }
 
 //
-// core1 のメインループ
-// この関数からリターンしない。
+// PIO initialization
 //
-// Core1 entry
+
+void z80_pio_init(void) {
+
+    PIO p0 = pio0;
+    PIO p1 = pio1;
+
+    if (pio_initialized) {
+        panic("PIO already initialized");
+    }
+
+    //
+    // Claim state machines.
+    //
+
+    pio_sm_claim(p0, SM_DIR_LOW);
+    pio_sm_claim(p0, SM_DIR_HIGH);
+    pio_sm_claim(p0, SM_DATA_OUT);
+
+    pio_sm_claim(p1, SM_CYCLE_DETECT);
+    pio_sm_claim(p1, SM_WAITGEN);
+
+    //
+    // Load PIO programs.
+    //
+
+    off_pindirs =
+        pio_add_program(p0, &set_pindirs_program);
+
+    off_data_out =
+        pio_add_program(p0, &data_out_program);
+
+    off_cycle_detect =
+        pio_add_program(p1, &cycle_detect_program);
+
+    off_waitgen =
+        pio_add_program(p1, &waitgen_program);
+
+    //
+    // set_pindirs requires origin 0.
+    //
+
+    if (off_pindirs != 0u) {
+        panic("Invalid set_pindirs offset");
+    }
+
+    pio_initialized = true;
+
+    z80_pio_reset();
+
+    printf("PIO0 set_pindirs : %u\n", off_pindirs);
+    printf("PIO0 data_out    : %u\n", off_data_out);
+    printf("PIO1 cycle_detect: %u\n", off_cycle_detect);
+    printf("PIO1 waitgen     : %u\n", off_waitgen);
+
+    printf("PIO initialized\n");
+}
+
 //
-// STEP 0.5: Z80 clock generator test
+// Z80 bus access helpers
 //
-// この関数からリターンしない。
+
+static inline uint32_t z80_get_cycle(uint32_t pins) {
+    return (pins >> PIN_IORQ) & 7u;
+}
+
+static inline uint16_t z80_get_address(uint32_t pins) {
+    return (uint16_t)(pins & Z80_ADDRESS_MASK);
+}
+
+static inline void z80_data_out(uint8_t data) {
+    pio_sm_put_blocking(
+        pio0, SM_DATA_OUT, (uint32_t)data);
+}
+
 //
+// STEP 3: Z80 bus loop
+//
+// Every memory read returns 0x00 (NOP).
+//
+// TEST High: memory read detected.
+// TEST Low : memory read finished.
+//
+
+static void __time_critical_func(z80_bus_loop)(void) {
+
+    while (true) {
+
+        uint32_t pins = gpio_get_all();
+
+        switch (z80_get_cycle(pins)) {
+
+        case Z80_CYCLE_MEM_READ:
+
+            TEST_SET();
+
+            //
+            // STEP 3: Always return NOP.
+            //
+
+            z80_data_out(0x00u);
+
+            //
+            // Wait until RD# is negated.
+            // Process each read cycle only once.
+            //
+
+            while (!(gpio_get_all() & (1u << PIN_RD))) {
+                tight_loop_contents();
+            }
+
+            TEST_CLR();
+
+            break;
+
+        case Z80_CYCLE_IDLE:
+        case Z80_CYCLE_IO_PENDING:
+
+            break;
+
+        default:
+
+            //
+            // Unexpected cycle.
+            //
+            // STEP 3 does not support memory writes
+            // or I/O accesses.
+            //
+            // Assert RESET# and stop bus processing.
+            //
+
+            gpio_put(PIN_RESET, 0);
+
+            TEST_CLR();
+
+            return;
+        }
+    }
+}
 
 //
 // Core1 entry
 //
-// STEP 0.5: Z80 clock generator test
-//
-// この関数からリターンしない。
+// STEP 3: Z80 NOP execution test
 //
 
-__attribute__((noinline))
-void __time_critical_func(z80_core1_entry)(void)
-{
+__attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
+
     //
     // Core1 takes over RESET control.
     //
 
     gpio_put(PIN_RESET, 0);
 
+    TEST_CLR();
+
     //
-    // Initialize Z80 clock generator.
+    // Initialize clock generator.
     //
 
     z80_clk_init();
 
-    printf("Z80 CLK initialized\n");
-
-    printf("Z80 CLK requested: %" PRIu32 " Hz\n",
-           (uint32_t)Z80_INITIAL_CLK_HZ);
-
-    printf("Z80 RESET remains asserted\n");
-
-
-#if Z80_CLK_TEST_MODE == Z80_CLK_TEST_CONTINUOUS
-
     //
-    // STEP 0.5-1 / STEP 0.5-2
-    //
-    // Continuous clock generation test.
+    // Ensure the initial data output is NOP.
     //
 
-    printf("CLK test mode: CONTINUOUS\n");
+    z80_data_out(0x00u);
 
-#if Z80_USE_TEST_PIN
-    gpio_put(PIN_TEST, 1);
-#endif
+    busy_wait_us_32(10u);
 
-    uint32_t freq =
-        z80_clk_start(Z80_INITIAL_CLK_HZ);
+    printf("\n");
+    printf("================================\n");
+    printf("STEP 3: Z80 NOP execution test\n");
+    printf("================================\n");
 
-#if Z80_USE_TEST_PIN
-    gpio_put(PIN_TEST, 0);
-#endif
-
-    if (freq == 0) {
-
-        printf("ERROR: Z80 CLK start failed\n");
-
-    } else {
-
-        printf("Z80 CLK actual: %" PRIu32 " Hz\n",
-               freq);
-
-        printf("Z80 CLK running\n");
-    }
-
-
-#elif Z80_CLK_TEST_MODE == Z80_CLK_TEST_START_STOP
+    printf("Z80 RESET: asserted\n");
 
     //
-    // STEP 0.5-3
-    //
-    // Glitchless start/stop test.
-    //
-
-    printf("CLK test mode: START/STOP\n");
-
-    printf("ON interval : %u us\n",
-           Z80_CLK_TEST_ON_US);
-
-    printf("OFF interval: %u us\n",
-           Z80_CLK_TEST_OFF_US);
-
-    //
-    // Check actual frequency once.
+    // Start Z80 clock with RESET asserted.
     //
 
     uint32_t freq =
         z80_clk_start(Z80_INITIAL_CLK_HZ);
 
-    if (freq == 0) {
+    if (freq == 0u) {
 
-        printf("ERROR: Z80 CLK start failed\n");
+        printf("Z80 CLK start failed\n");
 
-        goto test_end;
-    }
-
-    if (!z80_clk_stop()) {
-
-        printf("ERROR: Z80 CLK stop failed\n");
-
-        goto test_end;
-    }
-
-    printf("Z80 CLK actual: %" PRIu32 " Hz\n",
-           freq);
-
-    printf("Start/stop test running\n");
-
-    //
-    // Repeat start/stop sequence.
-    //
-    // No printf during normal measurement.
-    //
-
-    while (true) {
-
-        //
-        // CLK start
-        //
-
-#if Z80_USE_TEST_PIN
-        gpio_put(PIN_TEST, 1);
-#endif
-
-        freq = z80_clk_start(
-            Z80_INITIAL_CLK_HZ);
-
-#if Z80_USE_TEST_PIN
-        gpio_put(PIN_TEST, 0);
-#endif
-
-        if (freq == 0) {
-
-            printf("ERROR: Z80 CLK start failed\n");
-
-            break;
+        while (true) {
+            tight_loop_contents();
         }
-
-        //
-        // Clock running interval.
-        //
-
-        busy_wait_us_32(Z80_CLK_TEST_ON_US);
-
-        //
-        // CLK stop
-        //
-
-#if Z80_USE_TEST_PIN
-        gpio_put(PIN_TEST, 1);
-#endif
-
-        bool success = z80_clk_stop();
-
-#if Z80_USE_TEST_PIN
-        gpio_put(PIN_TEST, 0);
-#endif
-
-        if (!success) {
-
-            printf("ERROR: Z80 CLK stop failed\n");
-
-            break;
-        }
-
-        //
-        // Clock stopped interval.
-        //
-
-        busy_wait_us_32(Z80_CLK_TEST_OFF_US);
     }
 
-test_end:
-
-#else
-
-#error Invalid Z80_CLK_TEST_MODE
-
-#endif
+    printf("Z80 CLK: %" PRIu32 " Hz\n", freq);
 
     //
-    // Keep RESET asserted.
+    // Hold RESET for sufficient clock cycles.
     //
-    // Never return from Core1 entry.
+
+    busy_wait_us_32(Z80_RESET_HOLD_US);
+
     //
+    // RD#, WR#, IORQ# must be inactive.
+    //
+
+    uint32_t pins = gpio_get_all();
+
+    if (z80_get_cycle(pins) != Z80_CYCLE_IDLE) {
+
+        printf("ERROR: Z80 bus not idle during RESET\n");
+        printf("GPIO=%08" PRIX32 "\n", pins);
+
+        z80_clk_stop();
+
+        while (true) {
+            tight_loop_contents();
+        }
+    }
+
+    printf("Z80 bus idle: OK\n");
+    printf("Z80 data output: 00 (NOP)\n");
+    printf("Release RESET and enter bus loop\n");
+
+    //
+    // Disable Core1 interrupts.
+    //
+
+    uint32_t irq_state =
+        save_and_disable_interrupts();
+
+    // Before RESET deasserted, WAIT signal check
+    if (!gpio_get(PIN_WAIT)) {
+        printf("ERROR: WAIT# is Low during RESET\n");
+        z80_clk_stop();
+        while (true) {
+            tight_loop_contents();
+        }
+    }
+    //
+    // Release Z80 RESET#.
+    //
+
+    gpio_put(PIN_RESET, 1);
+
+    //
+    // Z80 execution starts.
+    //
+
+    z80_bus_loop();
+
+    //
+    // Unexpected bus cycle.
+    // RESET is already asserted.
+    //
+    // Keep CLK running long enough for Z80 reset.
+    //
+
+    busy_wait_us_32(Z80_RESET_HOLD_US);
+
+    bool stopped = z80_clk_stop();
+
+    restore_interrupts(irq_state);
+
+    printf("ERROR: Unexpected Z80 bus cycle\n");
+    printf("Z80 RESET: asserted\n");
+    printf("Z80 CLK stop: %s\n",
+           stopped ? "OK" : "FAIL");
 
     while (true) {
         tight_loop_contents();
@@ -488,52 +615,38 @@ test_end:
 // Core0 main
 //
 
-int main(void)
-{
+int main(void) {
+
     //
-    // Z80 GPIO initial configuration
+    // Establish safe GPIO states first.
     //
 
     z80_gpio_init();
-
-    //
-    // Standard I/O
-    //
 
     stdio_init_all();
 
     sleep_ms(1000);
 
     printf("\n");
-    printf("Z80 RP2350A project\n");
-    printf("STEP 0.5: CLK generator test\n");
+    printf("z80_pio_core0\n");
+    printf("STEP 3: Z80 memory read test\n");
 
     printf("clk_sys: %" PRIu32 " Hz\n",
            clock_get_hz(clk_sys));
 
     //
-    // PIO initialization
-    //
-    // STEP 1まで実行しない。
+    // Initialize PIO before launching Core1.
     //
 
-    // z80_pio_init();
-
-    //
-    // Start Core1
-    //
+    z80_pio_init();
 
     multicore_launch_core1(z80_core1_entry);
 
     //
-    // Core0 main loop
-    //
-    // 将来、この位置にCDC/QMIの
-    // ポーリング処理を実装する。
+    // Core0 is idle in STEP 3.
     //
 
     while (true) {
         tight_loop_contents();
     }
 }
-
