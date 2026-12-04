@@ -1,0 +1,88 @@
+
+;
+; Copyright (c) 2020 Raspberry Pi (Trading) Ltd.
+;
+; SPDX-License-Identifier: BSD-3-Clause
+;
+
+;
+; set_pindirs
+;
+; PIO0 SM0: D0-D3
+; PIO0 SM1: D4-D7
+;
+; IN: RD#, count 1
+; SIDESET: PINDIRS, count 4
+;
+; RD# = 0 : OUTPUT
+; RD# = 1 : Hi-Z
+;
+; Initial PC = 1
+;
+
+.program set_pindirs
+.origin 0
+.side_set 4 pindirs
+.wrap_target
+    mov pc, pins side 0xf
+    mov pc, pins side 0x0
+.wrap
+
+
+;
+; data_out
+;
+; PIO0 SM2
+; OUT: D0-D7, count 8
+;
+; Shift right
+; Autopull enabled
+; Pull threshold = 8
+;
+
+.program data_out
+.wrap_target
+    out pins, 8
+.wrap
+
+
+;
+; cycle_detect
+;
+; PIO1 SM0
+; IN: IORQ#, count 1
+;
+; Autopush enabled
+; Push threshold = 1
+;
+; Notify Core1 of an I/O cycle.
+; RD#/WR# qualification is performed by Core1.
+;
+
+.program cycle_detect
+.wrap_target
+    wait 0 pin 0
+    in pins, 1
+    wait 1 pin 0
+.wrap
+
+
+;
+; waitgen
+;
+; PIO1 SM1
+; IN: IORQ#, count 1
+; SET: WAIT#, count 1
+;
+; Assert WAIT# automatically.
+; Wait for a release command from Core1.
+;
+
+.program waitgen
+.wrap_target
+    wait 0 pin 0
+    set pins, 0
+    pull block
+    set pins, 1
+    wait 1 pin 0
+.wrap

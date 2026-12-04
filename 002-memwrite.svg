@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="720" height="280"
+     viewBox="0 0 720 280">
+
+  <rect width="720" height="280" fill="white"/>
+
+  <g font-family="sans-serif"
+     font-size="13" fill="#222">
+    <text x="10" y="35">CLK</text>
+    <text x="10" y="70">/IORQ</text>
+    <text x="10" y="105">/WR</text>
+    <text x="10" y="140">ADDRESS</text>
+    <text x="10" y="175">DATA</text>
+    <text x="10" y="210">RP2350方向</text>
+  </g>
+
+  <g stroke="#222" stroke-width="1.5"
+     fill="none" stroke-linejoin="round">
+
+    <!-- CLK -->
+    <path d="M110 40
+             V20 H160 V40 H210
+             V20 H260 V40 H310
+             V20 H360 V40 H410
+             V20 H460 V40 H510
+             V20 H560 V40 H610
+             V20 H660 V40 H700"/>
+
+    <!-- /IORQ -->
+    <path d="M110 55 H700"/>
+
+    <!-- /WR -->
+    <path d="M110 90 H260 V110
+             H610 V90 H700"
+          stroke="#008080" stroke-width="2"/>
+
+    <!-- ADDRESS -->
+    <path d="M110 135 H150
+             L160 125 H620 L630 135 H700
+             M150 135
+             L160 145 H620 L630 135"/>
+
+    <!-- DATA -->
+    <path d="M110 170 H210
+             L220 160 H620 L630 170 H700
+             M210 170
+             L220 180 H620 L630 170"
+          stroke="#008080"/>
+
+    <!-- RP2350 data bus direction -->
+    <rect x="110" y="192"
+          width="590" height="23"
+          fill="#eeeeee"/>
+
+    <!-- Timing markers -->
+    <path d="M260 115 V232
+             M460 150 V232
+             M610 115 V232"
+          stroke="#888"
+          stroke-dasharray="4 4"/>
+
+    <!-- Time axis -->
+    <path d="M110 265 H700
+             L692 261
+             M700 265 L692 269"/>
+  </g>
+
+  <g font-family="sans-serif"
+     font-size="12" fill="#222"
+     text-anchor="middle">
+
+    <text x="390" y="139">address</text>
+    <text x="420" y="174">Z80 write data</text>
+    <text x="405" y="208">Hi-Z（入力状態）</text>
+
+    <text x="260" y="247">WRITE開始</text>
+    <text x="460" y="247">Core1による取り込み</text>
+    <text x="610" y="247">WRITE終了</text>
+
+    <text x="685" y="257">t</text>
+  </g>
+</svg>
