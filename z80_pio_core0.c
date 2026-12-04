@@ -1,8 +1,10 @@
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
@@ -65,6 +67,83 @@
 //
 
 _Alignas(2) uint8_t mem[65536];
+
+//
+// STEP 4-1: Z80 test program
+//
+// 0000: C3 00 00    JP 0000h
+//
+
+static const uint8_t test1_program[] = {
+    0xC3, 0x00, 0x00};
+
+static const uint8_t test3_program[] = {
+    0x3E, 0x55, 0x32, 0x00, 0x40, 0xC3, 0x02, 0x00};
+
+static const uint8_t test4_program[] = {
+    0x3E, 0x55,       // LD A,55h
+    0x32, 0x00, 0x40, // LD (4000h),A
+    0x2F,             // CPL
+    0xC3, 0x02, 0x00  // JP 0002h
+};
+
+static const uint8_t test5_program[] = {
+    0x21, 0x00, 0x40, // LD HL,4000h
+    0xAF,             // XOR A
+    0x77,             // LD (HL),A
+    0x23,             // INC HL
+    0x3C,             // INC A
+    0x20, 0xFB,       // JR NZ,0004h
+    0xC3, 0x00, 0x00  // JP 0000h
+};
+//
+// STEP 4-3: Memory write test
+//
+
+#define Z80_TEST_WRITE_ADDRESS 0x4000u
+#define Z80_TEST_WRITE_DATA 0x55u
+
+//
+// Memory write result:
+//
+// bit 31    : Valid
+// bit 23-8  : Address
+// bit 7-0   : Data
+//
+
+#define Z80_WRITE_RESULT_VALID 0x80000000u
+
+static _Atomic uint32_t z80_write_result = 0u;
+
+static void z80_mem_init(void) {
+    memset(mem, 0x00, sizeof(mem));
+#if 0
+    memcpy(mem, test1_program, sizeof(test1_program));
+#endif
+#if 0
+    // JP 1234h
+    mem[0x0000] = 0xC3;
+    mem[0x0001] = 0x34;
+    mem[0x0002] = 0x12;
+
+    // JP 0000h
+    mem[0x1234] = 0xC3;
+    mem[0x1235] = 0x00;
+    mem[0x1236] = 0x00;
+#endif
+#if 0
+    memcpy(mem, test3_program, sizeof(test3_program));
+    atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
+#endif
+#if 0
+    memcpy(mem, test4_program, sizeof(test4_program));
+    atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
+#endif
+#if 1
+    memcpy(mem, test5_program, sizeof(test5_program));
+    atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
+#endif
+}
 
 //
 // PIO state machine assignment
@@ -414,65 +493,80 @@ static inline void z80_data_out(uint8_t data) {
 }
 
 //
-// STEP 3: Z80 bus loop
-//
-// Every memory read returns 0x00 (NOP).
-//
-// TEST High: memory read detected.
-// TEST Low : memory read finished.
+// STEP 4-3: Z80 memory read/write test
 //
 
 static void __time_critical_func(z80_bus_loop)(void) {
-
     while (true) {
-
         uint32_t pins = gpio_get_all();
-
         switch (z80_get_cycle(pins)) {
-
-        case Z80_CYCLE_MEM_READ:
-
+        //
+        // Memory read
+        //
+        case Z80_CYCLE_MEM_READ: {
             TEST_SET();
-
-            //
-            // STEP 3: Always return NOP.
-            //
-
-            z80_data_out(0x00u);
-
+            uint16_t address = z80_get_address(pins);
+            uint8_t data = mem[address];
+            z80_data_out(data);
             //
             // Wait until RD# is negated.
-            // Process each read cycle only once.
             //
-
             while (!(gpio_get_all() & (1u << PIN_RD))) {
                 tight_loop_contents();
             }
-
             TEST_CLR();
-
             break;
+        }
 
+            //
+            // Memory write
+            //
+
+        case Z80_CYCLE_MEM_WRITE: {
+            TEST_SET();
+            uint16_t address = z80_get_address(pins);
+            uint32_t write_pins = pins;
+            //
+            // Capture the last GPIO snapshot
+            // while WR# is asserted.
+            //
+            while (true) {
+                pins = gpio_get_all();
+                if (pins & (1u << PIN_WR)) {
+                    break;
+                }
+                write_pins = pins;
+            }
+            //
+            // Extract write data.
+            //
+            uint8_t data = (uint8_t)(write_pins >> PIN_D0);
+            //
+            // Write to Z80 main memory.
+            //
+            mem[address] = data;
+            //
+            // Publish memory write result to Core0.
+            //
+            uint32_t result = Z80_WRITE_RESULT_VALID | ((uint32_t)address << 8) | (uint32_t)mem[address];
+            atomic_store_explicit(&z80_write_result, result, memory_order_relaxed);
+            TEST_CLR();
+            break;
+        }
+
+        //
+        // Idle
+        //
         case Z80_CYCLE_IDLE:
         case Z80_CYCLE_IO_PENDING:
-
             break;
 
+        //
+        // Unexpected bus cycle
+        //
         default:
-
-            //
-            // Unexpected cycle.
-            //
-            // STEP 3 does not support memory writes
-            // or I/O accesses.
-            //
-            // Assert RESET# and stop bus processing.
-            //
-
             gpio_put(PIN_RESET, 0);
-
             TEST_CLR();
-
             return;
         }
     }
@@ -510,7 +604,7 @@ __attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
 
     printf("\n");
     printf("================================\n");
-    printf("STEP 3: Z80 NOP execution test\n");
+    printf("STEP 4: Z80 simple code tests\n");
     printf("================================\n");
 
     printf("Z80 RESET: asserted\n");
@@ -519,39 +613,30 @@ __attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
     // Start Z80 clock with RESET asserted.
     //
 
-    uint32_t freq =
-        z80_clk_start(Z80_INITIAL_CLK_HZ);
+    uint32_t freq = z80_clk_start(Z80_INITIAL_CLK_HZ);
 
     if (freq == 0u) {
-
         printf("Z80 CLK start failed\n");
-
         while (true) {
             tight_loop_contents();
         }
     }
 
     printf("Z80 CLK: %" PRIu32 " Hz\n", freq);
-
     //
     // Hold RESET for sufficient clock cycles.
     //
 
     busy_wait_us_32(Z80_RESET_HOLD_US);
-
     //
     // RD#, WR#, IORQ# must be inactive.
     //
 
     uint32_t pins = gpio_get_all();
-
     if (z80_get_cycle(pins) != Z80_CYCLE_IDLE) {
-
         printf("ERROR: Z80 bus not idle during RESET\n");
         printf("GPIO=%08" PRIX32 "\n", pins);
-
         z80_clk_stop();
-
         while (true) {
             tight_loop_contents();
         }
@@ -565,8 +650,7 @@ __attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
     // Disable Core1 interrupts.
     //
 
-    uint32_t irq_state =
-        save_and_disable_interrupts();
+    uint32_t irq_state = save_and_disable_interrupts();
 
     // Before RESET deasserted, WAIT signal check
     if (!gpio_get(PIN_WAIT)) {
@@ -596,16 +680,13 @@ __attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
     //
 
     busy_wait_us_32(Z80_RESET_HOLD_US);
-
     bool stopped = z80_clk_stop();
-
     restore_interrupts(irq_state);
 
     printf("ERROR: Unexpected Z80 bus cycle\n");
     printf("Z80 RESET: asserted\n");
     printf("Z80 CLK stop: %s\n",
            stopped ? "OK" : "FAIL");
-
     while (true) {
         tight_loop_contents();
     }
@@ -620,19 +701,16 @@ int main(void) {
     //
     // Establish safe GPIO states first.
     //
-
     z80_gpio_init();
-
     stdio_init_all();
 
     sleep_ms(1000);
 
     printf("\n");
     printf("z80_pio_core0\n");
-    printf("STEP 3: Z80 memory read test\n");
+    printf("STEP 4: Z80 simple MEMRD/WR test\n");
 
-    printf("clk_sys: %" PRIu32 " Hz\n",
-           clock_get_hz(clk_sys));
+    printf("clk_sys: %" PRIu32 " Hz\n", clock_get_hz(clk_sys));
 
     //
     // Initialize PIO before launching Core1.
@@ -640,13 +718,42 @@ int main(void) {
 
     z80_pio_init();
 
+    //
+    // Initialize Z80 main memory.
+    //
+
+    z80_mem_init();
+
     multicore_launch_core1(z80_core1_entry);
 
     //
     // Core0 is idle in STEP 3.
     //
 
+    //
+    // STEP 4-3: Monitor memory write results.
+    //
+
+    uint32_t previous_result = 0u;
+
     while (true) {
-        tight_loop_contents();
+        uint32_t result = atomic_load_explicit(&z80_write_result, memory_order_relaxed);
+        if ((result & Z80_WRITE_RESULT_VALID) &&
+            (result != previous_result)) {
+            previous_result = result;
+            uint16_t address = (uint16_t)(result >> 8);
+            uint8_t data = (uint8_t)result;
+
+            printf("WRITE: address=%04X data=%02X\n", (unsigned)address, (unsigned)data);
+
+            if ((address >= 0x4000u) &&
+                (address <= 0x40FFu) &&
+                (data == (uint8_t)address)) {
+                printf("Memory write test: PASS\n");
+            } else {
+                printf("Memory write test: FAIL\n");
+            }
+        }
+        sleep_ms(10);
     }
 }
