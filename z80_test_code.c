@@ -90,7 +90,7 @@ static const uint8_t test6_3_program[] = {
 
 void z80_test_code(void)
 {
-#if 0
+#if 1
     memcpy(mem, test1_program, sizeof(test1_program));
 #endif
 #if 0
@@ -112,7 +112,7 @@ void z80_test_code(void)
     memcpy(mem, test4_program, sizeof(test4_program));
     atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
 #endif
-#if 1
+#if 0
     memcpy(mem, test5_program, sizeof(test5_program));
     //atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
 #endif

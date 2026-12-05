@@ -56,4 +56,6 @@ bool z80_clk_stop(void);
 //
 uint32_t z80_clk_get_freq(void);
 
+void z80_clk_debug(void);
+
 #endif // Z80_CLK_H

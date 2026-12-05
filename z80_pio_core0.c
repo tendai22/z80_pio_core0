@@ -64,6 +64,83 @@
 #define Z80_INITIAL_CLK_HZ 100000u
 #define Z80_RESET_HOLD_US 1000u
 
+#define Z80_STOP_TIMEOUT_US 100000u
+#define Z80_RESTART_TIMEOUT_US 100000u
+
+//
+// Z80 execution state
+//
+
+typedef enum {
+    Z80_STATE_STOPPED = 0,
+    Z80_STATE_STARTING,
+    Z80_STATE_RUNNING,
+    Z80_STATE_STOPPING,
+    Z80_STATE_ERROR
+} z80_state_t;
+
+//
+// Z80 bus loop exit reason
+//
+
+typedef enum {
+    Z80_BUS_EXIT_RESET_REQUEST = 0,
+    Z80_BUS_EXIT_INVALID_CYCLE,
+    Z80_BUS_EXIT_INTERNAL_ERROR
+} z80_bus_exit_t;
+
+//
+// Z80 error code
+//
+
+typedef enum {
+    Z80_ERR_NONE = 0,
+    Z80_ERR_INVALID_CYCLE,
+    Z80_ERR_CLOCK_START,
+    Z80_ERR_BUS_NOT_IDLE,
+    Z80_ERR_WAIT_NOT_HIGH,
+    Z80_ERR_INTERNAL
+} z80_error_t;
+
+//
+// Core0 -> Core1
+//
+
+static atomic_bool z80_reset_request = false;
+static atomic_bool z80_restart_request = false;
+
+//
+// Core1 -> Core0
+//
+
+static atomic_uint z80_state = Z80_STATE_STARTING;
+static atomic_uint z80_error_code = Z80_ERR_NONE;
+static atomic_uint z80_error_gpio = 0u;
+
+//
+// Core1: Check RESET request.
+//
+
+static inline bool z80_reset_requested(void) {
+    return atomic_load_explicit(&z80_reset_request, memory_order_relaxed);
+}
+
+//
+// Core1: Publish execution state.
+//
+
+static inline void z80_set_state(z80_state_t state) {
+    atomic_store_explicit(&z80_state, (unsigned int)state, memory_order_release);
+}
+
+//
+// Core0: Get execution state.
+//
+
+static inline z80_state_t z80_get_state(void) {
+    return (z80_state_t)atomic_load_explicit(&z80_state, memory_order_acquire);
+}
+
 //
 // Z80 main memory
 // Reserved for STEP 4 and later.
@@ -463,8 +540,11 @@ static inline void z80_wait_release(void) {
 // STEP 4-3: Z80 memory read/write test
 //
 
-static void __time_critical_func(z80_bus_loop)(void) {
+static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
     while (true) {
+        if (z80_reset_requested()) {
+            return Z80_BUS_EXIT_RESET_REQUEST;
+        }
         uint32_t pins = gpio_get_all();
         switch (z80_get_cycle(pins)) {
         //
@@ -479,6 +559,9 @@ static void __time_critical_func(z80_bus_loop)(void) {
             // Wait until RD# is negated.
             //
             while (!(gpio_get_all() & (1u << PIN_RD))) {
+                if (z80_reset_requested()) {
+                    return Z80_BUS_EXIT_RESET_REQUEST;
+                }
                 TOGGLE();
                 tight_loop_contents();
             }
@@ -635,11 +718,138 @@ static void __time_critical_func(z80_bus_loop)(void) {
         // Unexpected bus cycle
         //
         default:
-            gpio_put(PIN_RESET, 0);
-            TEST_CLR();
-            return;
+            atomic_store_explicit(&z80_error_gpio, pins, memory_order_relaxed);
+            return Z80_BUS_EXIT_INVALID_CYCLE;
         }
     }
+}
+
+//
+// Stop Z80 execution safely.
+//
+// Called by Core1 only.
+// Z80 clock is running on entry.
+//
+// Return:
+//   true  : Safe stop completed.
+//   false : Safe stop could not be confirmed.
+//
+
+static bool
+__time_critical_func(z80_stop_sequence)(
+    z80_bus_exit_t reason) {
+    z80_set_state(Z80_STATE_STOPPING);
+
+    //
+    // Assert RESET before releasing WAIT#.
+    //
+
+    gpio_put(PIN_RESET, 0);
+
+    TEST_CLR();
+
+    //
+    // Keep CLK running while RESET is asserted.
+    //
+
+    busy_wait_us_32(Z80_RESET_HOLD_US);
+
+    //
+    // Stop Z80 clock.
+    //
+
+    if (!z80_clk_stop()) {
+
+        atomic_store_explicit(
+            &z80_error_code,
+            Z80_ERR_INTERNAL,
+            memory_order_relaxed);
+
+        return false;
+    }
+
+    //
+    // RESET asserted.
+    // CLK stopped.
+    //
+    // Reinitialize all PIO state machines.
+    //
+
+    z80_pio_reset();
+
+    //
+    // Confirm inactive bus control signals.
+    //
+
+    uint32_t pins = gpio_get_all();
+
+    if (z80_get_cycle(pins) != Z80_CYCLE_IDLE) {
+
+        atomic_store_explicit(
+            &z80_error_gpio,
+            pins,
+            memory_order_relaxed);
+
+        atomic_store_explicit(
+            &z80_error_code,
+            Z80_ERR_BUS_NOT_IDLE,
+            memory_order_relaxed);
+
+        return false;
+    }
+
+    //
+    // Confirm WAIT# is inactive.
+    //
+
+    if (!gpio_get(PIN_WAIT)) {
+
+        atomic_store_explicit(
+            &z80_error_gpio,
+            gpio_get_all(),
+            memory_order_relaxed);
+
+        atomic_store_explicit(
+            &z80_error_code,
+            Z80_ERR_WAIT_NOT_HIGH,
+            memory_order_relaxed);
+
+        return false;
+    }
+
+    //
+    // Publish final state.
+    //
+
+    switch (reason) {
+
+    case Z80_BUS_EXIT_RESET_REQUEST:
+
+        z80_set_state(Z80_STATE_STOPPED);
+        break;
+
+    case Z80_BUS_EXIT_INVALID_CYCLE:
+
+        atomic_store_explicit(
+            &z80_error_code,
+            Z80_ERR_INVALID_CYCLE,
+            memory_order_relaxed);
+
+        z80_set_state(Z80_STATE_ERROR);
+        break;
+
+    default:
+
+        atomic_store_explicit(
+            &z80_error_code,
+            Z80_ERR_INTERNAL,
+            memory_order_relaxed);
+
+        z80_set_state(Z80_STATE_ERROR);
+        break;
+    }
+
+    return true;
 }
 
 //
@@ -732,27 +942,118 @@ __attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
     gpio_put(PIN_RESET, 1);
 
     //
+    // Publish RUNNING state.
+    //
+
+    z80_set_state(Z80_STATE_RUNNING);
+
+    //
     // Z80 execution starts.
     //
 
-    z80_bus_loop();
+    z80_bus_exit_t reason = z80_bus_loop();
 
     //
-    // Unexpected bus cycle.
-    // RESET is already asserted.
-    //
-    // Keep CLK running long enough for Z80 reset.
+    // Stop Z80 safely.
     //
 
-    busy_wait_us_32(Z80_RESET_HOLD_US);
-    bool stopped = z80_clk_stop();
+    bool stopped = z80_stop_sequence(reason);
+
+    //
+    // Restore Core1 interrupts.
+    //
+
     restore_interrupts(irq_state);
 
-    printf("ERROR: Unexpected Z80 bus cycle\n");
-    printf("Z80 RESET: asserted\n");
-    printf("Z80 CLK stop: %s\n",
-           stopped ? "OK" : "FAIL");
+    //
+    // Report stop result.
+    //
+
+    if (stopped) {
+
+        printf("Z80 RESET: asserted\n");
+        printf("Z80 CLK stop: OK\n");
+        printf("Z80 PIO reset: OK\n");
+
+    } else {
+
+        printf("ERROR: Z80 safe stop failed\n");
+    }
+
+    //
+    // Test 8-1:
+    // Stay here after stopping Z80.
+    //
+    // Restart support will be added in Test 8-2.
+    //
+
     while (true) {
+        tight_loop_contents();
+    }
+}
+
+//
+// Core0 functions
+//
+
+//
+// Core0: Request Z80 stop.
+//
+// Return:
+//   true  : Z80 safely stopped.
+//   false : Timeout or unexpected state.
+//
+
+static bool z80_request_stop(void) {
+
+    z80_state_t state = z80_get_state();
+
+    if (state == Z80_STATE_STOPPED) {
+        return true;
+    }
+
+    if (state != Z80_STATE_RUNNING) {
+        return false;
+    }
+
+    //
+    // Issue RESET request.
+    //
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        true,
+        memory_order_release);
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        state = z80_get_state();
+
+        if (state == Z80_STATE_STOPPED) {
+
+            atomic_store_explicit(
+                &z80_reset_request,
+                false,
+                memory_order_release);
+
+            return true;
+        }
+
+        if (state == Z80_STATE_ERROR) {
+            return false;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >= Z80_STOP_TIMEOUT_US) {
+
+            //
+            // Keep RESET request asserted.
+            //
+
+            return false;
+        }
+
         tight_loop_contents();
     }
 }
@@ -763,55 +1064,114 @@ __attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
 
 int main(void) {
 
-    //
-    // Establish safe GPIO states first.
-    //
     z80_gpio_init();
+
     stdio_init_all();
 
     sleep_ms(1000);
-
-    //
-    // Initialize PIO before launching Core1.
-    //
+    printf("\n------ rp2350 start ------\n");
 
     z80_pio_init();
-
-    //
-    // Initialize Z80 main memory.
-    //
 
     z80_mem_init();
 
     multicore_launch_core1(z80_core1_entry);
 
     //
-    // Core0 is idle in STEP 3.
+    // Wait for Z80 startup.
     //
 
-    //
-    // STEP 4-3: Monitor memory write results.
-    //
+    uint32_t start_us = time_us_32();
 
-    uint32_t previous_result = 0u;
+    while (z80_get_state() != Z80_STATE_RUNNING) {
 
-    while (true) {
-        uint32_t result = atomic_load_explicit(&z80_write_result, memory_order_relaxed);
-        if ((result & Z80_WRITE_RESULT_VALID) &&
-            (result != previous_result)) {
-            previous_result = result;
-            uint16_t address = (uint16_t)(result >> 8);
-            uint8_t data = (uint8_t)result;
-            if (address >= 0x4000u &&
-                address <= 0x40FFu &&
-                data == (uint8_t)address) {
-                printf("Memory write test: PASS\n");
-            } else {
-                printf("Memory write test: FAIL\n");
-                while (true)
-                    tight_loop_contents();
+        if (z80_get_state() == Z80_STATE_ERROR ||
+            (uint32_t)(time_us_32() - start_us) >= Z80_RESTART_TIMEOUT_US) {
+
+            printf("Test 8-1: STARTUP FAIL\n");
+
+            while (true) {
+                tight_loop_contents();
             }
         }
-        sleep_ms(10);
+
+        tight_loop_contents();
+    }
+
+    printf("Test 8-1: Z80 RUNNING\n");
+
+    //
+    // Allow Z80 to execute the test program.
+    //
+
+    sleep_ms(500);
+
+    //
+    // Request RESET.
+    //
+
+    printf("Test 8-1: RESET request\n");
+
+    start_us = time_us_32();
+
+    bool stopped = z80_request_stop();
+
+    uint32_t elapsed_us =
+        (uint32_t)(time_us_32() - start_us);
+
+    //
+    // Inspect PWM and GPIO registers.
+    //
+
+    z80_clk_debug();
+
+    sleep_ms(100);
+
+    z80_clk_debug();
+
+    //
+    // Check result.
+    //
+
+    uint32_t pins = gpio_get_all();
+
+    printf("Stop elapsed: %" PRIu32 " us\n",
+           elapsed_us);
+
+    printf("GPIO: %08" PRIX32 "\n", pins);
+
+    printf("RESET#: %u\n",
+           (unsigned int)gpio_get(PIN_RESET));
+
+    printf("WAIT# : %u\n",
+           (unsigned int)gpio_get(PIN_WAIT));
+
+    printf("State : %u\n",
+           (unsigned int)z80_get_state());
+
+    printf("Error : %u\n",
+           atomic_load_explicit(
+               &z80_error_code,
+               memory_order_relaxed));
+
+    if (stopped &&
+        z80_get_state() == Z80_STATE_STOPPED &&
+        !gpio_get(PIN_RESET) &&
+        gpio_get(PIN_WAIT) &&
+        z80_get_cycle(pins) == Z80_CYCLE_IDLE) {
+
+        printf("Test 8-1: PASS\n");
+
+    } else {
+
+        printf("Test 8-1: FAIL\n");
+    }
+
+    //
+    // Keep Z80 stopped.
+    //
+
+    while (true) {
+        tight_loop_contents();
     }
 }

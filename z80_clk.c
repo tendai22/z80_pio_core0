@@ -13,8 +13,12 @@
 // Glitchless start/stop using PWM CC double buffering.
 //
 
+#include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <inttypes.h>
+#include "hardware/structs/io_bank0.h"
+
 
 #include "pico/stdlib.h"
 
@@ -60,6 +64,48 @@ typedef struct {
     uint32_t freq_hz;
 } z80_clk_params_t;
 
+
+void z80_clk_debug(void)
+{
+    uint32_t mask = 1u << pwm_slice;
+
+    printf("\n--- Z80 CLK DEBUG ---\n");
+
+    printf("PWM slice   : %u\n", pwm_slice);
+    printf("PWM channel : %u\n", pwm_channel);
+
+    printf("actual_freq : %" PRIu32 "\n",
+           actual_freq_hz);
+
+    printf("PWM EN      : %08" PRIX32 "\n",
+           pwm_hw->en);
+
+    printf("PWM enabled : %u\n",
+           (unsigned int)((pwm_hw->en & mask) != 0u));
+
+    printf("PWM CSR     : %08" PRIX32 "\n",
+           pwm_hw->slice[pwm_slice].csr);
+
+    printf("PWM CTR     : %08" PRIX32 "\n",
+           pwm_hw->slice[pwm_slice].ctr);
+
+    printf("PWM CC      : %08" PRIX32 "\n",
+           pwm_hw->slice[pwm_slice].cc);
+
+    printf("GPIO CTRL   : %08" PRIX32 "\n",
+           io_bank0_hw->io[Z80_CLK_PIN].ctrl);
+
+    printf("GPIO STATUS : %08" PRIX32 "\n",
+           io_bank0_hw->io[Z80_CLK_PIN].status);
+
+    printf("GPIO FUNC   : %u\n",
+           (unsigned int)gpio_get_function(Z80_CLK_PIN));
+
+    printf("GPIO LEVEL  : %u\n",
+           (unsigned int)gpio_get(Z80_CLK_PIN));
+
+    printf("---------------------\n");
+}
 
 // ==================================================
 // Calculate PWM parameters
