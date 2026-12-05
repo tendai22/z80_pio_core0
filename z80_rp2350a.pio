@@ -60,6 +60,7 @@
 ;
 
 .program cycle_detect
+    wait 1 pin 0
 .wrap_target
     wait 0 pin 0
     in pins, 1
@@ -79,6 +80,7 @@
 ;
 
 .program waitgen
+    wait 1 pin 0
 .wrap_target
     wait 0 pin 0
     set pins, 0

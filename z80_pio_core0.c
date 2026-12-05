@@ -357,14 +357,14 @@ void z80_pio_reset(void) {
         pio_gpio_init(p0, pin);
     }
 
-    // pio_gpio_init(p1, PIN_WAIT);
+    pio_gpio_init(p1, PIN_WAIT);
 
     //
     // Synchronous SM start
     //
 
     pio_enable_sm_mask_in_sync(p0, PIO0_SM_MASK);
-    // pio_enable_sm_mask_in_sync(p1, PIO1_SM_MASK);
+    pio_enable_sm_mask_in_sync(p1, PIO1_SM_MASK);
 }
 
 //
@@ -457,6 +457,21 @@ static inline void z80_data_out(uint8_t data) {
 }
 
 //
+// I/O cycle notification
+//
+
+static inline void z80_io_cycle_ack(void) {
+    (void)pio_sm_get_blocking(pio1, SM_CYCLE_DETECT);
+}
+
+//
+// Release WAIT#
+//
+
+static inline void z80_wait_release(void) {
+    pio_sm_put_blocking(pio1, SM_WAITGEN, 0u);
+}
+//
 // STEP 4-3: Z80 memory read/write test
 //
 
@@ -519,54 +534,124 @@ static void __time_critical_func(z80_bus_loop)(void) {
             break;
         }
             //
-            // I/O write
+            // I/O write with WAIT
             //
 
         case Z80_CYCLE_IO_WRITE: {
             TEST_SET();
 
             uint8_t port = z80_get_io_address(pins);
-            uint32_t write_pins = pins;
 
             //
-            // Capture the last GPIO snapshot
-            // while WR# is asserted.
+            // Consume I/O cycle notification.
             //
 
-            while (true) {
-                pins = gpio_get_all();
-                if (pins & (1u << PIN_WR)) {
-                    break;
-                }
-                TOGGLE();
-                write_pins = pins;
+            z80_io_cycle_ack();
+
+            //
+            // Confirm WAIT# assertion.
+            //
+
+            while (gpio_get(PIN_WAIT)) {
+                tight_loop_contents();
             }
+
+            //
+            // Allow write data to settle.
+            // Temporary delay for initial testing.
+            //
+
+            busy_wait_us_32(1u);
+
+            //
+            // Capture write data while WR# is asserted.
+            //
+
+            uint32_t write_pins = gpio_get_all();
+
+            uint8_t data =
+                (uint8_t)(write_pins >> PIN_D0);
+
+            //
+            // Execute I/O service.
+            //
+
+            z80_io_write(port, data);
+
+            //
+            // Release WAIT#.
+            //
+            z80_wait_release();
+
+            //
+            // Wait until WR# is negated.
+            //
+
+            while (!(gpio_get_all() & (1u << PIN_WR))) {
+                TOGGLE();
+                tight_loop_contents();
+            }
+
             TEST_SET();
 
             //
-            // Extract write data.
+            // Wait until IORQ# is negated.
             //
-            uint8_t data = (uint8_t)(write_pins >> PIN_D0);
 
-            //
-            // Write to I/O register.
-            //
-            z80_io_write(port, data);
+            while (!(gpio_get_all() & (1u << PIN_IORQ))) {
+                TOGGLE();
+                tight_loop_contents();
+            }
 
             TEST_CLR();
             break;
         }
             //
-            // I/O read
+            // I/O read with WAIT
             //
 
         case Z80_CYCLE_IO_READ: {
             TEST_SET();
 
             uint8_t port = z80_get_io_address(pins);
+
+            //
+            // Consume I/O cycle notification.
+            //
+
+            z80_io_cycle_ack();
+
+            //
+            // Confirm WAIT# assertion.
+            //
+
+            while (gpio_get(PIN_WAIT)) {
+                tight_loop_contents();
+            }
+
+            //
+            // Execute I/O service.
+            //
+
             uint8_t data = z80_io_read(port);
 
+            //
+            // Supply read data to Z80.
+            //
+
             z80_data_out(data);
+
+            //
+            // Temporary delay to ensure data output
+            // before releasing WAIT#.
+            //
+
+            busy_wait_us_32(1u);
+
+            //
+            // Release WAIT#.
+            //
+            z80_wait_release();
 
             //
             // Wait until RD# is negated.
@@ -577,10 +662,20 @@ static void __time_critical_func(z80_bus_loop)(void) {
                 tight_loop_contents();
             }
 
+            TEST_SET();
+
+            //
+            // Wait until IORQ# is negated.
+            //
+
+            while (!(gpio_get_all() & (1u << PIN_IORQ))) {
+                tight_loop_contents();
+            }
+
             TEST_CLR();
             break;
         }
-        //
+            //
         // Idle
         //
         case Z80_CYCLE_IDLE:
@@ -769,17 +864,17 @@ int main(void) {
             previous_result = result;
             uint16_t address = (uint16_t)(result >> 8);
             uint8_t data = (uint8_t)result;
-
-            printf("WRITE: address=%04X data=%02X\n", (unsigned)address, (unsigned)data);
-
-            if ((address >= 0x4000u) &&
-                (address <= 0x40FFu) &&
-                (data == (uint8_t)address)) {
+            if (address >= 0x4000u &&
+                address <= 0x40FFu &&
+                data == (uint8_t)address) {
 
                 printf("Memory write test: PASS\n");
+
             } else {
                 printf("Memory write test: FAIL\n");
-                while(true) tight_loop_contents();
+
+                while (true)
+                    tight_loop_contents();
             }
         }
         sleep_ms(10);
