@@ -36,7 +36,7 @@ pico_sdk_init()
 # Add executable. Default name is the project name, version 0.1
 
 #add_executable(z80_pio_core0 z80_pio_core0.c )
-add_executable(z80_pio_core0 z80_pio_core0.c z80_clk.c)
+add_executable(z80_pio_core0 z80_pio_core0.c z80_clk.c z80_test_code.c)
 
 pico_set_program_name(z80_pio_core0 "z80_pio_core0")
 pico_set_program_version(z80_pio_core0 "0.1")

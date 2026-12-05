@@ -1,4 +1,6 @@
-
+//
+// z80_pio_core0.c: main function
+//
 #include <inttypes.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -15,6 +17,7 @@
 
 #include "z80_clk.h"
 #include "z80_rp2350a.pio.h"
+#include "z80_test_code.h"
 
 //
 // Z80 GPIO assignment
@@ -69,36 +72,10 @@
 _Alignas(2) uint8_t mem[65536];
 
 //
-// STEP 4-1: Z80 test program
-//
-// 0000: C3 00 00    JP 0000h
+// I/O registers for bus access test
 //
 
-static const uint8_t test1_program[] = {
-    0xC3, 0x00, 0x00};
-
-static const uint8_t test3_program[] = {
-    0x3E, 0x55, 0x32, 0x00, 0x40, 0xC3, 0x02, 0x00};
-
-static const uint8_t test4_program[] = {
-    0x3E, 0x55,       // LD A,55h
-    0x32, 0x00, 0x40, // LD (4000h),A
-    0x2F,             // CPL
-    0xC3, 0x02, 0x00  // JP 0002h
-};
-
-static const uint8_t test5_program[] = {
-    0x21, 0x00, 0x40, // LD HL,4000h
-    0xAF,             // XOR A
-    0x77,             // LD (HL),A
-    0x23,             // INC HL
-    0x3C,             // INC A
-    0x20, 0xFB,       // JR NZ,0004h
-    0xC3, 0x00, 0x00  // JP 0000h
-};
-//
-// STEP 4-3: Memory write test
-//
+uint8_t io_test[256];
 
 #define Z80_TEST_WRITE_ADDRESS 0x4000u
 #define Z80_TEST_WRITE_DATA 0x55u
@@ -117,32 +94,7 @@ static _Atomic uint32_t z80_write_result = 0u;
 
 static void z80_mem_init(void) {
     memset(mem, 0x00, sizeof(mem));
-#if 0
-    memcpy(mem, test1_program, sizeof(test1_program));
-#endif
-#if 0
-    // JP 1234h
-    mem[0x0000] = 0xC3;
-    mem[0x0001] = 0x34;
-    mem[0x0002] = 0x12;
-
-    // JP 0000h
-    mem[0x1234] = 0xC3;
-    mem[0x1235] = 0x00;
-    mem[0x1236] = 0x00;
-#endif
-#if 0
-    memcpy(mem, test3_program, sizeof(test3_program));
-    atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
-#endif
-#if 0
-    memcpy(mem, test4_program, sizeof(test4_program));
-    atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
-#endif
-#if 1
-    memcpy(mem, test5_program, sizeof(test5_program));
-    atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
-#endif
+    z80_test_code();
 }
 
 //
@@ -487,6 +439,18 @@ static inline uint16_t z80_get_address(uint32_t pins) {
     return (uint16_t)(pins & Z80_ADDRESS_MASK);
 }
 
+static inline uint8_t z80_get_io_address(uint32_t pins) {
+    return (uint8_t)pins;
+}
+
+static inline uint8_t z80_io_read(uint8_t port) {
+    return io_test[port];
+}
+
+static inline void z80_io_write(uint8_t port, uint8_t data) {
+    io_test[port] = data;
+}
+
 static inline void z80_data_out(uint8_t data) {
     pio_sm_put_blocking(
         pio0, SM_DATA_OUT, (uint32_t)data);
@@ -512,6 +476,7 @@ static void __time_critical_func(z80_bus_loop)(void) {
             // Wait until RD# is negated.
             //
             while (!(gpio_get_all() & (1u << PIN_RD))) {
+                TOGGLE();
                 tight_loop_contents();
             }
             TEST_CLR();
@@ -553,7 +518,68 @@ static void __time_critical_func(z80_bus_loop)(void) {
             TEST_CLR();
             break;
         }
+            //
+            // I/O write
+            //
 
+        case Z80_CYCLE_IO_WRITE: {
+            TEST_SET();
+
+            uint8_t port = z80_get_io_address(pins);
+            uint32_t write_pins = pins;
+
+            //
+            // Capture the last GPIO snapshot
+            // while WR# is asserted.
+            //
+
+            while (true) {
+                pins = gpio_get_all();
+                if (pins & (1u << PIN_WR)) {
+                    break;
+                }
+                TOGGLE();
+                write_pins = pins;
+            }
+            TEST_SET();
+
+            //
+            // Extract write data.
+            //
+            uint8_t data = (uint8_t)(write_pins >> PIN_D0);
+
+            //
+            // Write to I/O register.
+            //
+            z80_io_write(port, data);
+
+            TEST_CLR();
+            break;
+        }
+            //
+            // I/O read
+            //
+
+        case Z80_CYCLE_IO_READ: {
+            TEST_SET();
+
+            uint8_t port = z80_get_io_address(pins);
+            uint8_t data = z80_io_read(port);
+
+            z80_data_out(data);
+
+            //
+            // Wait until RD# is negated.
+            //
+
+            while (!(gpio_get_all() & (1u << PIN_RD))) {
+                TOGGLE();
+                tight_loop_contents();
+            }
+
+            TEST_CLR();
+            break;
+        }
         //
         // Idle
         //
@@ -749,9 +775,11 @@ int main(void) {
             if ((address >= 0x4000u) &&
                 (address <= 0x40FFu) &&
                 (data == (uint8_t)address)) {
+
                 printf("Memory write test: PASS\n");
             } else {
                 printf("Memory write test: FAIL\n");
+                while(true) tight_loop_contents();
             }
         }
         sleep_ms(10);

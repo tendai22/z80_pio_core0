@@ -1,0 +1,131 @@
+//
+// z80_test_code.c
+//
+#include <stdint.h>
+#include <string.h>
+
+#include "z80_test_code.h"
+
+extern _Alignas(2) uint8_t mem[65536];
+extern uint8_t io_test[256];
+
+//
+// STEP 4-1: Z80 test program
+//
+// 0000: C3 00 00    JP 0000h
+//
+
+static const uint8_t test1_program[] = {
+    0xC3, 0x00, 0x00};
+
+static const uint8_t test3_program[] = {
+    0x3E, 0x55, 0x32, 0x00, 0x40, 0xC3, 0x02, 0x00};
+
+static const uint8_t test4_program[] = {
+    0x3E, 0x55,       // LD A,55h
+    0x32, 0x00, 0x40, // LD (4000h),A
+    0x2F,             // CPL
+    0xC3, 0x02, 0x00  // JP 0002h
+};
+
+static const uint8_t test5_program[] = {
+    0x21, 0x00, 0x40, // LD HL,4000h
+    0xAF,             // XOR A
+    0x77,             // LD (HL),A
+    0x23,             // INC HL
+    0x3C,             // INC A
+    0x20, 0xFB,       // JR NZ,0004h
+    0xC3, 0x00, 0x00  // JP 0000h
+};
+//
+// STEP 4-3: Memory write test
+//
+
+static const uint8_t test6_1_program[] = {
+    0x3E, 0x55,       // LD A,55h
+    0xD3, 0x10,       // OUT (10h),A
+
+    0x3E, 0xAA,       // LD A,AAh
+    0xD3, 0x10,       // OUT (10h),A
+
+    0xC3, 0x00, 0x00  // JP 0000h
+};
+
+static const uint8_t test6_2_program[] = {
+    0xDB, 0x10,       // IN A,(10h)
+    0x32, 0x00, 0x40, // LD (4000h),A
+    0xC3, 0x00, 0x00  // JP 0000h
+};
+
+static const uint8_t test6_3_program[] = {
+    // LOOP: 0000h
+    0x3E, 0x55,       // 0000: LD A,55h
+    0xD3, 0x10,       // 0002: OUT (10h),A
+
+    0x3E, 0xAA,       // 0004: LD A,AAh
+    0xD3, 0x11,       // 0006: OUT (11h),A
+
+    0xAF,             // 0008: XOR A
+    0xDB, 0x10,       // 0009: IN A,(10h)
+    0xFE, 0x55,       // 000B: CP 55h
+    0x20, 0x0F,       // 000D: JR NZ,001Eh
+
+    0xAF,             // 000F: XOR A
+    0xDB, 0x11,       // 0010: IN A,(11h)
+    0xFE, 0xAA,       // 0012: CP AAh
+    0x20, 0x08,       // 0014: JR NZ,001Eh
+
+    // PASS: 0016h
+    0x3E, 0xA5,       // 0016: LD A,A5h
+    0x32, 0x00, 0x40, // 0018: LD (4000h),A
+    0xC3, 0x00, 0x00, // 001B: JP 0000h
+
+    // FAIL: 001Eh
+    0x3E, 0xFF,       // 001E: LD A,FFh
+    0x32, 0x00, 0x40, // 0020: LD (4000h),A
+    0xC3, 0x1E, 0x00  // 0023: JP 001Eh
+};
+
+#define LOAD_TEST_CODE(array) do{memcpy(mem, array, sizeof(array)); } while(0)
+
+void z80_test_code(void)
+{
+#if 0
+    memcpy(mem, test1_program, sizeof(test1_program));
+#endif
+#if 0
+    // JP 1234h
+    mem[0x0000] = 0xC3;
+    mem[0x0001] = 0x34;
+    mem[0x0002] = 0x12;
+
+    // JP 0000h
+    mem[0x1234] = 0xC3;
+    mem[0x1235] = 0x00;
+    mem[0x1236] = 0x00;
+#endif
+#if 0
+    memcpy(mem, test3_program, sizeof(test3_program));
+    atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
+#endif
+#if 0
+    memcpy(mem, test4_program, sizeof(test4_program));
+    atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
+#endif
+#if 1
+    memcpy(mem, test5_program, sizeof(test5_program));
+    //atomic_store_explicit(&z80_write_result, 0u, memory_order_relaxed);
+#endif
+#if 0
+    LOAD_TEST_CODE(test6_1_program);
+#endif
+#if 0
+    memset(io_test, 0x00, sizeof(io_test));
+    io_test[0x10] = 0x55;
+    LOAD_TEST_CODE(test6_2_program);
+#endif
+#if 0
+    memset(io_test, 0x00, sizeof(io_test));
+    LOAD_TEST_CODE(test6_3_program);
+#endif
+}
