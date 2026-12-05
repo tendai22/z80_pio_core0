@@ -152,7 +152,7 @@ GP24～26をそのまま右シフトして得られる値は、次のように�
 
 WAITを使用しないメモリリードの概念図。実際のタイミングはZ80のクロック周波数とCore1の処理時間によって決まります。
 
-![MEMORY READサイクル](001-memread.svg)
+![MEMORY READサイクル](img/001-memread.svg)
 
 処理シーケンスは以下とします。
 
@@ -172,7 +172,7 @@ WAITを使用しないメモリリードの概念図。実際のタイミング�
 
 ## **4.3 MEMORY WRITEサイクル**
 
-![memory writeサイクル](002-memwrite.svg)
+![memory writeサイクル](img/002-memwrite.svg)
 
 メモリライト時は、RP2350がデータバスを駆動しないことが重要です。
 
@@ -192,7 +192,7 @@ I/Oサイクルについては、PROJECT.mdのWAITを使用する方式を継承
 
 I/O READサイクルの概念図。データ出力が完了したことを保証してからWAITを解除します。
 
-![IO Read/Writeサイクル](003-iorw.svg)
+![IO Read/Writeサイクル](img/003-iorw.svg)
 
 - `waitgen` が `/IORQ` のLowを検出し、WAITを掛ける。
 - `cycle_detect` がサイクル種別をCore1へ通知する。
@@ -1153,7 +1153,7 @@ RP2350 Datasheetの「1.2.3. GPIO functions (Bank 0)」、Table 3を確認しま
 
 GP28、GP29のペリフェラル割り当ては以下のとおりです。
 
-[image](https://www.google.com/s2/favicons?domain=https://pip-assets.raspberrypi.com\&sz=32)
+![image](https://www.google.com/s2/favicons?domain=https://pip-assets.raspberrypi.com\&sz=32)
 
 Raspberry Pi+1
 
@@ -3178,7 +3178,7 @@ R8. IORQのあとRD/WRまでの待ち、現状のSM内でサンプリングで�
 
 この割り当ては確定仕様どおりです。
 
-![ピンアサイン](004-rp2350a-gpio-assign.svg)
+![ピンアサイン](img/004-rp2350a-gpio-assign.svg)
 
 ### **2.2 主記憶の確保**
 
@@ -3404,7 +3404,7 @@ PIO0のGPIO出力方向は、SM0/1が担当します。SM2は出力データだ�
 
 同じPIOブロック内で、出力方向と出力データの更新を分担する。
 
-![dataout OUT-Hi-z制御](005-pio-dataout.svg)
+![dataout OUT-Hi-z制御](img/005-pio-dataout.svg)
 
 ここで注意したいのは、SMごとに独立したGPIO方向ラッチが存在するという意味ではないことです。同じPIOブロック内のGPIO方向設定を各SMが更新します。
 
@@ -3448,7 +3448,7 @@ pio_sm_put(pio0, 2, data);
 
 推奨：右シフト
 
-![OUT命令とシフト方向](006-pio-out-shift-direction.svg)
+![OUT命令とシフト方向](img/006-pio-out-shift-direction.svg)
 
 Core1のメモリリード処理で、不要な24ビット左シフトを省略できる利点があります。
 
@@ -3532,7 +3532,7 @@ in pins, 3
 
 ここで確認したいのは、IORQのアサートを検出してから20ns待つことで、RDまたはWRが確実にアサートされているか、という点です。
 
-![IORQ-RD-WR間の遅延による誤検知](007-pio-delay-between-Z80-signals.svg)
+![IORQ-RD-WR間の遅延による誤検知](img/007-pio-delay-between-Z80-signals.svg)
 
 この図のように、取得時点によってはIORQだけがLowで、RD/WRがともにHighの状態を取り込む可能性があります。
 
@@ -3687,7 +3687,7 @@ Z80ユーザマニュアルによると
 
 と書いている。リセット中は IORQ/RD/WRは High(inactive state)になると読める。また、クロック投入後3サイクルはZ80の状態は「怪しい」。Z80としての初期化処理中で何が起こってもおかしくない。
 
-![リセット中、CLK供給後のZ80の動作](009-z80-clk-and-reset-status.svg)
+![リセット中、CLK供給後のZ80の動作](img/009-z80-clk-and-reset-status.svg)
 
 よって、**IORW, RD, WRが全てHighであることを確認後に PIO1を初期化・起動する** ことが必要だろう。これより前に起動すると、IORQの乱れにより PIO1のステートマシンが wait 0 gpio IORQから抜け出し途中で引っかかってしまう可能性がある。安全を見て、
 
@@ -3811,7 +3811,7 @@ pio_sm_put(pio1, 1, 0);
 
 PIO0 SM2が `out pins, 8` を実行し、データバス上に有効な値が出力されたことまでは保証されません。
 
-![](010-pio-out-and-wait-high-sqeu.svg)
+![](img/010-pio-out-and-wait-high-sqeu.svg)
 
 I/OアクセスにはWAITが入るので、メモリアクセスほど処理速度を厳密に追求する必要はありません。
 
@@ -3832,7 +3832,7 @@ mov pc, pins side 0x0
 
 ただし、SIDESETが操作する方向は、その命令が取得したRDの値ではなく、直前の命令で取得したRDによって選択されています。
 
-![RDとOE(PIO0 SM0,1)の遅延](011-z80-rd-and-oe-delay.svg)
+![RDとOE(PIO0 SM0,1)の遅延](img/011-z80-rd-and-oe-delay.svg)
 
 実際の応答時間には、以下の要素が含まれます。
 
@@ -5424,7 +5424,7 @@ STEP 2に進みましょう。
 
 以下の3つのSMの機能を独立して検証します。
 
-![STEP2テストターゲット](012-step2-test-target.svg)
+![STEP2テストターゲット](img/012-step2-test-target.svg)
 
 STEP 2の試験対象。出力方向と出力データを独立して制御する。
 
@@ -5491,7 +5491,7 @@ pio_sm_put_blocking(pio0, SM_DATA_OUT, 0x00u);
 
 D0とD4を選ぶ理由は、それぞれSM0とSM1が担当するデータバスの代表ビットだからです。
 
-![D0,D4のプルアップ](013-z80-d0d4-pullup.svg)
+![D0,D4のプルアップ](img/013-z80-d0d4-pullup.svg)
 
 | RD入力 | 出力ラッチ | D0/D4の期待値      |
 | ---- | ----- | -------------- |
@@ -5512,7 +5512,7 @@ pio_sm_put_blocking(pio0, SM_DATA_OUT, 0x55u);
 pio_sm_put_blocking(pio0, SM_DATA_OUT, 0xAAu);
 ```
 
-![データバスの期待出力パターン](014-databus-test-bit-patterns.svg)
+![データバスの期待出力パターン](img/014-databus-test-bit-patterns.svg)
 
 
 
@@ -5531,7 +5531,7 @@ uint8_t actual =
 
 出力データを0x00に固定し、擬似RD信号を周期的に変化させます。
 
-![期待波形。内部RD#は入力オーバーライドによる信号であり、物理ピンには現れない。](015-step2-3-output-hiz-test.svg)
+![期待波形。内部RD#は入力オーバーライドによる信号であり、物理ピンには現れない。](img/015-step2-3-output-hiz-test.svg)
 
 初期試験では、High/Low期間をそれぞれ100µs程度とします。
 
@@ -5675,7 +5675,7 @@ Q32～Q44の回答をいただいた後、STEP 2の実装コードを提示し�
 
 SM2の出力データを `0x00` に固定して試験します。
 
-![期待結果](016-step2-3-expected-result.svg)
+![期待結果](img/016-step2-3-expected-result.svg)
 
 | RD#  | D0・D4 | 状態            |
 | ---- | ----- | ------------- |
@@ -6120,7 +6120,7 @@ void __time_critical_func(z80_core1_entry)(void)
 
 ## **6. 試験処理のフロー**
 
-![](016-step2-test-flow.svg)
+![](img/016-step2-test-flow.svg)
 
 ## **7. コンソールの期待出力**
 
@@ -6165,13 +6165,13 @@ Hi-Z状態の表示値は `11` 以外でも構いません。D0とD4がHighで�
 
 ### **8.1 期待波形**
 
-![TEST High期間にデータバスがLow出力となり、TEST Low期間にHi-Zへ戻る。](018-test-expected-signals.svg)
+![TEST High期間にデータバスがLow出力となり、TEST Low期間にHi-Zへ戻る。](img/018-test-expected-signals.svg)
 
 ### **8.2 応答時間測定**
 
 まずTESTの立ち上がりエッジをトリガにして、時間軸を拡大します。
 
-![tD0、tD4：TESTからデータ出力までの時間。Δt：SM0とSM1の出力タイミング差。実測値ではなく測定箇所を示した模式図。](019-test-expected-results2.svg)
+![tD0、tD4：TESTからデータ出力までの時間。Δt：SM0とSM1の出力タイミング差。実測値ではなく測定箇所を示した模式図。](img/019-test-expected-results2.svg)
 
 特に注目したいのは、**SM0とSM1の出力タイミング差（Δt）**です。
 
@@ -7322,7 +7322,7 @@ case Z80_CYCLE_MEM_READ:
 
 処理内容は非常に単純です。
 
-![Core1 メインループ MEMREAD処理](020-step3-core1-loop.svg)
+![Core1 メインループ MEMREAD処理](img/020-step3-core1-loop.svg)
 
 `RD#` がHighになるまで待機することで、1回のメモリリードに対してTX FIFOへの書き込みを1回に限定します。
 
@@ -7342,7 +7342,7 @@ RESETをLowに保持したままCLKを開始します。
 
 100kHzでは1クロック周期が10µsですので、1msのRESET保持期間は100クロックに相当します。
 
-![起動時の期待波形。CLKのパルス数と各信号の時間関係は模式的に表示。](021-step3-reset-release-sequence.svg)
+![起動時の期待波形。CLKのパルス数と各信号の時間関係は模式的に表示。](img/021-step3-reset-release-sequence.svg)
 
 RESET解除前に次の条件を確認します。
 
@@ -7370,7 +7370,7 @@ STEP 2で使用した6チャンネルを活用しましょう。
 
 ### **5.1 NOP命令フェッチの期待波形**
 
-![命令フェッチとリフレッシュサイクルの概略波形。厳密なZ80 ACタイミング図ではない。](022-step3-nop-fetch-waveshape.svg)
+![命令フェッチとリフレッシュサイクルの概略波形。厳密なZ80 ACタイミング図ではない。](img/022-step3-nop-fetch-waveshape.svg)
 
 100kHzでWAITが挿入されなければ、以下の値が期待されます。
 
@@ -7408,7 +7408,7 @@ TESTはCore1がメモリリードを認識してから、RD#の終了を認識�
 
 RD#がLowの期間に限定して、以下のアドレス列になっていることを確認します。
 
-![リフレッシュアドレスを除外した論理的な期待波形。](023-step3-nop-fetch-waveshape2.svg)
+![リフレッシュアドレスを除外した論理的な期待波形。](img/023-step3-nop-fetch-waveshape2.svg)
 
 | 命令フェッチ | A2 | A1 | A0 |
 | ------ | -- | -- | -- |
@@ -7528,7 +7528,7 @@ WAITがHighに保持される
 
 これはZ80の正常なM1サイクルの特徴です。
 
-![今回の波形に対応するM1サイクルの模式図。](024-z80-mreq-and-rd.svg)
+![今回の波形に対応するM1サイクルの模式図。](img/024-z80-mreq-and-rd.svg)
 
 リフレッシュサイクルではRDがHighのままです。そのため、今回のPIOによるデータバス方向制御はリフレッシュサイクルを無視できます。
 
@@ -7636,7 +7636,7 @@ STEP 1で、起動時のWAITに短い異常が見られたことを覚えてい�
 
 Z80のCLK供給開始前に、IORQが一時的にLowになっていたと仮定します。
 
-![推定波形](025-step3-z80-cannot-start-waveform.svg)
+![推定波形](img/025-step3-z80-cannot-start-waveform.svg)
 
 PIO1 SM1では、次のような処理が行われます。
 
@@ -7804,7 +7804,7 @@ IORQを追加した波形によって、先ほどの推定が強く裏付けら�
 
 今回の波形とソースコードから、以下の動作が発生したと考えられます。
 
-![推定シーケンス](026-step3-z80-cannot-start-expected-sequence.svg)
+![推定シーケンス](img/026-step3-z80-cannot-start-expected-sequence.svg)
 
 現在の初期化順序に問題があります。
 
@@ -7997,7 +7997,7 @@ printf("Z80 bus idle: OK\n");
 
 ## **3. 修正後の起動シーケンス**
 
-![修正後のシーケンス](027-step2-fixed-reset-sequence.svg)
+![修正後のシーケンス](img/027-step2-fixed-reset-sequence.svg)
 
 ## **4. どちらの方針を採用するか**
 
@@ -8282,7 +8282,7 @@ STEP 2とSTEP 3の差は、主としてGPIO入力オーバーライドのソフ�
 
 今回の測定で興味深いのは、PIOによる出力有効化がCore1によるリード検出よりも先行していることです。
 
-![今回の実測値に基づくタイミング図。40nsの先行時間は公称測定値であり、厳密な時間差ではない。](028-step3-pio1-faster-than-core1-detection.svg)
+![今回の実測値に基づくタイミング図。40nsの先行時間は公称測定値であり、厳密な時間差ではない。](img/028-step3-pio1-faster-than-core1-detection.svg)
 
 今回は常に0x00を出力していますので、問題ありません。
 
@@ -8450,7 +8450,7 @@ LOOP:   JP      LOOP
 
 Z80は次の動作を繰り返します。
 
-![](029-step4-infinite-jmp.svg)
+![](img/029-step4-infinite-jmp.svg)
 
 NOP試験とは異なり、Core1が正しいアドレスを取得し、正しいデータをPIOに供給しなければ、正常な繰り返し動作は成立しません。
 
@@ -8467,7 +8467,7 @@ NOP試験とは異なり、Core1が正しいアドレスを取得し、正しい
 
 ### **無限JPの期待波形**
 
-![模式図。Rはリフレッシュアドレス。各信号の厳密なACタイミングは省略。](030-step4-z80-instruction-waveform.svg)
+![模式図。Rはリフレッシュアドレス。各信号の厳密なACタイミングは省略。](img/030-step4-z80-instruction-waveform.svg)
 
 STEP 3ではRDパルスが40µs周期で発生していましたが、今回は3回のRDパルスを1組とする100µs周期の波形になるはずです。
 
@@ -8653,7 +8653,7 @@ C3hは2進数で `11000011` です。
 
 従って、D0、D1、D6、D7を観測すれば、C3hと00hの切り替わりを確認できます。
 
-![RDがLowの期間に限定した論理値。Hi-Z期間とリフレッシュ期間は省略。](031-step4-databus-signals.svg)
+![RDがLowの期間に限定した論理値。Hi-Z期間とリフレッシュ期間は省略。](img/031-step4-databus-signals.svg)
 
 特に今回は、STEP 3で測定できなかった **RD↓から正しいデータが確定するまでの時間** を測定できます。
 
@@ -8813,7 +8813,7 @@ C3 00 00    JP 0000h
 
 今回の波形では、M1信号を追加したことで、命令フェッチとオペランドリードを明確に区別できます。
 
-![JP 0000hのマシンサイクル模式図。厳密なACタイミングは省略。](032-step4-jp0000-machine-cycle.svg)
+![JP 0000hのマシンサイクル模式図。厳密なACタイミングは省略。](img/032-step4-jp0000-machine-cycle.svg)
 
 画像から読み取れるJP命令の繰り返し周期も約100µsで、10Tの命令実行時間と一致しています。
 
@@ -8909,7 +8909,7 @@ STEP 3の測定結果とも整合性があります。
 
 ### **RD立ち下がりからデータ確定まで**
 
-![STEP 3とSTEP 4-1の測定結果を合成した模式図。OEは直接測定値ではなく、STEP 3の出力有効化時間80nsを使用。](033-step4-one-memread-cycle.svg)
+![STEP 3とSTEP 4-1の測定結果を合成した模式図。OEは直接測定値ではなく、STEP 3の出力有効化時間80nsを使用。](img/033-step4-one-memread-cycle.svg)
 
 Core1の処理時間をRP2350のクロック数に換算すると、以下のようになります。
 
@@ -9249,7 +9249,7 @@ static void z80_mem_init(void) {
 
 WRがLowの期間中、GPIOのスナップショットを繰り返し取得します。WRがHighになったことを検出したら、最後に取得したWR Low時のデータを `mem[]` に格納します。
 
-![メモリライト処理の模式図。WR Low期間中の最後のサンプルを採用する。](034-step4-z80-memwrite-cycle.svg)
+![メモリライト処理の模式図。WR Low期間中の最後のサンプルを採用する。](img/034-step4-z80-memwrite-cycle.svg)
 
 この方式では、WR Lowの検出直後にデータを確定する必要がなく、100kHzでの初期実装に適しています。
 
@@ -9583,7 +9583,7 @@ Memory write test: PASS
 
 ### **メモリライト試験の期待波形**
 
-![100kHz動作時の模式図。緑色の区間がメモリライトサイクル。](035-step4-memwrite-expected-waveform.svg)
+![100kHz動作時の模式図。緑色の区間がメモリライトサイクル。](img/035-step4-memwrite-expected-waveform.svg)
 
 WRパルスは230µs周期で発生します。
 
@@ -10063,7 +10063,7 @@ Z80デコーダでも、以下の命令シーケンスが正常に繰り返さ�
 
 ライトデータも以下の順番で変化しています。
 
-![添付波形から確認できるライトデータの変化（模式図）](036-step4-memwrite-sequence-picture.svg)
+![添付波形から確認できるライトデータの変化（模式図）](img/036-step4-memwrite-sequence-picture.svg)
 
 WRパルスの間隔も約290µsで、29Tという設計値と一致しています。
 
@@ -10274,7 +10274,7 @@ zilog.com
 
 ## **3. 推奨する起動シーケンス**
 
-![推奨起動シーケンスの模式図。厳密なZ80のACタイミング図ではありません。](037-z80-recommended-startup-sequence.svg)
+![推奨起動シーケンスの模式図。厳密なZ80のACタイミング図ではありません。](img/037-z80-recommended-startup-sequence.svg)
 
 1. RESETをLowにする。
 2. WAITをHighに維持する。
