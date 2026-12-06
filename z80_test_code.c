@@ -42,13 +42,13 @@ static const uint8_t test5_program[] = {
 //
 
 static const uint8_t test6_1_program[] = {
-    0x3E, 0x55,       // LD A,55h
-    0xD3, 0x10,       // OUT (10h),A
+    0x3E, 0x55, // LD A,55h
+    0xD3, 0x10, // OUT (10h),A
 
-    0x3E, 0xAA,       // LD A,AAh
-    0xD3, 0x10,       // OUT (10h),A
+    0x3E, 0xAA, // LD A,AAh
+    0xD3, 0x10, // OUT (10h),A
 
-    0xC3, 0x00, 0x00  // JP 0000h
+    0xC3, 0x00, 0x00 // JP 0000h
 };
 
 static const uint8_t test6_2_program[] = {
@@ -59,21 +59,21 @@ static const uint8_t test6_2_program[] = {
 
 static const uint8_t test6_3_program[] = {
     // LOOP: 0000h
-    0x3E, 0x55,       // 0000: LD A,55h
-    0xD3, 0x10,       // 0002: OUT (10h),A
+    0x3E, 0x55, // 0000: LD A,55h
+    0xD3, 0x10, // 0002: OUT (10h),A
 
-    0x3E, 0xAA,       // 0004: LD A,AAh
-    0xD3, 0x11,       // 0006: OUT (11h),A
+    0x3E, 0xAA, // 0004: LD A,AAh
+    0xD3, 0x11, // 0006: OUT (11h),A
 
-    0xAF,             // 0008: XOR A
-    0xDB, 0x10,       // 0009: IN A,(10h)
-    0xFE, 0x55,       // 000B: CP 55h
-    0x20, 0x0F,       // 000D: JR NZ,001Eh
+    0xAF,       // 0008: XOR A
+    0xDB, 0x10, // 0009: IN A,(10h)
+    0xFE, 0x55, // 000B: CP 55h
+    0x20, 0x0F, // 000D: JR NZ,001Eh
 
-    0xAF,             // 000F: XOR A
-    0xDB, 0x11,       // 0010: IN A,(11h)
-    0xFE, 0xAA,       // 0012: CP AAh
-    0x20, 0x08,       // 0014: JR NZ,001Eh
+    0xAF,       // 000F: XOR A
+    0xDB, 0x11, // 0010: IN A,(11h)
+    0xFE, 0xAA, // 0012: CP AAh
+    0x20, 0x08, // 0014: JR NZ,001Eh
 
     // PASS: 0016h
     0x3E, 0xA5,       // 0016: LD A,A5h
@@ -86,11 +86,47 @@ static const uint8_t test6_3_program[] = {
     0xC3, 0x1E, 0x00  // 0023: JP 001Eh
 };
 
-#define LOAD_TEST_CODE(array) do{memcpy(mem, array, sizeof(array)); } while(0)
+static const uint8_t test8_3_read_program[] = {
+    0x3A, 0x00, 0x40, // LD A,(4000H)
+    0x32, 0x02, 0x40, // LD (4002H),A
+    0xC3, 0x06, 0x00  // JP 0006H
+};
 
-void z80_test_code(void)
-{
-#if 1
+static const uint8_t test8_3_write_program[] = {
+    0x3E, 0x55,         // LD A,55H
+    0x32, 0x00, 0x40,   // LD (4000H),A
+
+    0x3E, 0xAA,         // LD A,0AAH
+    0x32, 0x01, 0x40,   // LD (4001H),A
+
+    0xC3, 0x0A, 0x00    // JP 000AH
+};
+
+static const uint8_t test8_3_verify_program[] = {
+    0x3A, 0x00, 0x40,   // LD A,(4000H)
+    0xFE, 0x55,         // CP 55H
+    0x20, 0x0F,         // JR NZ,FAIL
+
+    0x3A, 0x01, 0x40,   // LD A,(4001H)
+    0xFE, 0xFF,         // CP FFH
+    0x20, 0x08,         // JR NZ,FAIL
+
+    0x3E, 0xA5,         // LD A,A5H
+    0x32, 0x02, 0x40,   // LD (4002H),A
+    0xC3, 0x13, 0x00,   // JP 0013H
+
+    0x3E, 0xFF,         // FAIL: LD A,FFH
+    0x32, 0x02, 0x40,   // LD (4002H),A
+    0xC3, 0x1B, 0x00    // JP 001BH
+};
+
+#define LOAD_TEST_CODE(array)              \
+    do {                                   \
+        memcpy(mem, array, sizeof(array)); \
+    } while (0)
+
+void z80_test_code(void) {
+#if 0
     memcpy(mem, test1_program, sizeof(test1_program));
 #endif
 #if 0
@@ -127,5 +163,18 @@ void z80_test_code(void)
 #if 0
     memset(io_test, 0x00, sizeof(io_test));
     LOAD_TEST_CODE(test6_3_program);
+#endif
+#if Z80_TEST_8_3_MODE == 1
+    LOAD_TEST_CODE(test8_3_read_program);
+    mem[0x4000u] = 0x55u;
+    mem[0x4002u] = 0xFFu;
+#elif Z80_TEST_8_3_MODE == 2
+    LOAD_TEST_CODE(test8_3_write_program);
+    mem[0x4000u] = 0xFFu;
+    mem[0x4001u] = 0xFFu;
+    mem[0x4002u] = 0x00u;
+
+#else
+    LOAD_TEST_CODE(test5_program);
 #endif
 }

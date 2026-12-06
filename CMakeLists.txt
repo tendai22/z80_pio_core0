@@ -57,6 +57,11 @@ target_sources(z80_pio_core0 PRIVATE
     z80_clk.c
 )
 
+# unexpected falling-down detection 
+target_compile_options(z80_pio_core0 PRIVATE
+    -Werror=implicit-fallthrough
+)
+
 # Add the standard library to the build
 target_link_libraries(z80_pio_core0
         pico_stdlib)
