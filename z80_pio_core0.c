@@ -146,7 +146,26 @@ static atomic_bool test_access_reached = false;
 static bool test_data_out_fault_injected = false;
 
 #endif
+#if Z80_TEST_8_3_MODE == 6
 
+//
+// Core1 only:
+// RX FIFO fault injection completed.
+//
+
+static bool test_cycle_detect_fault_injected = false;
+
+#endif
+#if Z80_TEST_8_3_MODE == 7
+
+//
+// Core1 only:
+// WAITGEN TX FIFO fault injection completed.
+//
+
+static bool test_waitgen_fault_injected = false;
+
+#endif
 //
 // Core1: Check RESET request.
 //
@@ -675,6 +694,148 @@ static bool test_data_out_fifo_full(void) {
 
 #endif
 
+#if Z80_TEST_8_3_MODE == 6
+
+// static bool test_cycle_detect_fault_injected = false;
+
+static bool test_cycle_detect_fifo_empty(void) {
+
+    //
+    // Stop SM_CYCLE_DETECT only.
+    //
+
+    pio_sm_set_enabled(pio1, SM_CYCLE_DETECT, false);
+
+    //
+    // Drain RX FIFO.
+    //
+
+    for (uint i = 0; i < 8u; i++) {
+
+        if (z80_reset_requested()) {
+            return false;
+        }
+
+        if (pio_sm_is_rx_fifo_empty(
+                pio1, SM_CYCLE_DETECT)) {
+            break;
+        }
+
+        (void)pio_sm_get(pio1, SM_CYCLE_DETECT);
+    }
+
+    //
+    // Confirm RX FIFO EMPTY.
+    //
+
+    if (!pio_sm_is_rx_fifo_empty(
+            pio1, SM_CYCLE_DETECT)) {
+        return false;
+    }
+
+    test_cycle_detect_fault_injected = true;
+
+    return true;
+}
+
+#endif
+#if Z80_TEST_8_3_MODE == 7
+
+//
+// Test 8-6-4:
+// Stop SM_WAITGEN and fill its TX FIFO.
+//
+// Called by Core1 only.
+//
+// Preconditions:
+//   Z80 is held in an I/O READ cycle by WAIT#.
+//   Read data has already been supplied.
+//   SM_WAITGEN is stalled at pull block.
+//
+
+static bool test_waitgen_fifo_full(void) {
+
+    if (z80_reset_requested()) {
+        return false;
+    }
+
+    //
+    // Confirm WAIT# assertion.
+    //
+
+    if (gpio_get(PIN_WAIT)) {
+        return false;
+    }
+
+    //
+    // Confirm WAITGEN is waiting for a release token.
+    //
+
+    if (pio_sm_get_pc(pio1, SM_WAITGEN) !=
+        off_waitgen + 3u) {
+
+        return false;
+    }
+
+    if (!pio_sm_is_tx_fifo_empty(
+            pio1, SM_WAITGEN)) {
+
+        return false;
+    }
+
+    //
+    // Stop SM_WAITGEN only.
+    //
+
+    pio_sm_set_enabled(
+        pio1, SM_WAITGEN, false);
+
+    //
+    // Fill TX FIFO with dummy data.
+    //
+    // Maximum FIFO depth is 8 words.
+    //
+
+    for (uint i = 0; i < 8u; i++) {
+
+        if (z80_reset_requested()) {
+            return false;
+        }
+
+        if (pio_sm_is_tx_fifo_full(
+                pio1, SM_WAITGEN)) {
+            break;
+        }
+
+        pio_sm_put(
+            pio1, SM_WAITGEN, 0x00u);
+    }
+
+    //
+    // Confirm TX FIFO FULL.
+    //
+
+    if (!pio_sm_is_tx_fifo_full(
+            pio1, SM_WAITGEN)) {
+
+        return false;
+    }
+
+    //
+    // Confirm WAIT# is still asserted.
+    //
+
+    if (gpio_get(PIN_WAIT)) {
+        return false;
+    }
+
+    test_waitgen_fault_injected = true;
+
+    return true;
+}
+
+#endif
+
 #if !defined(STRICT_ABORT)
 static inline void z80_data_out(uint8_t data) {
     pio_sm_put_blocking(pio0, SM_DATA_OUT, (uint32_t)data);
@@ -725,7 +886,21 @@ static inline void z80_io_cycle_ack(void) {
 #else
 static inline bool z80_io_cycle_ack(void) {
     while (pio_sm_is_rx_fifo_empty(pio1, SM_CYCLE_DETECT)) {
+#if Z80_TEST_8_3_MODE == 6
 
+        if (test_cycle_detect_fault_injected) {
+
+            test_cycle_detect_fault_injected = false;
+
+            TEST_SET();
+
+            atomic_store_explicit(
+                &test_access_reached,
+                true,
+                memory_order_release);
+        }
+
+#endif
         if (z80_reset_requested()) {
             return false;
         }
@@ -753,7 +928,27 @@ static inline void z80_wait_release(void) {
 #else
 static inline bool z80_wait_release(void) {
     while (pio_sm_is_tx_fifo_full(pio1, SM_WAITGEN)) {
+#if Z80_TEST_8_3_MODE == 7
 
+        //
+        // Test 8-6-4:
+        // Notify Core0 that the actual FIFO wait
+        // loop has been reached.
+        //
+
+        if (test_waitgen_fault_injected) {
+
+            test_waitgen_fault_injected = false;
+
+            TEST_SET();
+
+            atomic_store_explicit(
+                &test_access_reached,
+                true,
+                memory_order_release);
+        }
+
+#endif
         if (z80_reset_requested()) {
             return false;
         }
@@ -1022,6 +1217,24 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             //
             // Consume I/O cycle notification.
             //
+#if Z80_TEST_8_3_MODE == 6
+
+            if (port == TEST_8_5_READ_PORT &&
+                test_access_is_armed()) {
+
+                if (!test_cycle_detect_fifo_empty()) {
+
+                    TEST_CLR();
+
+                    if (z80_reset_requested()) {
+                        return Z80_BUS_EXIT_RESET_REQUEST;
+                    }
+
+                    return Z80_BUS_EXIT_INTERNAL_ERROR;
+                }
+            }
+
+#endif
 #if defined(STRICT_ABORT)
             if (!z80_io_cycle_ack()) {
                 TEST_CLR();
@@ -1127,17 +1340,45 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
                 TEST_CLR();
                 return Z80_BUS_EXIT_RESET_REQUEST;
             }
+#if Z80_TEST_8_3_MODE == 7
+
+            //
+            // Test 8-6-4:
+            // Inject TX FIFO FULL before releasing WAIT#.
+            //
+
+            if (port == TEST_8_5_READ_PORT &&
+                test_access_is_armed()) {
+
+                if (!test_waitgen_fifo_full()) {
+
+                    TEST_CLR();
+
+                    if (z80_reset_requested()) {
+                        return Z80_BUS_EXIT_RESET_REQUEST;
+                    }
+
+                    return Z80_BUS_EXIT_INTERNAL_ERROR;
+                }
+            }
+
+#endif
 
             //
             // Release WAIT#.
             //
+
 #if defined(STRICT_ABORT)
+
             if (!z80_wait_release()) {
                 TEST_CLR();
                 return Z80_BUS_EXIT_RESET_REQUEST;
             }
+
 #else
+
             z80_wait_release();
+
 #endif
             //
             // Wait until RD# is negated.
@@ -2140,6 +2381,185 @@ int main(void) {
 
     printf("DATA_OUT FIFO FULL test: PASS\n");
 
+#elif Z80_TEST_8_3_MODE == 6
+
+    //
+    // Test 8-6-3:
+    // Confirm actual RX FIFO EMPTY wait.
+    //
+
+    printf("CYCLE_DETECT FIFO EMPTY test: start\n");
+
+    sleep_ms(TEST_8_5_WAIT_MS);
+
+    uint32_t wait_pins = gpio_get_all();
+
+    uint32_t pio1_ctrl = pio1->ctrl;
+
+    bool sm_enabled =
+        (pio1_ctrl &
+         (1u << SM_CYCLE_DETECT)) != 0u;
+
+    bool waitgen_enabled =
+        (pio1_ctrl &
+         (1u << SM_WAITGEN)) != 0u;
+
+    bool rx_empty =
+        pio_sm_is_rx_fifo_empty(
+            pio1, SM_CYCLE_DETECT);
+
+    uint32_t rx_level =
+        pio_sm_get_rx_fifo_level(
+            pio1, SM_CYCLE_DETECT);
+
+    uint32_t waitgen_pc =
+        pio_sm_get_pc(pio1, SM_WAITGEN);
+
+    printf("RESET# : %u\n",
+           (unsigned)((wait_pins >> PIN_RESET) & 1u));
+
+    printf("WAIT#  : %u\n",
+           (unsigned)((wait_pins >> PIN_WAIT) & 1u));
+
+    printf("IORQ#  : %u\n",
+           (unsigned)((wait_pins >> PIN_IORQ) & 1u));
+
+    printf("RD#    : %u\n",
+           (unsigned)((wait_pins >> PIN_RD) & 1u));
+
+    printf("WR#    : %u\n",
+           (unsigned)((wait_pins >> PIN_WR) & 1u));
+
+    printf("CYCLE_DETECT enabled : %u\n",
+           (unsigned)sm_enabled);
+
+    printf("CYCLE_DETECT RX EMPTY: %u\n",
+           (unsigned)rx_empty);
+
+    printf("CYCLE_DETECT RX level: %u\n",
+           (unsigned)rx_level);
+
+    printf("WAITGEN enabled: %u\n",
+           (unsigned)waitgen_enabled);
+
+    printf("WAITGEN PC: %u\n",
+           (unsigned)waitgen_pc);
+
+    if (z80_get_state() != Z80_STATE_RUNNING ||
+        !(wait_pins & (1u << PIN_RESET)) ||
+        (wait_pins & (1u << PIN_WAIT)) ||
+        (wait_pins & (1u << PIN_IORQ)) ||
+        (wait_pins & (1u << PIN_RD)) ||
+        !(wait_pins & (1u << PIN_WR)) ||
+        sm_enabled ||
+        !rx_empty ||
+        rx_level != 0u ||
+        !waitgen_enabled ||
+        waitgen_pc != off_waitgen + 3u) {
+
+        printf("CYCLE_DETECT FIFO EMPTY test: FAIL\n");
+        goto fail;
+    }
+
+    printf("CYCLE_DETECT FIFO EMPTY test: PASS\n");
+
+#elif Z80_TEST_8_3_MODE == 7
+
+    //
+    // Test 8-6-4:
+    // Confirm actual WAITGEN TX FIFO FULL wait.
+    //
+
+    printf("WAITGEN FIFO FULL test: start\n");
+
+    sleep_ms(TEST_8_5_WAIT_MS);
+
+    uint32_t wait_pins = gpio_get_all();
+
+    uint32_t pio1_ctrl = pio1->ctrl;
+
+    bool cycle_detect_enabled =
+        (pio1_ctrl &
+         (1u << SM_CYCLE_DETECT)) != 0u;
+
+    bool waitgen_enabled =
+        (pio1_ctrl &
+         (1u << SM_WAITGEN)) != 0u;
+
+    uint32_t rx_level =
+        pio_sm_get_rx_fifo_level(
+            pio1, SM_CYCLE_DETECT);
+
+    bool tx_full =
+        pio_sm_is_tx_fifo_full(
+            pio1, SM_WAITGEN);
+
+    uint32_t tx_level =
+        pio_sm_get_tx_fifo_level(
+            pio1, SM_WAITGEN);
+
+    uint32_t waitgen_pc =
+        pio_sm_get_pc(pio1, SM_WAITGEN);
+
+    uint8_t bus_data =
+        (uint8_t)((wait_pins >> PIN_D0) & 0xFFu);
+
+    printf("RESET# : %u\n",
+           (unsigned)((wait_pins >> PIN_RESET) & 1u));
+
+    printf("WAIT#  : %u\n",
+           (unsigned)((wait_pins >> PIN_WAIT) & 1u));
+
+    printf("IORQ#  : %u\n",
+           (unsigned)((wait_pins >> PIN_IORQ) & 1u));
+
+    printf("RD#    : %u\n",
+           (unsigned)((wait_pins >> PIN_RD) & 1u));
+
+    printf("WR#    : %u\n",
+           (unsigned)((wait_pins >> PIN_WR) & 1u));
+
+    printf("DATA   : %02X\n",
+           (unsigned)bus_data);
+
+    printf("CYCLE_DETECT enabled : %u\n",
+           (unsigned)cycle_detect_enabled);
+
+    printf("CYCLE_DETECT RX level: %u\n",
+           (unsigned)rx_level);
+
+    printf("WAITGEN enabled : %u\n",
+           (unsigned)waitgen_enabled);
+
+    printf("WAITGEN TX FULL : %u\n",
+           (unsigned)tx_full);
+
+    printf("WAITGEN TX level: %u\n",
+           (unsigned)tx_level);
+
+    printf("WAITGEN PC: %u\n",
+           (unsigned)waitgen_pc);
+
+    if (z80_get_state() != Z80_STATE_RUNNING ||
+        !(wait_pins & (1u << PIN_RESET)) ||
+        (wait_pins & (1u << PIN_WAIT)) ||
+        (wait_pins & (1u << PIN_IORQ)) ||
+        (wait_pins & (1u << PIN_RD)) ||
+        !(wait_pins & (1u << PIN_WR)) ||
+        bus_data != 0xAAu ||
+        !cycle_detect_enabled ||
+        rx_level != 0u ||
+        waitgen_enabled ||
+        !tx_full ||
+        tx_level != 4u ||
+        waitgen_pc != off_waitgen + 3u) {
+
+        printf("WAITGEN FIFO FULL test: FAIL\n");
+        goto fail;
+    }
+
+    printf("WAITGEN FIFO FULL test: PASS\n");
+
 #endif
     //
     // Issue RESET immediately.
@@ -2175,6 +2595,66 @@ int main(void) {
 
     uint32_t stopped_tx_level =
         pio_sm_get_tx_fifo_level(pio0, SM_DATA_OUT);
+
+    printf("Stopped TX FULL : %u\n",
+           (unsigned)stopped_tx_full);
+
+    printf("Stopped TX level: %u\n",
+           (unsigned)stopped_tx_level);
+
+    if (!stopped_tx_full ||
+        stopped_tx_level != 4u) {
+
+        printf("FIFO retention: FAIL\n");
+        goto fail;
+    }
+
+    printf("FIFO retention: PASS\n");
+
+#elif Z80_TEST_8_3_MODE == 6
+
+    //
+    // Confirm that RX FIFO remains empty
+    // during STOPPED.
+    //
+
+    bool stopped_rx_empty =
+        pio_sm_is_rx_fifo_empty(
+            pio1, SM_CYCLE_DETECT);
+
+    uint32_t stopped_rx_level =
+        pio_sm_get_rx_fifo_level(
+            pio1, SM_CYCLE_DETECT);
+
+    printf("Stopped RX EMPTY: %u\n",
+           (unsigned)stopped_rx_empty);
+
+    printf("Stopped RX level: %u\n",
+           (unsigned)stopped_rx_level);
+
+    if (!stopped_rx_empty ||
+        stopped_rx_level != 0u) {
+
+        printf("FIFO retention: FAIL\n");
+        goto fail;
+    }
+
+    printf("FIFO retention: PASS\n");
+
+#elif Z80_TEST_8_3_MODE == 7
+
+    //
+    // Confirm that WAITGEN TX FIFO contents
+    // are preserved during STOPPED.
+    //
+
+    bool stopped_tx_full =
+        pio_sm_is_tx_fifo_full(
+            pio1, SM_WAITGEN);
+
+    uint32_t stopped_tx_level =
+        pio_sm_get_tx_fifo_level(
+            pio1, SM_WAITGEN);
 
     printf("Stopped TX FULL : %u\n",
            (unsigned)stopped_tx_full);
@@ -2267,7 +2747,8 @@ int main(void) {
     }
 
     printf("I/O WRITE abort: PASS\n");
-#elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5
+#elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5 || \
+      Z80_TEST_8_3_MODE == 6 || Z80_TEST_8_3_MODE == 7
 
     printf("IO[10]: %02X\n",
            (unsigned)io_test[0x10u]);
@@ -2372,6 +2853,32 @@ int main(void) {
 
     printf("Long STOPPED FIFO retention: PASS\n");
 
+#elif Z80_TEST_8_3_MODE == 6
+
+    if (!pio_sm_is_rx_fifo_empty(
+            pio1, SM_CYCLE_DETECT) ||
+        pio_sm_get_rx_fifo_level(
+            pio1, SM_CYCLE_DETECT) != 0u) {
+
+        printf("Long STOPPED FIFO retention: FAIL\n");
+        goto fail;
+    }
+
+    printf("Long STOPPED FIFO retention: PASS\n");
+
+#elif Z80_TEST_8_3_MODE == 7
+
+    if (!pio_sm_is_tx_fifo_full(
+            pio1, SM_WAITGEN) ||
+        pio_sm_get_tx_fifo_level(
+            pio1, SM_WAITGEN) != 4u) {
+
+        printf("Long STOPPED FIFO retention: FAIL\n");
+        goto fail;
+    }
+
+    printf("Long STOPPED FIFO retention: PASS\n");
+
 #endif
     //
     // Clear previous write result while STOPPED.
@@ -2397,7 +2904,9 @@ int main(void) {
 //
 // Wait for Z80 to publish the result.
 //
-#if Z80_TEST_8_3_MODE == 3 || Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5
+#if Z80_TEST_8_3_MODE == 3 || Z80_TEST_8_3_MODE == 4 || \
+    Z80_TEST_8_3_MODE == 5 || Z80_TEST_8_3_MODE == 6 || \
+    Z80_TEST_8_3_MODE == 7
     const uint16_t result_address = 0x4000u;
 #else
     const uint16_t result_address = 0x4002u;
@@ -2492,7 +3001,8 @@ int main(void) {
     }
 
     printf("I/O WRITE recovery: PASS\n");
-#elif Z80_TEST_8_3_MODE == 4 ||  Z80_TEST_8_3_MODE == 5
+#elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5 || \
+    Z80_TEST_8_3_MODE == 6 || Z80_TEST_8_3_MODE == 7
 
     printf("IO[10]: %02X\n",
            (unsigned)io_test[0x10u]);
@@ -2534,9 +3044,67 @@ int main(void) {
 
     printf("FIFO recovery: PASS\n");
 
+#elif Z80_TEST_8_3_MODE == 6
+
+    //
+    // RX FIFO state is diagnostic information only.
+    //
+    // Successful I/O READ proves that CYCLE_DETECT
+    // and z80_io_cycle_ack() are operational again.
+    //
+
+    bool recovered_rx_empty =
+        pio_sm_is_rx_fifo_empty(
+            pio1, SM_CYCLE_DETECT);
+
+    uint32_t recovered_rx_level =
+        pio_sm_get_rx_fifo_level(
+            pio1, SM_CYCLE_DETECT);
+
+    printf("Recovered RX EMPTY: %u\n",
+           (unsigned)recovered_rx_empty);
+
+    printf("Recovered RX level: %u\n",
+           (unsigned)recovered_rx_level);
+
+    printf("FIFO recovery: PASS\n");
+
+#elif Z80_TEST_8_3_MODE == 7
+
+    //
+    // Confirm that WAITGEN TX FIFO FULL
+    // has been resolved.
+    //
+
+    bool recovered_tx_full =
+        pio_sm_is_tx_fifo_full(
+            pio1, SM_WAITGEN);
+
+    uint32_t recovered_tx_level =
+        pio_sm_get_tx_fifo_level(
+            pio1, SM_WAITGEN);
+
+    printf("Recovered TX FULL : %u\n",
+           (unsigned)recovered_tx_full);
+
+    printf("Recovered TX level: %u\n",
+           (unsigned)recovered_tx_level);
+
+    if (recovered_tx_full) {
+
+        printf("FIFO recovery: FAIL\n");
+        goto fail;
+    }
+
+    printf("FIFO recovery: PASS\n");
+
 #endif
 
-#if Z80_TEST_8_3_MODE == 5
+#if Z80_TEST_8_3_MODE == 7
+    printf("Test 8-6-4: PASS\n");
+#elif Z80_TEST_8_3_MODE == 6
+    printf("Test 8-6-3: PASS\n");
+#elif Z80_TEST_8_3_MODE == 5
     printf("Test 8-6-2: PASS\n");
 #elif Z80_TEST_8_3_MODE == 4
     printf("Test 8-5: PASS\n");
@@ -2562,7 +3130,11 @@ fail:
         true,
         memory_order_release);
 
-#if Z80_TEST_8_3_MODE == 5
+#if Z80_TEST_8_3_MODE == 7
+    printf("Test 8-6-4: FAIL\n");
+#elif Z80_TEST_8_3_MODE == 6
+    printf("Test 8-6-3: FAIL\n");
+#elif Z80_TEST_8_3_MODE == 5
     printf("Test 8-6-2: FAIL\n");
 #elif Z80_TEST_8_3_MODE == 4
     printf("Test 8-5: FAIL\n");

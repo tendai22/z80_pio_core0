@@ -209,7 +209,8 @@ void z80_test_code(void) {
     io_test[0x10u] = 0xFFu;
     io_test[0x11u] = 0xFFu;
     mem[0x4000u] = 0xFFu;
-#elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5
+#elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5 || \
+      Z80_TEST_8_3_MODE == 6 || Z80_TEST_8_3_MODE == 7
 
     //
     // Test 8-5:
