@@ -858,51 +858,133 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
 
         case Z80_CYCLE_IO_READ: {
             TEST_SET();
+
             uint8_t port = z80_get_io_address(pins);
+
             //
             // Consume I/O cycle notification.
             //
+
             z80_io_cycle_ack();
+
             //
             // Confirm WAIT# assertion.
             //
+
             while (gpio_get(PIN_WAIT)) {
+
+                if (z80_reset_requested()) {
+                    TEST_CLR();
+                    return Z80_BUS_EXIT_RESET_REQUEST;
+                }
+
                 tight_loop_contents();
             }
+
+            //
+            // Abort before executing I/O service.
+            //
+
+            if (z80_reset_requested()) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+
             //
             // Execute I/O service.
             //
+
             uint8_t data = z80_io_read(port);
+
             //
-            // Supply read data to Z80.
+            // Drive Z80 data bus.
             //
+
             z80_data_out(data);
+
             //
-            // Temporary delay to ensure data output
-            // before releasing WAIT#.
+            // Allow read data to settle.
+            // Temporary delay for initial testing.
             //
+
             busy_wait_us_32(1u);
+
+#if Z80_TEST_8_3_MODE == 4
+
+            //
+            // Test 8-5:
+            // Suspend I/O READ after driving data bus,
+            // but before releasing WAIT#.
+            //
+
+            if (port == TEST_8_5_READ_PORT &&
+                test_access_is_armed()) {
+
+                test_access_wait_reset();
+
+                //
+                // Do NOT release WAIT#.
+                // Common stop processing will make
+                // the data bus Hi-Z.
+                //
+
+                TEST_CLR();
+
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+
+#endif
+
+            //
+            // Abort before releasing WAIT#.
+            //
+
+            if (z80_reset_requested()) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+
             //
             // Release WAIT#.
             //
+
             z80_wait_release();
+
             //
             // Wait until RD# is negated.
             //
+
             while (!(gpio_get_all() & (1u << PIN_RD))) {
+
+                if (z80_reset_requested()) {
+                    TEST_CLR();
+                    return Z80_BUS_EXIT_RESET_REQUEST;
+                }
+
                 TOGGLE();
                 tight_loop_contents();
             }
+
             TEST_SET();
+
             //
             // Wait until IORQ# is negated.
             //
+
             while (!(gpio_get_all() & (1u << PIN_IORQ))) {
+
+                if (z80_reset_requested()) {
+                    TEST_CLR();
+                    return Z80_BUS_EXIT_RESET_REQUEST;
+                }
+
+                TOGGLE();
                 tight_loop_contents();
             }
+
             TEST_CLR();
             break;
-        }
+        } 
         //
         // Idle
         //
@@ -1739,7 +1821,59 @@ int main(void) {
     }
 
     printf("I/O WRITE WAIT test: PASS\n");
+#elif Z80_TEST_8_3_MODE == 4
 
+    //
+    // Keep Z80 in WAIT state for observation.
+    //
+
+    printf("I/O READ WAIT test: start\n");
+
+    sleep_ms(TEST_8_5_WAIT_MS);
+
+    uint32_t wait_pins = gpio_get_all();
+
+    uint8_t read_data =
+        (uint8_t)(wait_pins >> PIN_D0);
+
+    uint32_t waitgen_pc =
+        pio_sm_get_pc(pio1, SM_WAITGEN);
+
+    printf("WAIT# : %u\n",
+           (unsigned)((wait_pins >> PIN_WAIT) & 1u));
+
+    printf("IORQ# : %u\n",
+           (unsigned)((wait_pins >> PIN_IORQ) & 1u));
+
+    printf("RD#   : %u\n",
+           (unsigned)((wait_pins >> PIN_RD) & 1u));
+
+    printf("WR#   : %u\n",
+           (unsigned)((wait_pins >> PIN_WR) & 1u));
+
+    printf("DATA  : %02X\n",
+           (unsigned)read_data);
+
+    printf("WAITGEN PC: %u\n",
+           (unsigned)waitgen_pc);
+
+    //
+    // Confirm the I/O READ cycle is held,
+    // and the expected data is driven.
+    //
+
+    if (z80_get_state() != Z80_STATE_RUNNING ||
+        (wait_pins & (1u << PIN_WAIT)) ||
+        (wait_pins & (1u << PIN_IORQ)) ||
+        (wait_pins & (1u << PIN_RD)) ||
+        !(wait_pins & (1u << PIN_WR)) ||
+        read_data != 0xAAu) {
+
+        printf("I/O READ WAIT test: FAIL\n");
+        goto fail;
+    }
+
+    printf("I/O READ WAIT test: PASS\n");
 #endif
     //
     // Issue RESET immediately.
@@ -1839,7 +1973,36 @@ int main(void) {
     }
 
     printf("I/O WRITE abort: PASS\n");
+#elif Z80_TEST_8_3_MODE == 4
 
+    printf("IO[10]: %02X\n",
+           (unsigned)io_test[0x10u]);
+
+    printf("IO[11]: %02X\n",
+           (unsigned)io_test[0x11u]);
+
+    printf("MEM[4000]: %02X\n",
+           (unsigned)mem[0x4000u]);
+
+    printf("MEM[4001]: %02X\n",
+           (unsigned)mem[0x4001u]);
+
+    //
+    // Confirm that the first I/O READ completed,
+    // but the second I/O READ did not reach
+    // the subsequent memory write.
+    //
+
+    if (io_test[0x10u] != 0x55u ||
+        io_test[0x11u] != 0xAAu ||
+        mem[0x4000u] != 0xFFu ||
+        mem[0x4001u] != 0x55u) {
+
+        printf("I/O READ abort: FAIL\n");
+        goto fail;
+    }
+
+    printf("I/O READ abort: PASS\n");
 #endif
 
     //
@@ -1929,7 +2092,7 @@ int main(void) {
 //
 // Wait for Z80 to publish the result.
 //
-#if Z80_TEST_8_3_MODE == 3
+#if Z80_TEST_8_3_MODE == 3 || Z80_TEST_8_3_MODE == 4
     const uint16_t result_address = 0x4000u;
 #else
     const uint16_t result_address = 0x4002u;
@@ -2024,10 +2187,29 @@ int main(void) {
     }
 
     printf("I/O WRITE recovery: PASS\n");
+#elif Z80_TEST_8_3_MODE == 4
 
+    printf("IO[10]: %02X\n",
+           (unsigned)io_test[0x10u]);
+
+    printf("IO[11]: %02X\n",
+           (unsigned)io_test[0x11u]);
+
+    if (io_test[0x10u] != 0x55u ||
+        io_test[0x11u] != 0xAAu ||
+        mem[0x4000u] != 0xAAu ||
+        mem[0x4001u] != 0x55u) {
+
+        printf("I/O READ recovery: FAIL\n");
+        goto fail;
+    }
+
+    printf("I/O READ recovery: PASS\n");
 #endif
 
-#if Z80_TEST_8_3_MODE == 3
+#if Z80_TEST_8_3_MODE == 4
+    printf("Test 8-5: PASS\n");
+#elif Z80_TEST_8_3_MODE == 3
     printf("Test 8-4: PASS\n");
 #else
     printf("Test 8-3: PASS\n");
@@ -2049,11 +2231,14 @@ fail:
         true,
         memory_order_release);
 
-#if Z80_TEST_8_3_MODE == 3
+#if Z80_TEST_8_3_MODE == 4
+    printf("Test 8-5: FAIL\n");
+#elif Z80_TEST_8_3_MODE == 3
     printf("Test 8-4: FAIL\n");
 #else
     printf("Test 8-3: FAIL\n");
 #endif
+
     printf("reset_request   : %u\n",
            (unsigned)atomic_load_explicit(
                &z80_reset_request,

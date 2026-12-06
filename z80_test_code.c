@@ -138,6 +138,19 @@ static const uint8_t test8_4_program[] = {
     0xC3, 0x0D, 0x00 // JP 000Dh
 };
 
+static const uint8_t test8_5_program[] = {
+    0xDB, 0x10,         // IN A,(10h)
+    0x32, 0x01, 0x40,   // LD (4001h),A
+
+    0xDB, 0x11,         // IN A,(11h)
+    0x32, 0x00, 0x40,   // LD (4000h),A
+
+    0xC3, 0x0A, 0x00    // JP 000Ah
+};
+
+//
+//
+//
 #define LOAD_TEST_CODE(array)              \
     do {                                   \
         memcpy(mem, array, sizeof(array)); \
@@ -196,6 +209,28 @@ void z80_test_code(void) {
     io_test[0x10u] = 0xFFu;
     io_test[0x11u] = 0xFFu;
     mem[0x4000u] = 0xFFu;
+#elif Z80_TEST_8_3_MODE == 4
+
+    //
+    // Test 8-5:
+    // RESET recovery during I/O READ.
+    //
+
+    LOAD_TEST_CODE(test8_5_program);
+
+    //
+    // Initialize I/O READ data.
+    //
+
+    io_test[0x10u] = 0x55u;
+    io_test[0x11u] = 0xAAu;
+
+    //
+    // Initialize verification area.
+    //
+
+    mem[0x4000u] = 0xFFu;
+    mem[0x4001u] = 0xFFu;
 #else
     LOAD_TEST_CODE(test5_program);
 #endif

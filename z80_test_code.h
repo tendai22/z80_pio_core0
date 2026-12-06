@@ -6,9 +6,10 @@
 // 0: Disable test hooks.
 // 1: Memory READ abort test.
 // 2: Memory WRITE abort and retention test.
-//
+// 3: Test 8-4：I/O WRITE
+// 4: Test 8-5：I/O READ
 
-#define Z80_TEST_8_3_MODE 3
+#define Z80_TEST_8_3_MODE 4
 
 //
 // Test 8-3 configuration.
@@ -28,3 +29,9 @@
 
 extern void z80_test_code(void);
 extern const uint8_t test8_3_verify_program[32];
+
+//
+// Test 8-5 configuration.
+//
+#define TEST_8_5_READ_PORT      0x11u
+#define TEST_8_5_WAIT_MS        100u
