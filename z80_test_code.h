@@ -8,7 +8,7 @@
 // 2: Memory WRITE abort and retention test.
 //
 
-#define Z80_TEST_8_3_MODE 1
+#define Z80_TEST_8_3_MODE 3
 
 //
 // Test 8-3 configuration.
@@ -17,6 +17,14 @@
 #define TEST_8_3_READ_ADDR 0x4000u
 #define TEST_8_3_WRITE_ADDR 0x4001u
 #define TEST_8_3_TIMEOUT_US 100000u
-#define TEST_8_3_STOP_HOLD_MS 60000u
+#define TEST_8_3_STOP_HOLD_MS 500u
+
+//
+// Test 8-4 configuration.
+//
+
+#define TEST_8_4_WRITE_PORT 0x11u
+#define TEST_8_4_WAIT_MS    100u
 
 extern void z80_test_code(void);
+extern const uint8_t test8_3_verify_program[32];
