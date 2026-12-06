@@ -9,7 +9,7 @@
 // 3: Test 8-4：I/O WRITE
 // 4: Test 8-5：I/O READ
 
-#define Z80_TEST_8_3_MODE 4
+#define Z80_TEST_8_3_MODE 3
 
 //
 // Test 8-3 configuration.

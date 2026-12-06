@@ -19,6 +19,8 @@
 #include "z80_rp2350a.pio.h"
 #include "z80_test_code.h"
 
+#define STRICT_ABORT 1
+
 //
 // Z80 GPIO assignment
 //
@@ -612,26 +614,81 @@ static inline void z80_io_write(uint8_t port, uint8_t data) {
     io_test[port] = data;
 }
 
+#if !defined(STRICT_ABORT)
 static inline void z80_data_out(uint8_t data) {
-    pio_sm_put_blocking(
-        pio0, SM_DATA_OUT, (uint32_t)data);
+    pio_sm_put_blocking(pio0, SM_DATA_OUT, (uint32_t)data);
 }
+#else
+static inline bool z80_data_out(uint8_t data) {
+    while (pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT)) {
+        if (z80_reset_requested()) {
+            return false;
+        }
+        tight_loop_contents();
+    }
+    if (z80_reset_requested()) {
+        return false;
+    }
+    pio_sm_put(pio0, SM_DATA_OUT, (uint32_t)data);
+    return true;
+}
+#endif
 
 //
 // I/O cycle notification
 //
 
+#if !defined(STRICT_ABORT)
 static inline void z80_io_cycle_ack(void) {
     (void)pio_sm_get_blocking(pio1, SM_CYCLE_DETECT);
 }
+#else
+static inline bool z80_io_cycle_ack(void) {
+    while (pio_sm_is_rx_fifo_empty(pio1, SM_CYCLE_DETECT)) {
+
+        if (z80_reset_requested()) {
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+
+    if (z80_reset_requested()) {
+        return false;
+    }
+
+    (void)pio_sm_get(pio1, SM_CYCLE_DETECT);
+    return true;
+}
+#endif
 
 //
 // Release WAIT#
 //
 
+#if !defined(STRICT_ABORT)
 static inline void z80_wait_release(void) {
     pio_sm_put_blocking(pio1, SM_WAITGEN, 0u);
 }
+#else
+static inline bool z80_wait_release(void) {
+    while (pio_sm_is_tx_fifo_full(pio1, SM_WAITGEN)) {
+
+        if (z80_reset_requested()) {
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+
+    if (z80_reset_requested()) {
+        return false;
+    }
+
+    pio_sm_put(pio1, SM_WAITGEN, 0u);
+    return true;
+}
+#endif
 //
 // STEP 4-3: Z80 memory read/write test
 //
@@ -650,7 +707,14 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             TEST_SET();
             uint16_t address = z80_get_address(pins);
             uint8_t data = mem[address];
+#if defined(STRICT_ABORT)
+            if (!z80_data_out(data)) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+#else
             z80_data_out(data);
+#endif
 #if Z80_TEST_8_3_MODE == 1
 
             //
@@ -766,7 +830,14 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             //
             // Consume I/O cycle notification.
             //
+#if defined(STRICT_ABORT)
+            if (!z80_io_cycle_ack()) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+#else
             z80_io_cycle_ack();
+#endif
             //
             // Confirm WAIT# assertion.
             //
@@ -825,7 +896,14 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             //
             // Release WAIT#.
             //
+#if defined(STRICT_ABORT)
+            if (!z80_wait_release()) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+#else
             z80_wait_release();
+#endif
             //
             // Wait until WR# is negated.
             //
@@ -864,8 +942,14 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             //
             // Consume I/O cycle notification.
             //
-
+#if defined(STRICT_ABORT)
+            if (!z80_io_cycle_ack()) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+#else
             z80_io_cycle_ack();
+#endif
 
             //
             // Confirm WAIT# assertion.
@@ -899,9 +983,14 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             //
             // Drive Z80 data bus.
             //
-
+#if defined(STRICT_ABORT)
+            if (!z80_data_out(data)) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+#else
             z80_data_out(data);
-
+#endif
             //
             // Allow read data to settle.
             // Temporary delay for initial testing.
@@ -947,9 +1036,14 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             //
             // Release WAIT#.
             //
-
+#if defined(STRICT_ABORT)
+            if (!z80_wait_release()) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+#else
             z80_wait_release();
-
+#endif
             //
             // Wait until RD# is negated.
             //
@@ -984,7 +1078,7 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
 
             TEST_CLR();
             break;
-        } 
+        }
         //
         // Idle
         //
@@ -1207,9 +1301,17 @@ __time_critical_func(z80_start_sequence)(void) {
     //
     // Ensure initial data output is NOP.
     //
-
+#if defined(STRICT_ABORT)
+    if (!z80_data_out(0x00u)) {
+        atomic_store_explicit(
+            &z80_error_code,
+            Z80_ERR_INTERNAL,
+            memory_order_relaxed);
+        return false;
+    }
+#else
     z80_data_out(0x00u);
-
+#endif
     busy_wait_us_32(10u);
 
     //
