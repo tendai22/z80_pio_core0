@@ -21,6 +21,12 @@
 
 #define STRICT_ABORT 1
 
+#if Z80_TEST_8_3_MODE >= 5 && Z80_TEST_8_3_MODE <= 7
+#if !defined(STRICT_ABORT)
+#error "FIFO abort tests require STRICT_ABORT"
+#endif
+#endif
+
 //
 // Z80 GPIO assignment
 //
@@ -129,6 +135,16 @@ static atomic_bool test_access_armed = true;
 // Core1 -> Core0
 //
 static atomic_bool test_access_reached = false;
+#endif
+#if Z80_TEST_8_3_MODE == 5
+
+//
+// Core1 only:
+// TX FIFO fault injection completed.
+//
+
+static bool test_data_out_fault_injected = false;
+
 #endif
 
 //
@@ -614,13 +630,76 @@ static inline void z80_io_write(uint8_t port, uint8_t data) {
     io_test[port] = data;
 }
 
+#if Z80_TEST_8_3_MODE == 5
+
+//
+// Test 8-6-2:
+// Stop SM_DATA_OUT and fill its TX FIFO.
+//
+// Called by Core1 only.
+//
+// Preconditions:
+//   Z80 is held in an I/O READ cycle by WAIT#.
+//
+
+static bool test_data_out_fifo_full(void) {
+    //
+    // Stop SM_DATA_OUT only.
+    //
+    pio_sm_set_enabled(pio0, SM_DATA_OUT, false);
+    //
+    // Fill TX FIFO with dummy data.
+    //
+    // Maximum FIFO depth is 8 words.
+    //
+    for (uint i = 0; i < 8u; i++) {
+        if (z80_reset_requested()) {
+            return false;
+        }
+        if (pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT)) {
+            break;
+        }
+        pio_sm_put(pio0, SM_DATA_OUT, 0x00u);
+    }
+
+    //
+    // Confirm TX FIFO FULL.
+    //
+
+    if (!pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT)) {
+        return false;
+    }
+    test_data_out_fault_injected = true;
+    return true;
+}
+
+#endif
+
 #if !defined(STRICT_ABORT)
 static inline void z80_data_out(uint8_t data) {
     pio_sm_put_blocking(pio0, SM_DATA_OUT, (uint32_t)data);
 }
 #else
 static inline bool z80_data_out(uint8_t data) {
+
     while (pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT)) {
+
+#if Z80_TEST_8_3_MODE == 5
+        //
+        // Test 8-6-2:
+        // Notify Core0 that the actual FIFO wait
+        // loop has been reached.
+        //
+        if (test_data_out_fault_injected) {
+            test_data_out_fault_injected = false;
+            TEST_SET();
+            atomic_store_explicit(
+                &test_access_reached,
+                true,
+                memory_order_release);
+        }
+#endif
+
         if (z80_reset_requested()) {
             return false;
         }
@@ -632,6 +711,7 @@ static inline bool z80_data_out(uint8_t data) {
     pio_sm_put(pio0, SM_DATA_OUT, (uint32_t)data);
     return true;
 }
+
 #endif
 
 //
@@ -979,6 +1059,21 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             //
 
             uint8_t data = z80_io_read(port);
+#if Z80_TEST_8_3_MODE == 5
+            //
+            // Test 8-6-2:
+            // Inject TX FIFO FULL before supplying read data.
+            //
+            if (port == TEST_8_5_READ_PORT && test_access_is_armed()) {
+                if (!test_data_out_fifo_full()) {
+                    TEST_CLR();
+                    if (z80_reset_requested()) {
+                        return Z80_BUS_EXIT_RESET_REQUEST;
+                    }
+                    return Z80_BUS_EXIT_INTERNAL_ERROR;
+                }
+            }
+#endif
 
             //
             // Drive Z80 data bus.
@@ -1976,6 +2071,75 @@ int main(void) {
     }
 
     printf("I/O READ WAIT test: PASS\n");
+#elif Z80_TEST_8_3_MODE == 5
+
+    //
+    // Test 8-6-2:
+    // Confirm actual TX FIFO FULL wait.
+    //
+
+    printf("DATA_OUT FIFO FULL test: start\n");
+
+    sleep_ms(TEST_8_5_WAIT_MS);
+
+    uint32_t wait_pins = gpio_get_all();
+
+    bool sm_enabled =
+        (pio0->ctrl & (1u << SM_DATA_OUT)) != 0u;
+
+    bool tx_full =
+        pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT);
+
+    uint32_t tx_level =
+        pio_sm_get_tx_fifo_level(pio0, SM_DATA_OUT);
+
+    uint32_t waitgen_pc =
+        pio_sm_get_pc(pio1, SM_WAITGEN);
+
+    printf("RESET# : %u\n",
+           (unsigned)((wait_pins >> PIN_RESET) & 1u));
+
+    printf("WAIT#  : %u\n",
+           (unsigned)((wait_pins >> PIN_WAIT) & 1u));
+
+    printf("IORQ#  : %u\n",
+           (unsigned)((wait_pins >> PIN_IORQ) & 1u));
+
+    printf("RD#    : %u\n",
+           (unsigned)((wait_pins >> PIN_RD) & 1u));
+
+    printf("WR#    : %u\n",
+           (unsigned)((wait_pins >> PIN_WR) & 1u));
+
+    printf("DATA_OUT enabled : %u\n",
+           (unsigned)sm_enabled);
+
+    printf("DATA_OUT TX FULL : %u\n",
+           (unsigned)tx_full);
+
+    printf("DATA_OUT TX level: %u\n",
+           (unsigned)tx_level);
+
+    printf("WAITGEN PC: %u\n",
+           (unsigned)waitgen_pc);
+
+    if (z80_get_state() != Z80_STATE_RUNNING ||
+        !(wait_pins & (1u << PIN_RESET)) ||
+        (wait_pins & (1u << PIN_WAIT)) ||
+        (wait_pins & (1u << PIN_IORQ)) ||
+        (wait_pins & (1u << PIN_RD)) ||
+        !(wait_pins & (1u << PIN_WR)) ||
+        sm_enabled ||
+        !tx_full ||
+        tx_level != 4u ||
+        waitgen_pc != off_waitgen + 3u) {
+
+        printf("DATA_OUT FIFO FULL test: FAIL\n");
+        goto fail;
+    }
+
+    printf("DATA_OUT FIFO FULL test: PASS\n");
+
 #endif
     //
     // Issue RESET immediately.
@@ -1999,7 +2163,35 @@ int main(void) {
     }
 
     printf("Stopped state: OK\n");
+#if Z80_TEST_8_3_MODE == 5
 
+    //
+    // Confirm that the TX FIFO contents
+    // are preserved during STOPPED.
+    //
+
+    bool stopped_tx_full =
+        pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT);
+
+    uint32_t stopped_tx_level =
+        pio_sm_get_tx_fifo_level(pio0, SM_DATA_OUT);
+
+    printf("Stopped TX FULL : %u\n",
+           (unsigned)stopped_tx_full);
+
+    printf("Stopped TX level: %u\n",
+           (unsigned)stopped_tx_level);
+
+    if (!stopped_tx_full ||
+        stopped_tx_level != 4u) {
+
+        printf("FIFO retention: FAIL\n");
+        goto fail;
+    }
+
+    printf("FIFO retention: PASS\n");
+
+#endif
     //
     // Inspect memory only while Z80 is stopped.
     //
@@ -2075,7 +2267,7 @@ int main(void) {
     }
 
     printf("I/O WRITE abort: PASS\n");
-#elif Z80_TEST_8_3_MODE == 4
+#elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5
 
     printf("IO[10]: %02X\n",
            (unsigned)io_test[0x10u]);
@@ -2169,7 +2361,18 @@ int main(void) {
            (uint32_t)pio1->ctrl);
 
     printf("Long STOPPED test: PASS\n");
+#if Z80_TEST_8_3_MODE == 5
 
+    if (!pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT) ||
+        pio_sm_get_tx_fifo_level(pio0, SM_DATA_OUT) != 4u) {
+
+        printf("Long STOPPED FIFO retention: FAIL\n");
+        goto fail;
+    }
+
+    printf("Long STOPPED FIFO retention: PASS\n");
+
+#endif
     //
     // Clear previous write result while STOPPED.
     //
@@ -2194,7 +2397,7 @@ int main(void) {
 //
 // Wait for Z80 to publish the result.
 //
-#if Z80_TEST_8_3_MODE == 3 || Z80_TEST_8_3_MODE == 4
+#if Z80_TEST_8_3_MODE == 3 || Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5
     const uint16_t result_address = 0x4000u;
 #else
     const uint16_t result_address = 0x4002u;
@@ -2289,7 +2492,7 @@ int main(void) {
     }
 
     printf("I/O WRITE recovery: PASS\n");
-#elif Z80_TEST_8_3_MODE == 4
+#elif Z80_TEST_8_3_MODE == 4 ||  Z80_TEST_8_3_MODE == 5
 
     printf("IO[10]: %02X\n",
            (unsigned)io_test[0x10u]);
@@ -2309,7 +2512,33 @@ int main(void) {
     printf("I/O READ recovery: PASS\n");
 #endif
 
-#if Z80_TEST_8_3_MODE == 4
+#if Z80_TEST_8_3_MODE == 5
+
+    bool recovered_tx_full =
+        pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT);
+
+    uint32_t recovered_tx_level =
+        pio_sm_get_tx_fifo_level(pio0, SM_DATA_OUT);
+
+    printf("Recovered TX FULL : %u\n",
+           (unsigned)recovered_tx_full);
+
+    printf("Recovered TX level: %u\n",
+           (unsigned)recovered_tx_level);
+
+    if (recovered_tx_full) {
+
+        printf("FIFO recovery: FAIL\n");
+        goto fail;
+    }
+
+    printf("FIFO recovery: PASS\n");
+
+#endif
+
+#if Z80_TEST_8_3_MODE == 5
+    printf("Test 8-6-2: PASS\n");
+#elif Z80_TEST_8_3_MODE == 4
     printf("Test 8-5: PASS\n");
 #elif Z80_TEST_8_3_MODE == 3
     printf("Test 8-4: PASS\n");
@@ -2333,7 +2562,9 @@ fail:
         true,
         memory_order_release);
 
-#if Z80_TEST_8_3_MODE == 4
+#if Z80_TEST_8_3_MODE == 5
+    printf("Test 8-6-2: FAIL\n");
+#elif Z80_TEST_8_3_MODE == 4
     printf("Test 8-5: FAIL\n");
 #elif Z80_TEST_8_3_MODE == 3
     printf("Test 8-4: FAIL\n");

@@ -209,11 +209,17 @@ void z80_test_code(void) {
     io_test[0x10u] = 0xFFu;
     io_test[0x11u] = 0xFFu;
     mem[0x4000u] = 0xFFu;
-#elif Z80_TEST_8_3_MODE == 4
+#elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5
 
     //
     // Test 8-5:
     // RESET recovery during I/O READ.
+    //
+    // Test 8-6-2:
+    // RESET recovery during DATA_OUT TX FIFO FULL.
+    //
+    // Both tests use the same Z80 program
+    // and initial memory/I/O register values.
     //
 
     LOAD_TEST_CODE(test8_5_program);

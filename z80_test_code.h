@@ -8,8 +8,12 @@
 // 2: Memory WRITE abort and retention test.
 // 3: Test 8-4：I/O WRITE
 // 4: Test 8-5：I/O READ
+// 5: Test 8-6-2：DATA_OUT TX FIFO FULL
+// 6: Test 8-6-3：CYCLE_DETECT RX FIFO EMPTY
+// 7: Test 8-6-4：WAITGEN TX FIFO FULL
 
-#define Z80_TEST_8_3_MODE 3
+#define Z80_TEST_8_3_MODE 5
+
 
 //
 // Test 8-3 configuration.
