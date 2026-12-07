@@ -44,17 +44,6 @@ atomic_uint z80_state = Z80_STATE_STARTING;
 atomic_uint z80_error_code = Z80_ERR_NONE;
 atomic_uint z80_error_gpio = 0u;
 
-#if Z80_TEST_8_3_MODE == 8 || Z80_TEST_8_3_MODE == 9
-
-//
-// Test 8-7-1:
-// Original GPIO snapshot before fault injection.
-//
-
-uint32_t test_invalid_original_gpio = 0u;
-
-#endif
-
 //
 // Core1: Publish execution state.
 //
@@ -63,15 +52,6 @@ static inline void z80_set_state(z80_state_t state) {
     atomic_store_explicit(&z80_state, (unsigned int)state, memory_order_release);
 }
 
-#if Z80_TEST_8_3_MODE == 8 || Z80_TEST_8_3_MODE == 9
-
-static inline bool test_access_is_armed(void) {
-    return atomic_load_explicit(
-        &test_access_armed,
-        memory_order_acquire);
-}
-
-#endif
 //
 // Z80 main memory
 // Reserved for STEP 4 and later.
@@ -529,38 +509,11 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             return Z80_BUS_EXIT_RESET_REQUEST;
         }
         uint32_t pins = gpio_get_all();
-#if Z80_TEST_8_3_MODE == 8
 
-        //
-        // Test 8-7-1:
-        // Inject INVALID1 during a memory read.
-        //
+        Z80_TEST_HOOK_INVALID1(pins);
 
-        if (z80_get_cycle(pins) == Z80_CYCLE_MEM_READ &&
-            z80_get_address(pins) == TEST_8_3_READ_ADDR &&
-            test_access_is_armed()) {
+        Z80_TEST_DISPATCH_LABEL() // no semicolon is needed
 
-            //
-            // Save the original GPIO snapshot.
-            //
-
-            test_invalid_original_gpio = pins;
-
-            //
-            // MEM_READ (5) -> INVALID1 (1).
-            //
-            // Force WR# Low in the software snapshot only.
-            //
-
-            pins &= ~(1u << PIN_WR);
-
-            TEST_SET();
-        }
-
-#endif
-#if Z80_TEST_8_3_MODE == 9
-    dispatch_cycle:
-#endif
         switch (z80_get_cycle(pins)) {
         //
         // Memory read
@@ -781,57 +734,9 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
 
                 tight_loop_contents();
             }
-#if Z80_TEST_8_3_MODE == 9
 
-            //
-            // Test 8-7-2:
-            // Inject INVALID0 during an I/O READ
-            // with WAIT# asserted.
-            //
+            Z80_TEST_HOOK_INVALID0(port, pins);
 
-            if (port == TEST_8_5_READ_PORT &&
-                test_access_is_armed()) {
-
-                //
-                // Acquire a fresh GPIO snapshot after
-                // WAIT# has been asserted.
-                //
-
-                uint32_t original_gpio = gpio_get_all();
-
-                //
-                // Confirm the fault injection conditions.
-                //
-
-                if (z80_get_cycle(original_gpio) ==
-                        Z80_CYCLE_IO_READ &&
-                    z80_get_io_address(original_gpio) ==
-                        TEST_8_5_READ_PORT &&
-                    !(original_gpio & (1u << PIN_WAIT))) {
-
-                    //
-                    // Save the original GPIO snapshot.
-                    //
-
-                    test_invalid_original_gpio = original_gpio;
-
-                    //
-                    // IO_READ (4) -> INVALID0 (0).
-                    //
-                    // Force WR# Low in the software snapshot only.
-                    //
-
-                    pins = original_gpio & ~(1u << PIN_WR);
-
-                    //
-                    // Redispatch the modified GPIO snapshot.
-                    //
-
-                    goto dispatch_cycle;
-                }
-            }
-
-#endif
             //
             // Abort before executing I/O service.
             //

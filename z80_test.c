@@ -66,6 +66,17 @@ static bool test_waitgen_fault_injected = false;
 
 #endif
 
+#if Z80_TEST_8_3_MODE == 8 || Z80_TEST_8_3_MODE == 9
+
+//
+// Test 8-7-1:
+// Original GPIO snapshot before fault injection.
+//
+
+uint32_t test_invalid_original_gpio = 0u;
+
+#endif
+
 #if Z80_TEST_8_3_MODE == 10
 //
 // Test 8-8 timing statistics.
@@ -83,7 +94,7 @@ typedef struct {
 // Common test access control
 //
 
-#if Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 7
+#if Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 9
 
 static inline bool test_access_is_armed(void) {
     return atomic_load_explicit(
@@ -410,6 +421,108 @@ void __time_critical_func(z80_test_waitgen_wait)(void) {
 }
 
 #endif
+
+//
+// MODE=8: INVALID1 bus cycle injection
+//
+
+#if Z80_TEST_8_3_MODE == 8
+
+void __time_critical_func(z80_test_invalid1)(
+    uint32_t *pins) {
+
+    //
+    // Test 8-7-1:
+    // Inject INVALID1 during a memory read.
+    //
+
+    if (z80_get_cycle(*pins) == Z80_CYCLE_MEM_READ &&
+        z80_get_address(*pins) == TEST_8_3_READ_ADDR &&
+        test_access_is_armed()) {
+
+        //
+        // Save the original GPIO snapshot.
+        //
+
+        test_invalid_original_gpio = *pins;
+
+        //
+        // MEM_READ (5) -> INVALID1 (1).
+        //
+        // Force WR# Low in the software snapshot only.
+        //
+
+        *pins &= ~(1u << PIN_WR);
+
+        TEST_SET();
+    }
+}
+
+#endif
+//
+// MODE=9: INVALID0 bus cycle injection
+//
+
+#if Z80_TEST_8_3_MODE == 9
+
+bool __time_critical_func(z80_test_invalid0)(
+    uint8_t port,
+    uint32_t *pins) {
+
+    //
+    // Test 8-7-2:
+    // Inject INVALID0 during an I/O READ
+    // with WAIT# asserted.
+    //
+
+    if (port == TEST_8_5_READ_PORT &&
+        test_access_is_armed()) {
+
+        //
+        // Acquire a fresh GPIO snapshot after
+        // WAIT# has been asserted.
+        //
+
+        uint32_t original_gpio = gpio_get_all();
+
+        //
+        // Confirm the fault injection conditions.
+        //
+
+        if (z80_get_cycle(original_gpio) ==
+                Z80_CYCLE_IO_READ &&
+            z80_get_io_address(original_gpio) ==
+                TEST_8_5_READ_PORT &&
+            !(original_gpio & (1u << PIN_WAIT))) {
+
+            //
+            // Save the original GPIO snapshot.
+            //
+
+            test_invalid_original_gpio = original_gpio;
+
+            //
+            // IO_READ (4) -> INVALID0 (0).
+            //
+            // Force WR# Low in the software snapshot only.
+            //
+
+            *pins = original_gpio & ~(1u << PIN_WR);
+
+            //
+            // Request redispatch of the modified
+            // GPIO snapshot.
+            //
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+#endif
+
 //
 // MODE=1: Memory READ abort
 //

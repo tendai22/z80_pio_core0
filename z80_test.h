@@ -186,5 +186,45 @@ void z80_test_waitgen_wait(void);
 #define Z80_TEST_HOOK_WAITGEN_WAIT()       ((void)0)
 
 #endif
+//
+// MODE=8: INVALID1 bus cycle injection
+//
+
+#if Z80_TEST_8_3_MODE == 8
+
+void z80_test_invalid1(uint32_t *pins);
+
+#define Z80_TEST_HOOK_INVALID1(pins) \
+    z80_test_invalid1(&(pins))
+
+#else
+
+#define Z80_TEST_HOOK_INVALID1(pins) ((void)0)
+
+#endif
+//
+// MODE=9: INVALID0 bus cycle injection
+//
+
+#if Z80_TEST_8_3_MODE == 9
+
+bool z80_test_invalid0(uint8_t port, uint32_t *pins);
+
+#define Z80_TEST_HOOK_INVALID0(port, pins)       \
+    do {                                        \
+        if (z80_test_invalid0((port), &(pins))) { \
+            goto dispatch_cycle;                \
+        }                                       \
+    } while (0)
+
+#define Z80_TEST_DISPATCH_LABEL() dispatch_cycle:
+
+#else
+
+#define Z80_TEST_HOOK_INVALID0(port, pins) ((void)0)
+
+#define Z80_TEST_DISPATCH_LABEL()
+
+#endif
 
 #endif // Z80_TEST_H
