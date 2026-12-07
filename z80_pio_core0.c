@@ -41,6 +41,20 @@
 #define Z80_DATA_MASK (0xFFu << PIN_D0)
 
 //
+// PIO state machine assignment
+//
+
+#define SM_DIR_LOW 0u
+#define SM_DIR_HIGH 1u
+#define SM_DATA_OUT 2u
+
+#define SM_CYCLE_DETECT 0u
+#define SM_WAITGEN 1u
+
+#define PIO0_SM_MASK 0x07u
+#define PIO1_SM_MASK 0x03u
+
+//
 // Initial development configuration
 //
 
@@ -110,6 +124,19 @@ typedef enum {
     Z80_ERR_INTERNAL
 } z80_error_t;
 
+#if Z80_TEST_8_3_MODE == 10
+//
+// Test 8-8 timing statistics.
+//
+
+typedef struct {
+    uint32_t min_us;
+    uint32_t max_us;
+    uint64_t total_us;
+    uint32_t count;
+} test8_8_stats_t;
+#endif
+
 //
 // Core0 -> Core1
 //
@@ -176,6 +203,8 @@ static bool test_waitgen_fault_injected = false;
 static uint32_t test_invalid_original_gpio = 0u;
 
 #endif
+
+
 
 //
 // Core1: Check RESET request.
@@ -2397,6 +2426,417 @@ static bool test_check_error_retention(void) {
 }
 
 #endif
+
+#if Z80_TEST_8_3_MODE == 10
+static void test8_8_stats_add(test8_8_stats_t *stats, uint32_t elapsed_us) {
+    if (stats->count == 0u || elapsed_us < stats->min_us) {
+        stats->min_us = elapsed_us;
+    }
+    if (elapsed_us > stats->max_us) {
+        stats->max_us = elapsed_us;
+    }
+    stats->total_us += elapsed_us;
+    stats->count++;
+}
+
+static void test8_8_stats_print(const char *name, const test8_8_stats_t *stats) {
+    if (stats->count == 0u) {
+        printf("%-12s: no samples\n", name);
+        return;
+    }
+    uint32_t avg_us = (uint32_t)(stats->total_us / stats->count);
+    printf("%-12s: %8" PRIu32
+           " %8" PRIu32
+           " %8" PRIu32
+           " %8" PRIu32 "\n",
+           name,
+           stats->min_us,
+           stats->max_us,
+           avg_us,
+           stats->count);
+}
+
+//
+// Wait for initial startup.
+//
+
+static bool test8_8_wait_running(void) {
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        z80_state_t state = z80_get_state();
+
+        if (state == Z80_STATE_RUNNING) {
+            return true;
+        }
+
+        if (state == Z80_STATE_ERROR) {
+            return false;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >=
+            Z80_RESTART_TIMEOUT_US) {
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+//
+// Wait for the completion marker.
+//
+// Do not access mem[] or io_test[]
+// while Core1 is running.
+//
+
+static bool test8_8_wait_completion(void) {
+
+    const uint32_t expected_result =
+        Z80_WRITE_RESULT_VALID |
+        (0x4003u << 8) |
+        0xA5u;
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        if (z80_get_state() != Z80_STATE_RUNNING) {
+
+            return false;
+        }
+
+        uint32_t result =
+            atomic_load_explicit(
+                &z80_write_result,
+                memory_order_relaxed);
+
+        if (result == expected_result) {
+
+            return true;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >=
+            TEST_8_8_TIMEOUT_US) {
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+//
+// Check state and request flags.
+//
+
+static bool test8_8_check_control(
+    z80_state_t expected_state) {
+
+    if (z80_get_state() != expected_state) {
+
+        printf("Control check: state error\n");
+        return false;
+    }
+
+    if (atomic_load_explicit(
+            &z80_reset_request,
+            memory_order_relaxed)) {
+
+        printf("Control check: RESET request remains\n");
+        return false;
+    }
+
+    if (atomic_load_explicit(
+            &z80_restart_request,
+            memory_order_relaxed)) {
+
+        printf("Control check: restart request remains\n");
+        return false;
+    }
+
+    if (atomic_load_explicit(
+            &z80_error_code,
+            memory_order_relaxed) != Z80_ERR_NONE) {
+
+        printf("Control check: error code\n");
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Check execution results.
+// Called only while STOPPED.
+//
+
+static bool test8_8_check_result(void) {
+
+    if (mem[0x4000u] != 0x55u ||
+        mem[0x4001u] != 0x55u ||
+        mem[0x4002u] != 0xAAu ||
+        mem[0x4003u] != 0xA5u ||
+        io_test[0x10u] != 0x55u ||
+        io_test[0x11u] != 0xAAu) {
+
+        printf("Execution result: FAIL\n");
+
+        for (uint i = 0u; i < 4u; i++) {
+
+            printf("MEM[%04X]: %02X\n",
+                   0x4000u + i,
+                   (unsigned)mem[0x4000u + i]);
+        }
+
+        printf("IO[10]: %02X\n",
+               (unsigned)io_test[0x10u]);
+
+        printf("IO[11]: %02X\n",
+               (unsigned)io_test[0x11u]);
+
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Check retention area.
+// Called only while STOPPED.
+//
+
+static bool test8_8_check_retention(void) {
+
+    if (mem[0x4100u] != 0x12u ||
+        mem[0x4101u] != 0x34u ||
+        mem[0x4102u] != 0x56u ||
+        mem[0x4103u] != 0x78u ||
+        io_test[0x20u] != 0x5Au ||
+        io_test[0x21u] != 0xA5u) {
+
+        printf("Retention check: FAIL\n");
+
+        for (uint i = 0u; i < 4u; i++) {
+
+            printf("MEM[%04X]: %02X\n",
+                   0x4100u + i,
+                   (unsigned)mem[0x4100u + i]);
+        }
+
+        printf("IO[20]: %02X\n",
+               (unsigned)io_test[0x20u]);
+
+        printf("IO[21]: %02X\n",
+               (unsigned)io_test[0x21u]);
+
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Prepare the next execution.
+// Called only while STOPPED.
+//
+
+static void test8_8_prepare_next(void) {
+
+    //
+    // Clear previous execution results.
+    //
+
+    mem[0x4000u] = 0xFFu;
+    mem[0x4001u] = 0xFFu;
+    mem[0x4002u] = 0xFFu;
+    mem[0x4003u] = 0xFFu;
+
+    io_test[0x10u] = 0xFFu;
+    io_test[0x11u] = 0xFFu;
+
+    //
+    // Clear the previous completion notification.
+    //
+
+    atomic_store_explicit(
+        &z80_write_result,
+        0u,
+        memory_order_relaxed);
+}
+
+//
+// Get STOPPED hold time for each cycle.
+// cycle starts from zero.
+//
+
+static uint32_t test8_8_get_hold_ms(
+    uint32_t cycle) {
+
+#if TEST_8_8_SUBTEST == 3
+
+    static const uint32_t hold_ms[] = {
+        0u,
+        1u,
+        10u,
+        100u,
+        1000u
+    };
+
+    return hold_ms[
+        cycle % (sizeof(hold_ms) /
+                 sizeof(hold_ms[0]))];
+
+#else
+
+    (void)cycle;
+
+    return TEST_8_8_HOLD_MS;
+
+#endif
+}
+
+//
+// Record FIFO levels while STOPPED.
+//
+
+typedef struct {
+    uint32_t data_out_tx;
+    uint32_t cycle_detect_rx;
+    uint32_t waitgen_tx;
+} test8_8_fifo_t;
+
+static test8_8_fifo_t test8_8_get_fifo(void) {
+
+    test8_8_fifo_t fifo = {
+
+        .data_out_tx =
+            pio_sm_get_tx_fifo_level(
+                pio0, SM_DATA_OUT),
+
+        .cycle_detect_rx =
+            pio_sm_get_rx_fifo_level(
+                pio1, SM_CYCLE_DETECT),
+
+        .waitgen_tx =
+            pio_sm_get_tx_fifo_level(
+                pio1, SM_WAITGEN)
+    };
+
+    return fifo;
+}
+
+//
+// Print diagnostic information.
+//
+// Do not inspect mem[] or io_test[]
+// unless a safe stopped state is confirmed.
+//
+
+static void test8_8_dump_status(void) {
+
+    printf("State           : %u\n",
+           (unsigned)z80_get_state());
+
+    printf("RESET request   : %u\n",
+           (unsigned)atomic_load_explicit(
+               &z80_reset_request,
+               memory_order_relaxed));
+
+    printf("Restart request : %u\n",
+           (unsigned)atomic_load_explicit(
+               &z80_restart_request,
+               memory_order_relaxed));
+
+    printf("Error code      : %u\n",
+           (unsigned)atomic_load_explicit(
+               &z80_error_code,
+               memory_order_relaxed));
+
+    printf("Error GPIO      : %08" PRIX32 "\n",
+           (uint32_t)atomic_load_explicit(
+               &z80_error_gpio,
+               memory_order_relaxed));
+
+    printf("Current GPIO    : %08" PRIX32 "\n",
+           (uint32_t)gpio_get_all());
+
+    printf("Write result    : %08" PRIX32 "\n",
+           (uint32_t)atomic_load_explicit(
+               &z80_write_result,
+               memory_order_relaxed));
+
+    printf("PIO0 CTRL       : %08" PRIX32 "\n",
+           (uint32_t)pio0->ctrl);
+
+    printf("PIO1 CTRL       : %08" PRIX32 "\n",
+           (uint32_t)pio1->ctrl);
+
+    test8_8_fifo_t fifo = test8_8_get_fifo();
+
+    printf("DATA_OUT TX     : %u\n",
+           (unsigned)fifo.data_out_tx);
+
+    printf("CYCLE_DETECT RX : %u\n",
+           (unsigned)fifo.cycle_detect_rx);
+
+    printf("WAITGEN TX      : %u\n",
+           (unsigned)fifo.waitgen_tx);
+}
+
+//
+// Request safe stop after a test failure.
+//
+// Core0 must not directly manipulate
+// RESET, CLK, WAIT or PIO configuration.
+//
+
+static bool test8_8_fail_stop(void) {
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_release);
+
+    z80_state_t state = z80_get_state();
+
+    if (state == Z80_STATE_STOPPED ||
+        state == Z80_STATE_ERROR) {
+
+        return test_check_safe_stop();
+    }
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        true,
+        memory_order_release);
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        state = z80_get_state();
+
+        if (state == Z80_STATE_STOPPED ||
+            state == Z80_STATE_ERROR) {
+
+            return test_check_safe_stop();
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >=
+            Z80_STOP_TIMEOUT_US) {
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+#endif  // Z80_TEST_8_3_MODE == 10
+
 //
 // Core0 main
 //
@@ -2698,6 +3138,420 @@ fail:
            gpio_get_all());
 
     while (true) {
+        tight_loop_contents();
+    }
+}
+
+#elif Z80_TEST_8_3_MODE == 10
+
+int main(void) {
+
+    test8_8_stats_t stop_stats = {0};
+    test8_8_stats_t restart_stats = {0};
+
+    uint32_t cycle = 0u;
+    uint32_t completed = 0u;
+
+    uint32_t start_us;
+    uint32_t stop_elapsed;
+    uint32_t restart_elapsed;
+    uint32_t hold_ms;
+
+    test8_8_fifo_t fifo;
+
+    const char *phase = "Initialization";
+
+    //
+    // Initial setup.
+    // Executed only once.
+    //
+
+    z80_gpio_init();
+
+    stdio_init_all();
+
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+
+    printf(TEST_8_8_NAME
+           ": Repeated stop/restart\n");
+
+    printf("Test mode   : %u\n",
+           (unsigned)Z80_TEST_8_3_MODE);
+
+    printf("Repeat count: %u\n",
+           (unsigned)TEST_8_8_REPEAT);
+
+#if TEST_8_8_SUBTEST == 3
+
+    printf("STOPPED hold: variable\n");
+
+#else
+
+    printf("STOPPED hold: %u ms\n",
+           (unsigned)TEST_8_8_HOLD_MS);
+
+#endif
+
+    z80_pio_init();
+    z80_mem_init();
+
+    //
+    // Disable access fault injection.
+    //
+
+    atomic_store_explicit(
+        &test_access_armed,
+        false,
+        memory_order_release);
+
+    //
+    // Clear initial completion notification.
+    //
+
+    atomic_store_explicit(
+        &z80_write_result,
+        0u,
+        memory_order_relaxed);
+
+    //
+    // Launch Core1 only once.
+    //
+
+    multicore_launch_core1(z80_core1_entry);
+
+    phase = "Initial startup";
+
+    if (!test8_8_wait_running()) {
+
+        goto fail;
+    }
+
+    if (!test8_8_check_control(
+            Z80_STATE_RUNNING)) {
+
+        goto fail;
+    }
+
+    printf("Initial RUNNING state: OK\n");
+
+    //
+    // Repeated stop/restart test.
+    //
+
+    for (cycle = 0u;
+         cycle < TEST_8_8_REPEAT;
+         cycle++) {
+
+        //
+        // Wait for Z80 test program completion.
+        //
+
+        phase = "Execution completion";
+
+        if (!test8_8_wait_completion()) {
+
+            goto fail;
+        }
+
+        //
+        // Request stop.
+        //
+
+        phase = "Stop request";
+
+        start_us = time_us_32();
+
+        if (!z80_request_stop()) {
+
+            goto fail;
+        }
+
+        stop_elapsed =
+            (uint32_t)(time_us_32() - start_us);
+
+        test8_8_stats_add(
+            &stop_stats,
+            stop_elapsed);
+
+        //
+        // Verify safe stopped state.
+        //
+
+        phase = "Stopped state";
+
+        if (!test_check_stopped()) {
+
+            goto fail;
+        }
+
+        if (!test8_8_check_control(
+                Z80_STATE_STOPPED)) {
+
+            goto fail;
+        }
+
+        //
+        // Verify execution result and retention.
+        //
+
+        phase = "Execution result";
+
+        if (!test8_8_check_result()) {
+
+            goto fail;
+        }
+
+        phase = "Retention";
+
+        if (!test8_8_check_retention()) {
+
+            goto fail;
+        }
+
+        //
+        // Record FIFO levels.
+        //
+
+        fifo = test8_8_get_fifo();
+
+        //
+        // Hold STOPPED state.
+        //
+
+        hold_ms = test8_8_get_hold_ms(cycle);
+
+        if (hold_ms != 0u) {
+
+            sleep_ms(hold_ms);
+        }
+
+        //
+        // Check STOPPED state again after hold.
+        //
+
+        phase = "STOPPED hold";
+
+        if (!test_check_stopped() ||
+            !test8_8_check_control(
+                Z80_STATE_STOPPED) ||
+            !test8_8_check_result() ||
+            !test8_8_check_retention()) {
+
+            goto fail;
+        }
+
+        //
+        // Prepare next execution while STOPPED.
+        //
+
+        test8_8_prepare_next();
+
+        //
+        // Request restart.
+        //
+
+        phase = "Restart request";
+
+        start_us = time_us_32();
+
+        if (!z80_request_restart()) {
+
+            goto fail;
+        }
+
+        restart_elapsed =
+            (uint32_t)(time_us_32() - start_us);
+
+        test8_8_stats_add(
+            &restart_stats,
+            restart_elapsed);
+
+        //
+        // Verify RUNNING state and request flags.
+        //
+
+        phase = "Restarted state";
+
+        if (!test8_8_check_control(
+                Z80_STATE_RUNNING)) {
+
+            goto fail;
+        }
+
+        //
+        // Confirm that this restart actually
+        // executes the Z80 test program.
+        //
+
+        phase = "Restart execution";
+
+        if (!test8_8_wait_completion()) {
+
+            goto fail;
+        }
+
+        completed++;
+
+        //
+        // Progress report.
+        //
+
+        if ((completed %
+             TEST_8_8_LOG_INTERVAL) == 0u ||
+            completed == TEST_8_8_REPEAT) {
+
+            printf("Cycle %4" PRIu32
+                   ": stop=%" PRIu32
+                   " us, restart=%" PRIu32
+                   " us, hold=%" PRIu32
+                   " ms, FIFO=%u/%u/%u"
+                   " PASS\n",
+
+                   completed,
+                   stop_elapsed,
+                   restart_elapsed,
+                   hold_ms,
+
+                   (unsigned)fifo.data_out_tx,
+                   (unsigned)fifo.cycle_detect_rx,
+                   (unsigned)fifo.waitgen_tx);
+        }
+    }
+
+    //
+    // Final stop.
+    // Verify the execution after the last restart.
+    //
+
+    phase = "Final execution";
+
+    if (!test8_8_wait_completion()) {
+
+        goto fail;
+    }
+
+    phase = "Final stop";
+
+    start_us = time_us_32();
+
+    if (!z80_request_stop()) {
+
+        goto fail;
+    }
+
+    stop_elapsed =
+        (uint32_t)(time_us_32() - start_us);
+
+    printf("Final stop elapsed: %" PRIu32
+           " us\n", stop_elapsed);
+
+    phase = "Final stopped state";
+
+    if (!test_check_stopped() ||
+        !test8_8_check_control(
+            Z80_STATE_STOPPED)) {
+
+        goto fail;
+    }
+
+    printf("Final stopped state: OK\n");
+
+    phase = "Final execution result";
+
+    if (!test8_8_check_result()) {
+
+        goto fail;
+    }
+
+    printf("Final execution result: PASS\n");
+
+    phase = "Final retention";
+
+    if (!test8_8_check_retention()) {
+
+        goto fail;
+    }
+
+    printf("Memory retention: PASS\n");
+    printf("I/O retention: PASS\n");
+    printf("Request flags: OK\n");
+
+    //
+    // Print timing statistics.
+    //
+
+    printf("\nTiming statistics (us):\n");
+
+    printf("                  MIN"
+           "      MAX"
+           "      AVG"
+           "    COUNT\n");
+
+    test8_8_stats_print(
+        "Stop", &stop_stats);
+
+    test8_8_stats_print(
+        "Restart", &restart_stats);
+
+    printf("\nCompleted cycles: %" PRIu32
+           "/%u\n",
+
+           completed,
+           (unsigned)TEST_8_8_REPEAT);
+
+    printf(TEST_8_8_NAME ": PASS\n");
+
+    while (true) {
+
+        tight_loop_contents();
+    }
+
+fail:
+
+    printf("\n" TEST_8_8_NAME ": FAIL\n");
+
+    printf("Failed cycle: %" PRIu32 "\n",
+           cycle + 1u);
+
+    printf("Completed cycles: %" PRIu32 "\n",
+           completed);
+
+    printf("Failed phase: %s\n", phase);
+
+    //
+    // Record failure information before
+    // issuing an additional RESET request.
+    //
+
+    printf("\nFailure status:\n");
+
+    test8_8_dump_status();
+
+    //
+    // Attempt safe stop.
+    //
+
+    bool safe = test8_8_fail_stop();
+
+    printf("\nFailure safe stop: %s\n",
+           safe ? "OK" : "NOT CONFIRMED");
+
+    printf("\nFinal status:\n");
+
+    test8_8_dump_status();
+
+    printf("\nTiming statistics (us):\n");
+
+    test8_8_stats_print(
+        "Stop", &stop_stats);
+
+    test8_8_stats_print(
+        "Restart", &restart_stats);
+
+    while (true) {
+
         tight_loop_contents();
     }
 }

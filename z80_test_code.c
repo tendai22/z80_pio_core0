@@ -149,6 +149,55 @@ static const uint8_t test8_5_program[] = {
 };
 
 //
+// Test 8-8:
+// Repeated stop/restart verification.
+//
+// Exercise all four bus access types,
+// then publish a completion marker.
+//
+
+static const uint8_t test8_8_program[] = {
+
+    // 0000: LD A,55h
+    0x3E, 0x55,
+
+    // 0002: LD (4000h),A
+    0x32, 0x00, 0x40,
+
+    // 0005: LD A,(4000h)
+    0x3A, 0x00, 0x40,
+
+    // 0008: OUT (10h),A
+    0xD3, 0x10,
+
+    // 000A: LD A,AAh
+    0x3E, 0xAA,
+
+    // 000C: OUT (11h),A
+    0xD3, 0x11,
+
+    // 000E: IN A,(10h)
+    0xDB, 0x10,
+
+    // 0010: LD (4001h),A
+    0x32, 0x01, 0x40,
+
+    // 0013: IN A,(11h)
+    0xDB, 0x11,
+
+    // 0015: LD (4002h),A
+    0x32, 0x02, 0x40,
+
+    // 0018: LD A,A5h
+    0x3E, 0xA5,
+
+    // 001A: LD (4003h),A
+    0x32, 0x03, 0x40,
+
+    // 001D: JP 001Dh
+    0xC3, 0x1D, 0x00
+};
+//
 //
 //
 #define LOAD_TEST_CODE(array)              \
@@ -239,6 +288,34 @@ void z80_test_code(void) {
 
     mem[0x4000u] = 0xFFu;
     mem[0x4001u] = 0xFFu;
+#elif Z80_TEST_8_3_MODE == 10
+    LOAD_TEST_CODE(test8_8_program);
+
+    //
+    // Initialize verification area.
+    //
+
+    mem[0x4000u] = 0xFFu;
+    mem[0x4001u] = 0xFFu;
+    mem[0x4002u] = 0xFFu;
+    mem[0x4003u] = 0xFFu;
+
+    io_test[0x10u] = 0xFFu;
+    io_test[0x11u] = 0xFFu;
+
+    //
+    // Initialize retention check area.
+    // These values must survive all restarts.
+    //
+
+    mem[0x4100u] = 0x12u;
+    mem[0x4101u] = 0x34u;
+    mem[0x4102u] = 0x56u;
+    mem[0x4103u] = 0x78u;
+
+    io_test[0x20u] = 0x5Au;
+    io_test[0x21u] = 0xA5u;
+
 #else
     LOAD_TEST_CODE(test5_program);
 #endif

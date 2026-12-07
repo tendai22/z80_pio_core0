@@ -11,8 +11,43 @@
 // 5: Test 8-6-2：DATA_OUT TX FIFO FULL
 // 6: Test 8-6-3：CYCLE_DETECT RX FIFO EMPTY
 // 7: Test 8-6-4：WAITGEN TX FIFO FULL
+// 8: Test 8-7-1：INVALID1 autonomous safe stop
+// 9: Test 8-7-2：INVALID0 autonomous safe stop
+// 10: Test 8-8：Repeated stop/restart
+#define Z80_TEST_8_3_MODE 10
+#define TEST_8_8_SUBTEST 3
 
-#define Z80_TEST_8_3_MODE 9
+#if Z80_TEST_8_3_MODE == 10
+
+#if TEST_8_8_SUBTEST == 1
+
+#define TEST_8_8_NAME          "Test 8-8-1"
+#define TEST_8_8_REPEAT       10u
+#define TEST_8_8_HOLD_MS      100u
+#define TEST_8_8_LOG_INTERVAL 1u
+
+#elif TEST_8_8_SUBTEST == 2
+
+#define TEST_8_8_NAME          "Test 8-8-2"
+#define TEST_8_8_REPEAT       1000u
+#define TEST_8_8_HOLD_MS      0u
+#define TEST_8_8_LOG_INTERVAL 100u
+
+#elif TEST_8_8_SUBTEST == 3
+
+#define TEST_8_8_NAME          "Test 8-8-3"
+#define TEST_8_8_REPEAT       100u
+#define TEST_8_8_LOG_INTERVAL 10u
+
+#else
+
+#error "Invalid TEST_8_8_SUBTEST"
+
+#endif
+
+#define TEST_8_8_TIMEOUT_US 100000u
+
+#endif
 
 
 //
