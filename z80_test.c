@@ -11,9 +11,7 @@
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 
-#include "hardware/clocks.h"
 #include "hardware/pio.h"
-#include "hardware/sync.h"
 
 #include "z80_clk.h"
 #include "z80_pio_internal.h"
@@ -28,10 +26,10 @@
 #if Z80_TEST_8_3_MODE != 0
 
 // Core0 -> Core1
-atomic_bool test_access_armed = true;
+static atomic_bool test_access_armed = true;
 
 // Core1 -> Core0
-atomic_bool test_access_reached = false;
+static atomic_bool test_access_reached = false;
 
 #endif
 
@@ -73,7 +71,7 @@ static bool test_waitgen_fault_injected = false;
 // Original GPIO snapshot before fault injection.
 //
 
-uint32_t test_invalid_original_gpio = 0u;
+static uint32_t test_invalid_original_gpio = 0u;
 
 #endif
 
@@ -1355,6 +1353,7 @@ int z80_test_main(void) {
 
     z80_pio_init();
     z80_mem_init();
+    z80_test_code();
 
     multicore_launch_core1(z80_core1_entry);
 
@@ -1463,6 +1462,7 @@ int z80_test_main(void) {
 
     z80_pio_init();
     z80_mem_init();
+    z80_test_code();
 
     //
     // Start Core1.
@@ -1730,6 +1730,7 @@ int z80_test_main(void) {
 
     z80_pio_init();
     z80_mem_init();
+    z80_test_code();
 
     //
     // Disable access fault injection.
@@ -2108,6 +2109,7 @@ int z80_test_main(void) {
 
     z80_pio_init();
     z80_mem_init();
+    z80_test_code();
 
     multicore_launch_core1(z80_core1_entry);
 

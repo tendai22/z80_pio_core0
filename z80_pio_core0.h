@@ -30,7 +30,6 @@ typedef enum {
 
 
 void z80_pio_init(void);
-void z80_pio_reset(void);
 void z80_core1_entry(void);
 
 bool z80_request_stop(void);

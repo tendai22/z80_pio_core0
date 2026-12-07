@@ -2,20 +2,23 @@
 #define Z80_TEST_H
 
 #include <stdint.h>
-#include <stdatomic.h>
 #include <stdbool.h>
+
+#include "z80_pio_config.h"
 #include "z80_test_config.h"
 
-int z80_test_main(void);
+//
+// FIFO abort tests require abortable FIFO access.
+//
 
-// Temporary shared hook state; move into z80_test.c in R3-R5.
-#if Z80_TEST_8_3_MODE != 0
-extern atomic_bool test_access_armed;
-extern atomic_bool test_access_reached;
+#if Z80_TEST_8_3_MODE >= 5 && Z80_TEST_8_3_MODE <= 7
+#if !defined(STRICT_ABORT)
+#error "FIFO abort tests require STRICT_ABORT"
 #endif
-#if Z80_TEST_8_3_MODE == 8 || Z80_TEST_8_3_MODE == 9
-extern uint32_t test_invalid_original_gpio;
 #endif
+
+extern int z80_test_main(void);
+
 //
 // Core1 test hooks: Memory READ
 //

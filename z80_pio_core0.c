@@ -1,17 +1,15 @@
 //
 // z80_pio_core0.c: main function
 //
-#include <inttypes.h>
+
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "pico/multicore.h"
 #include "pico/stdlib.h"
 
-#include "hardware/clocks.h"
 #include "hardware/pio.h"
 #include "hardware/sync.h"
 
@@ -19,15 +17,6 @@
 #include "z80_pio_internal.h"
 #include "z80_rp2350a.pio.h"
 #include "z80_test.h"
-#include "z80_test_code.h"
-
-#define STRICT_ABORT 1
-
-#if Z80_TEST_8_3_MODE >= 5 && Z80_TEST_8_3_MODE <= 7
-#if !defined(STRICT_ABORT)
-#error "FIFO abort tests require STRICT_ABORT"
-#endif
-#endif
 
 //
 // Core0 -> Core1
@@ -65,14 +54,10 @@ _Alignas(2) uint8_t mem[65536];
 
 uint8_t io_test[256];
 
-#define Z80_TEST_WRITE_ADDRESS 0x4000u
-#define Z80_TEST_WRITE_DATA 0x55u
-
 _Atomic uint32_t z80_write_result = 0u;
 
 void z80_mem_init(void) {
     memset(mem, 0x00, sizeof(mem));
-    z80_test_code();
 }
 
 //
@@ -201,7 +186,7 @@ static void z80_pio_stop(void) {
 //   All Z80-related SMs stopped.
 //
 
-void z80_pio_reset(void) {
+static void z80_pio_reset(void) {
 
     PIO p0 = pio0;
     PIO p1 = pio1;

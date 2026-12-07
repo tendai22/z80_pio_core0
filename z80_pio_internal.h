@@ -3,8 +3,8 @@
 
 #include <stdint.h>
 #include <stdatomic.h>
-#include "z80_test_config.h"
 #include "pico/stdlib.h"
+#include "z80_pio_config.h"
 #include "z80_pio_core0.h"
 
 //
@@ -38,8 +38,6 @@
 // Initial development configuration
 //
 
-#define Z80_USE_TEST_PIN 1
-
 #if Z80_USE_TEST_PIN
 
 #define PIN_TEST 15u
@@ -58,16 +56,6 @@
 #define TEST_CLR() ((void)0)
 
 #endif
-
-//
-// Z80 clock configuration
-//
-
-#define Z80_INITIAL_CLK_HZ 100000u
-#define Z80_RESET_HOLD_US 1000u
-
-#define Z80_STOP_TIMEOUT_US 100000u
-#define Z80_RESTART_TIMEOUT_US 100000u
 
 //
 // Z80 bus loop exit reason

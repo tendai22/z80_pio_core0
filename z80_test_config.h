@@ -15,6 +15,10 @@
 #define Z80_TEST_8_3_MODE 0
 #define TEST_8_8_SUBTEST 1
 
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 10
+#error "Invalid Z80_TEST_8_3_MODE"
+#endif
+
 #if Z80_TEST_8_3_MODE == 10
 
 #if TEST_8_8_SUBTEST == 1
