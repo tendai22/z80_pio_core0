@@ -36,7 +36,12 @@ pico_sdk_init()
 # Add executable. Default name is the project name, version 0.1
 
 #add_executable(z80_pio_core0 z80_pio_core0.c )
-add_executable(z80_pio_core0 z80_pio_core0.c z80_clk.c z80_test_code.c)
+add_executable(z80_pio_core0
+    z80_pio_core0.c
+    z80_clk.c
+    z80_test_code.c
+    z80_test.c
+)
 
 pico_set_program_name(z80_pio_core0 "z80_pio_core0")
 pico_set_program_version(z80_pio_core0 "0.1")
@@ -52,10 +57,6 @@ pico_generate_pio_header(z80_pio_core0
 # Modify the below lines to enable/disable output over UART/USB
 pico_enable_stdio_uart(z80_pio_core0 0)
 pico_enable_stdio_usb(z80_pio_core0 1)
-
-target_sources(z80_pio_core0 PRIVATE
-    z80_clk.c
-)
 
 # unexpected falling-down detection 
 target_compile_options(z80_pio_core0 PRIVATE

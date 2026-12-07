@@ -2,6 +2,8 @@
 #define Z80_PIO_INTERNAL_H
 
 #include <stdint.h>
+#include <stdatomic.h>
+#include "z80_test_config.h"
 #include "pico/stdlib.h"
 #include "z80_pio_core0.h"
 
@@ -107,5 +109,42 @@ typedef enum {
 
 extern _Alignas(2) uint8_t mem[65536];
 extern uint8_t io_test[256];
+
+// Shared control and diagnostic state.
+extern atomic_bool z80_reset_request;
+extern atomic_bool z80_restart_request;
+extern atomic_uint z80_state;
+extern atomic_uint z80_error_code;
+extern atomic_uint z80_error_gpio;
+extern _Atomic uint32_t z80_write_result;
+extern uint off_waitgen;
+
+// Internal initialization (Core0 only).
+void z80_gpio_init(void);
+void z80_mem_init(void);
+
+static inline bool z80_reset_requested(void) {
+    return atomic_load_explicit(&z80_reset_request, memory_order_relaxed);
+}
+
+static inline bool z80_restart_requested(void) {
+    return atomic_load_explicit(&z80_restart_request, memory_order_acquire);
+}
+
+static inline z80_state_t z80_get_state(void) {
+    return (z80_state_t)atomic_load_explicit(&z80_state, memory_order_acquire);
+}
+
+static inline uint32_t z80_get_cycle(uint32_t pins) {
+    return (pins >> PIN_IORQ) & 7u;
+}
+
+static inline uint16_t z80_get_address(uint32_t pins) {
+    return (uint16_t)(pins & Z80_ADDRESS_MASK);
+}
+
+static inline uint8_t z80_get_io_address(uint32_t pins) {
+    return (uint8_t)pins;
+}
 
 #endif // Z80_PIO_INTERNAL_H
