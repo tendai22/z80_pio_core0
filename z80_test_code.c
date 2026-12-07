@@ -6,8 +6,7 @@
 
 #include "z80_test_code.h"
 
-extern _Alignas(2) uint8_t mem[65536];
-extern uint8_t io_test[256];
+#include "z80_pio_internal.h"
 
 //
 // STEP 4-1: Z80 test program
