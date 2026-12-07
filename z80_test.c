@@ -18,12 +18,11 @@
 #include "z80_pio_internal.h"
 #include "z80_test_code.h"
 
-#include "io_shared.h"
-#include "z80_test.h"
-#include "vuart.h"
 #include "cpm_io.h"
 #include "flp_protocol.h"
 #include "io_shared.h"
+#include "vuart.h"
+#include "z80_test.h"
 
 //
 // Shared test control
@@ -3100,8 +3099,7 @@ static bool test_wait_check_values(
         mem[0x4002u],
         mem[0x4003u],
         io_test[0x10u],
-        io_test[0x11u]
-    };
+        io_test[0x11u]};
 
     static const char *const names[] = {
         "MEM[4000]",
@@ -3109,8 +3107,7 @@ static bool test_wait_check_values(
         "MEM[4002]",
         "MEM[4003]",
         "IO[10]",
-        "IO[11]"
-    };
+        "IO[11]"};
 
     bool ok = true;
 
@@ -3414,8 +3411,8 @@ int z80_test_main(void) {
             //
 
             phase = target == TEST_WAIT_WRITE
-                ? "I/O WRITE abort"
-                : "I/O READ abort";
+                        ? "I/O WRITE abort"
+                        : "I/O READ abort";
 
             if (!test_wait_abort(
                     target,
@@ -3929,8 +3926,7 @@ static void vuart_test_status(void) {
         0x00, 0x01, 0x00, 0x00,
         0x02, 0x03, 0x02, 0x02,
         0x00, 0x01, 0x00, 0x00,
-        0x00, 0x01, 0x00, 0x00
-    };
+        0x00, 0x01, 0x00, 0x00};
 
     io_shared_init();
 
@@ -4463,7 +4459,8 @@ int z80_test_main(void) {
 
     printf("MODE 15: %s\n",
            vuart_test_errors == 0u
-               ? "PASS" : "FAIL");
+               ? "PASS"
+               : "FAIL");
 
     while (true) {
         tight_loop_contents();
@@ -4600,8 +4597,7 @@ static void fdc_test_registers(void) {
     unsigned int start_errors = fdc_test_errors;
 
     static const uint8_t ports[] = {
-        FDCD, FDCT, FDCS, DMAL, DMAH
-    };
+        FDCD, FDCT, FDCS, DMAL, DMAH};
 
     cpm_io_init();
 
@@ -4871,8 +4867,7 @@ static void fdc_test_status_retention(void) {
     //
 
     static const uint8_t ports[] = {
-        FDCT, FDCS, DMAL, DMAH
-    };
+        FDCT, FDCS, DMAL, DMAH};
 
     for (unsigned int p = 0;
          p < sizeof(ports) / sizeof(ports[0]);
@@ -4976,12 +4971,11 @@ static void fdc_test_independence(void) {
         0x0080u,
         0x4000u,
         0xE000u,
-        0xFF80u
-    };
+        0xFF80u};
 
     for (unsigned int i = 0;
          i < sizeof(dma_addresses) /
-             sizeof(dma_addresses[0]);
+                 sizeof(dma_addresses[0]);
          ++i) {
 
         fdc_test_set_params(
@@ -5177,7 +5171,8 @@ int z80_test_main(void) {
 
     printf("MODE 16: %s\n",
            fdc_test_errors == 0u
-               ? "PASS" : "FAIL");
+               ? "PASS"
+               : "FAIL");
 
     while (true) {
         tight_loop_contents();
@@ -5524,8 +5519,7 @@ static void cpm17_test_usart(void) {
     unsigned int start_errors = cpm17_errors;
 
     static const uint8_t patterns[] = {
-        0x00u, 0x55u, 0xAAu, 0xFFu
-    };
+        0x00u, 0x55u, 0xAAu, 0xFFu};
 
     for (unsigned int i = 0;
          i < sizeof(patterns);
@@ -5687,15 +5681,14 @@ static void cpm17_test_fdc(void) {
         uint8_t error;
     } cases[] = {
 
-        {0u,  0u,  1u, 0x0080u, 0u,    0u},
-        {1u, 76u, 26u, 0xFF80u, 1u,    0u},
-        {2u,  0u,  1u, 0x0080u, 0u,    2u},
-        {0u, 77u,  1u, 0x0080u, 0u,    3u},
-        {0u,  0u,  0u, 0x0080u, 0u,    3u},
-        {0u,  0u,  1u, 0xFF81u, 1u,    4u},
-        {0u,  0u,  1u, 0x0080u, 0xFFu, 1u},
-        {0u,  0u,  1u, 0xE000u, 0u,    0u}
-    };
+        {0u, 0u, 1u, 0x0080u, 0u, 0u},
+        {1u, 76u, 26u, 0xFF80u, 1u, 0u},
+        {2u, 0u, 1u, 0x0080u, 0u, 2u},
+        {0u, 77u, 1u, 0x0080u, 0u, 3u},
+        {0u, 0u, 0u, 0x0080u, 0u, 3u},
+        {0u, 0u, 1u, 0xFF81u, 1u, 4u},
+        {0u, 0u, 1u, 0x0080u, 0xFFu, 1u},
+        {0u, 0u, 1u, 0xE000u, 0u, 0u}};
 
     cpm_io_init();
 
@@ -5840,8 +5833,7 @@ static void cpm17_set_usart_state(
         {0u, 0u, 0u, 0u},
         {1u, 0u, 1u, 0u},
         {1u, 1u, 1u, 1u},
-        {0u, 1u, 0u, 1u}
-    };
+        {0u, 1u, 0u, 1u}};
 
     io_shared_init();
 
@@ -5915,12 +5907,11 @@ static void cpm17_test_fdc_to_usart(void) {
             // Restore track, invalid DMA.
             {0x0Bu, 0u},
             {0x0Fu, 0x81u},
-            {0x0Du, 0u}
-        };
+            {0x0Du, 0u}};
 
         for (unsigned int i = 0;
              i < sizeof(operations) /
-                 sizeof(operations[0]);
+                     sizeof(operations[0]);
              ++i) {
 
             cpm17_port = operations[i].port;
@@ -5949,13 +5940,13 @@ static bool cpm17_is_ignored_port(
 
     switch (port) {
 
-    case 0x01u:  // USART_DATA
-    case 0x0Au:  // FDCD
-    case 0x0Bu:  // FDCT
-    case 0x0Cu:  // FDCS
-    case 0x0Du:  // FDCOP
-    case 0x0Fu:  // DMAL
-    case 0x10u:  // DMAH
+    case 0x01u: // USART_DATA
+    case 0x0Au: // FDCD
+    case 0x0Bu: // FDCT
+    case 0x0Cu: // FDCS
+    case 0x0Du: // FDCOP
+    case 0x0Fu: // DMAL
+    case 0x10u: // DMAH
         return false;
 
     default:
@@ -6240,13 +6231,13 @@ int z80_test_main(void) {
 
     printf("MODE 17: %s\n",
            cpm17_errors == 0u
-               ? "PASS" : "FAIL");
+               ? "PASS"
+               : "FAIL");
 
     while (true) {
         tight_loop_contents();
     }
 }
-
 
 #elif Z80_TEST_8_3_MODE == 18
 
@@ -6258,10 +6249,12 @@ int z80_test_main(void) {
 // Test control framework and initial state test.
 //
 
-#define CPM18_START_TIMEOUT_US     1000000u
-#define CPM18_PROGRESS_TIMEOUT_US  2000000u
-#define CPM18_GROUP_TIMEOUT_US    60000000u
-#define CPM18_STOP_TIMEOUT_US      1000000u
+#define CPM18_START_TIMEOUT_US 1000000u
+#define CPM18_PROGRESS_TIMEOUT_US 2000000u
+#define CPM18_GROUP_TIMEOUT_US 60000000u
+#define CPM18_STOP_TIMEOUT_US 1000000u
+
+#define CPM18_BASIC_TRANSFER_SIZE 256u
 
 //
 // Core1 execution state.
@@ -6282,6 +6275,8 @@ typedef enum {
 typedef enum {
     CPM18_CMD_NONE = 0,
     CPM18_CMD_TEST_A,
+    CPM18_CMD_TEST_B,
+    CPM18_CMD_TEST_C,
     CPM18_CMD_STOP
 } cpm18_command_t;
 
@@ -6312,10 +6307,50 @@ static atomic_uint cpm18_ack;
 typedef struct {
     uint32_t checks;
     uint32_t errors;
+
+    uint32_t tx_count;
+    uint32_t rx_count;
+
+    uint32_t tx_errors;
+    uint32_t rx_errors;
+
 } cpm18_result_t;
 
 static cpm18_result_t cpm18_result;
 
+//
+// Transfer configuration.
+//
+// Written by Core0 before issuing a command.
+// Read by Core1 after acquiring REQUEST.
+//
+
+typedef struct {
+    uint32_t tx_target;
+    uint32_t rx_target;
+} cpm18_transfer_config_t;
+
+static cpm18_transfer_config_t cpm18_config;
+
+//
+// Core0 transfer state.
+//
+// Accessed only by Core0.
+//
+
+typedef struct {
+    uint32_t tx_granted;
+    uint32_t tx_consumed;
+
+    uint32_t rx_published;
+    uint32_t rx_acked;
+
+    uint32_t tx_errors;
+    uint32_t protocol_errors;
+
+} cpm18_core0_transfer_t;
+
+static cpm18_core0_transfer_t cpm18_core0_transfer;
 
 // ============================================================
 // Test control helpers
@@ -6339,8 +6374,8 @@ static cpm18_state_t cpm18_get_state(void) {
 static bool cpm18_abort_requested(void) {
 
     return atomic_load_explicit(
-        &cpm18_abort,
-        memory_order_relaxed) != 0u;
+               &cpm18_abort,
+               memory_order_relaxed) != 0u;
 }
 
 static void cpm18_request_abort(void) {
@@ -6350,7 +6385,6 @@ static void cpm18_request_abort(void) {
         1u,
         memory_order_relaxed);
 }
-
 
 // ============================================================
 // Core1 test functions
@@ -6415,6 +6449,112 @@ static void cpm18_core1_test_a(void) {
         cpm_io_get_last_error(), 0u);
 }
 
+//
+// Generate expected transfer data.
+//
+// Stage 3-6-2:
+// Sequential pattern: 00, 01, ... FF.
+//
+
+static inline uint8_t cpm18_transfer_data(
+    uint32_t index) {
+
+    return (uint8_t)index;
+}
+
+
+//
+// Core1 transfer processing.
+//
+// Access virtual USART through product I/O APIs.
+// Never access io_shared[] directly.
+//
+
+static void cpm18_core1_transfer(void) {
+
+    const uint32_t tx_target =
+        cpm18_config.tx_target;
+
+    const uint32_t rx_target =
+        cpm18_config.rx_target;
+
+    uint32_t tx_count = 0u;
+    uint32_t rx_count = 0u;
+
+    uint32_t tx_errors = 0u;
+    uint32_t rx_errors = 0u;
+
+    while (tx_count < tx_target ||
+           rx_count < rx_target) {
+
+        //
+        // Emergency stop check.
+        //
+
+        if (cpm18_abort_requested()) {
+            break;
+        }
+
+        //
+        // Read virtual USART status.
+        //
+
+        uint8_t status =
+            cpm_io_read(USART_STATUS);
+
+        //
+        // TX processing.
+        //
+
+        if (tx_count < tx_target &&
+            (status & USART_TXRDY) != 0u) {
+
+            uint8_t data =
+                cpm18_transfer_data(tx_count);
+
+            cpm_io_write(USART_DATA, data);
+
+            ++tx_count;
+        }
+
+        //
+        // RX processing.
+        //
+
+        if (rx_count < rx_target &&
+            (status & USART_RXRDY) != 0u) {
+
+            uint8_t expected =
+                cpm18_transfer_data(rx_count);
+
+            uint8_t actual =
+                cpm_io_read(USART_DATA);
+
+            if (actual != expected) {
+                ++rx_errors;
+            }
+
+            ++rx_count;
+        }
+
+        tight_loop_contents();
+    }
+
+    //
+    // Store local results.
+    //
+    // Published later by command ACK.
+    //
+
+    cpm18_result.tx_count = tx_count;
+    cpm18_result.rx_count = rx_count;
+
+    cpm18_result.tx_errors = tx_errors;
+    cpm18_result.rx_errors = rx_errors;
+
+    cpm18_result.checks = rx_count;
+    cpm18_result.errors = tx_errors + rx_errors;
+}
 
 // ============================================================
 // Core1 entry
@@ -6473,6 +6613,12 @@ static void cpm18_core1_entry(void) {
         cpm18_set_state(CPM18_STATE_RUNNING);
 
         //
+        // Clear previous command result.
+        //
+
+        cpm18_result = (cpm18_result_t){0};
+
+        //
         // Execute requested test.
         //
 
@@ -6483,9 +6629,14 @@ static void cpm18_core1_entry(void) {
             cpm18_core1_test_a();
             break;
 
+        case CPM18_CMD_TEST_B:
+        case CPM18_CMD_TEST_C:
+
+            cpm18_core1_transfer();
+            break;
+
         default:
 
-            cpm18_result.checks = 0u;
             cpm18_result.errors = 1u;
             break;
         }
@@ -6516,7 +6667,6 @@ static void cpm18_core1_entry(void) {
     }
 }
 
-
 // ============================================================
 // Core0 test control
 // ============================================================
@@ -6542,12 +6692,11 @@ static bool cpm18_control_init(void) {
     // hidden lock-based synchronization.
     //
 
-    return
-        atomic_is_lock_free(&cpm18_command) &&
-        atomic_is_lock_free(&cpm18_request) &&
-        atomic_is_lock_free(&cpm18_abort) &&
-        atomic_is_lock_free(&cpm18_state) &&
-        atomic_is_lock_free(&cpm18_ack);
+    return atomic_is_lock_free(&cpm18_command) &&
+           atomic_is_lock_free(&cpm18_request) &&
+           atomic_is_lock_free(&cpm18_abort) &&
+           atomic_is_lock_free(&cpm18_state) &&
+           atomic_is_lock_free(&cpm18_ack);
 }
 
 //
@@ -6566,8 +6715,7 @@ static bool cpm18_wait_state(
             return true;
         }
 
-        if ((uint32_t)(time_us_32() - start_us)
-            >= timeout_us) {
+        if ((uint32_t)(time_us_32() - start_us) >= timeout_us) {
 
             return false;
         }
@@ -6590,7 +6738,8 @@ static unsigned int cpm18_issue_command(
     unsigned int request =
         atomic_load_explicit(
             &cpm18_request,
-            memory_order_relaxed) + 1u;
+            memory_order_relaxed) +
+        1u;
 
     atomic_store_explicit(
         &cpm18_command,
@@ -6626,8 +6775,7 @@ static bool cpm18_wait_ack(
             return true;
         }
 
-        if ((uint32_t)(time_us_32() - start_us)
-            >= timeout_us) {
+        if ((uint32_t)(time_us_32() - start_us) >= timeout_us) {
 
             return false;
         }
@@ -6635,7 +6783,6 @@ static bool cpm18_wait_ack(
         tight_loop_contents();
     }
 }
-
 
 // ============================================================
 // Group A: Initial state test
@@ -6736,7 +6883,6 @@ static bool cpm18_test_a(void) {
     return errors == 0u;
 }
 
-
 // ============================================================
 // Core1 stop control
 // ============================================================
@@ -6758,6 +6904,578 @@ static bool cpm18_stop_core1(bool normal) {
 }
 
 
+//
+// Core0 mock CDC TX service.
+//
+// Non-blocking.
+// Consume at most one byte per call.
+//
+
+static void cpm18_tx_poll(void) {
+
+    cpm18_core0_transfer_t *s =
+        &cpm18_core0_transfer;
+
+    //
+    // Consume pending TX request.
+    //
+
+    if (IO_VOLATILE(PUTCH_TRIGGER) != 0u) {
+
+        //
+        // Acquire published TX data.
+        //
+
+        __dmb();
+
+        uint8_t actual =
+            IO_VOLATILE(PUTCH_DATA);
+
+        //
+        // Validate request state.
+        //
+
+        if (IO_VOLATILE(PUTCH_TRIGGER) != 1u ||
+            IO_VOLATILE(PUTCH_TXREADY) != 1u ||
+            s->tx_consumed >= s->tx_granted ||
+            s->tx_consumed >= cpm18_config.tx_target) {
+
+            ++s->protocol_errors;
+        }
+
+        //
+        // Verify received byte.
+        //
+
+        uint8_t expected =
+            cpm18_transfer_data(s->tx_consumed);
+
+        if (actual != expected) {
+            ++s->tx_errors;
+        }
+
+        //
+        // Release TX request.
+        //
+        // TXREADY must be cleared first.
+        //
+
+        IO_VOLATILE(PUTCH_TXREADY) = 0u;
+
+        __dmb();
+
+        IO_VOLATILE(PUTCH_TRIGGER) = 0u;
+
+        ++s->tx_consumed;
+
+        return;
+    }
+
+    //
+    // No pending TX request.
+    //
+    // Issue a new grant only if the previous
+    // grant has been consumed.
+    //
+
+    if (s->tx_granted == s->tx_consumed &&
+        s->tx_granted < cpm18_config.tx_target) {
+
+        __dmb();
+
+        if (IO_VOLATILE(PUTCH_TXREADY) != 0u) {
+
+            ++s->protocol_errors;
+            return;
+        }
+
+        //
+        // Publish one irrevocable TX grant.
+        //
+
+        IO_VOLATILE(PUTCH_TXREADY) = 1u;
+
+        ++s->tx_granted;
+    }
+}
+
+//
+// Core0 mock CDC RX service.
+//
+// Non-blocking.
+// Publish or release at most one byte per call.
+//
+
+static void cpm18_rx_poll(void) {
+
+    cpm18_core0_transfer_t *s =
+        &cpm18_core0_transfer;
+
+    //
+    // Release acknowledged RX data.
+    //
+
+    if (IO_VOLATILE(GETCH_ACK) != 0u) {
+
+        __dmb();
+
+        //
+        // Validate ACK state.
+        //
+
+        if (IO_VOLATILE(GETCH_ACK) != 1u ||
+            IO_VOLATILE(GETCH_RXREADY) != 1u ||
+            s->rx_acked >= s->rx_published ||
+            s->rx_acked >= cpm18_config.rx_target) {
+
+            ++s->protocol_errors;
+        }
+
+        //
+        // RXREADY must be cleared first.
+        //
+
+        IO_VOLATILE(GETCH_RXREADY) = 0u;
+
+        __dmb();
+
+        IO_VOLATILE(GETCH_ACK) = 0u;
+
+        ++s->rx_acked;
+
+        return;
+    }
+
+    //
+    // Publish next RX byte only if the
+    // previous byte has been acknowledged.
+    //
+
+    if (s->rx_published == s->rx_acked &&
+        s->rx_published < cpm18_config.rx_target) {
+
+        __dmb();
+
+        if (IO_VOLATILE(GETCH_RXREADY) != 0u) {
+
+            ++s->protocol_errors;
+            return;
+        }
+
+        uint8_t data =
+            cpm18_transfer_data(s->rx_published);
+
+        IO_VOLATILE(GETCH_DATA) = data;
+
+        __dmb();
+
+        IO_VOLATILE(GETCH_RXREADY) = 1u;
+
+        ++s->rx_published;
+    }
+}
+
+//
+// Check final USART handshake state.
+//
+// Call while Core1 is quiescent.
+//
+
+static bool cpm18_usart_is_idle(void) {
+
+    return
+        IO_VOLATILE(PUTCH_TRIGGER) == 0u &&
+        IO_VOLATILE(PUTCH_TXREADY) == 0u &&
+        IO_VOLATILE(GETCH_ACK) == 0u &&
+        IO_VOLATILE(GETCH_RXREADY) == 0u;
+}
+
+static bool cpm18_core0_transfer_done(void) {
+
+    const cpm18_core0_transfer_t *s =
+        &cpm18_core0_transfer;
+
+    return
+        s->tx_granted  == cpm18_config.tx_target &&
+        s->tx_consumed == cpm18_config.tx_target &&
+        s->rx_published == cpm18_config.rx_target &&
+        s->rx_acked     == cpm18_config.rx_target;
+}
+
+static uint32_t cpm18_get_progress(void) {
+
+    return
+        cpm18_core0_transfer.tx_consumed +
+        cpm18_core0_transfer.rx_acked;
+}
+
+//
+// Execute Core0 services while waiting
+// for Core1 transfer completion.
+//
+
+static bool cpm18_run_transfer(
+    unsigned int request,
+    uint32_t *elapsed_us) {
+
+    uint32_t start_us = time_us_32();
+
+    uint32_t last_progress_us = start_us;
+    uint32_t last_progress = 0u;
+
+    bool core1_done = false;
+
+    while (true) {
+
+        //
+        // Non-blocking mock CDC services.
+        //
+
+        cpm18_tx_poll();
+        cpm18_rx_poll();
+
+        //
+        // Check Core1 command completion.
+        //
+        // Avoid repeated acquire operations
+        // during normal byte transfers.
+        //
+
+        if (!core1_done) {
+
+            unsigned int ack =
+                atomic_load_explicit(
+                    &cpm18_ack,
+                    memory_order_relaxed);
+
+            if (ack == request) {
+
+                ack = atomic_load_explicit(
+                    &cpm18_ack,
+                    memory_order_acquire);
+
+                if (ack == request) {
+                    core1_done = true;
+                }
+            }
+        }
+
+        uint32_t now_us = time_us_32();
+
+        //
+        // Stop on protocol violation.
+        //
+
+        if (cpm18_core0_transfer.protocol_errors != 0u) {
+
+            *elapsed_us =
+                (uint32_t)(now_us - start_us);
+
+            printf("ERROR: Protocol violation\n");
+
+            cpm18_request_abort();
+
+            return false;
+        }
+
+        //
+        // Both Core1 and Core0 must finish.
+        //
+
+        if (core1_done &&
+            cpm18_core0_transfer_done()) {
+
+            *elapsed_us =
+                (uint32_t)(now_us - start_us);
+
+            return true;
+        }
+
+        //
+        // Transfer progress monitoring.
+        //
+
+        uint32_t progress =
+            cpm18_get_progress();
+
+        if (progress != last_progress) {
+
+            last_progress = progress;
+            last_progress_us = now_us;
+        }
+
+        //
+        // Progress timeout.
+        //
+
+        if ((uint32_t)(now_us - last_progress_us)
+            >= CPM18_PROGRESS_TIMEOUT_US) {
+
+            *elapsed_us =
+                (uint32_t)(now_us - start_us);
+
+            printf("ERROR: Transfer progress timeout\n");
+
+            cpm18_request_abort();
+
+            return false;
+        }
+
+        //
+        // Overall group timeout.
+        //
+
+        if ((uint32_t)(now_us - start_us)
+            >= CPM18_GROUP_TIMEOUT_US) {
+
+            *elapsed_us =
+                (uint32_t)(now_us - start_us);
+
+            printf("ERROR: Transfer group timeout\n");
+
+            cpm18_request_abort();
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+//
+// Common transfer test.
+//
+// Used by groups B and C.
+// Extended later for groups D, E and F.
+//
+
+static bool cpm18_test_transfer(
+    const char *name,
+    cpm18_command_t command,
+    uint32_t tx_target,
+    uint32_t rx_target) {
+
+    //
+    // Core1 must be waiting for a new command.
+    //
+
+    cpm18_state_t state =
+        cpm18_get_state();
+
+    if (state != CPM18_STATE_IDLE &&
+        state != CPM18_STATE_DONE) {
+
+        printf("%s: Invalid Core1 state\n", name);
+
+        return false;
+    }
+
+    //
+    // Previous transfer must be fully released.
+    //
+
+    if (!cpm18_usart_is_idle()) {
+
+        printf("%s: USART not idle\n", name);
+
+        return false;
+    }
+
+    //
+    // Initialize Core0-local transfer state.
+    //
+
+    cpm18_core0_transfer =
+        (cpm18_core0_transfer_t){0};
+
+    //
+    // Configure transfer.
+    //
+    // Published by REQUEST.
+    //
+
+    cpm18_config.tx_target = tx_target;
+    cpm18_config.rx_target = rx_target;
+
+    printf("\n%s\n", name);
+
+    //
+    // Start Core1 transfer.
+    //
+
+    unsigned int request =
+        cpm18_issue_command(command);
+
+    uint32_t elapsed_us = 0u;
+
+    bool completed =
+        cpm18_run_transfer(
+            request,
+            &elapsed_us);
+
+    //
+    // Core0-local diagnostic information.
+    // Safe to print even after timeout.
+    //
+
+    printf(
+        "   TX granted=%" PRIu32
+        " consumed=%" PRIu32 "\n",
+        cpm18_core0_transfer.tx_granted,
+        cpm18_core0_transfer.tx_consumed);
+
+    printf(
+        "   RX published=%" PRIu32
+        " acked=%" PRIu32 "\n",
+        cpm18_core0_transfer.rx_published,
+        cpm18_core0_transfer.rx_acked);
+
+    if (!completed) {
+
+        printf(
+            "   Protocol errors=%" PRIu32 "\n",
+            cpm18_core0_transfer.protocol_errors);
+
+        printf(
+            "   Elapsed=%" PRIu32 " us\n",
+            elapsed_us);
+
+        printf("   FAIL\n");
+
+        //
+        // Do not read Core1 result here.
+        //
+
+        return false;
+    }
+
+    //
+    // Core1 result is available after ACK.
+    //
+
+    printf(
+        "   Core1 TX=%" PRIu32
+        " RX=%" PRIu32 "\n",
+        cpm18_result.tx_count,
+        cpm18_result.rx_count);
+
+    //
+    // Data error count.
+    //
+
+    uint32_t data_errors =
+        cpm18_core0_transfer.tx_errors +
+        cpm18_result.tx_errors +
+        cpm18_result.rx_errors;
+
+    //
+    // Verify final transfer counts.
+    //
+
+    bool counts_ok =
+        cpm18_core0_transfer_done() &&
+        cpm18_result.tx_count == tx_target &&
+        cpm18_result.rx_count == rx_target;
+
+    //
+    // Verify final handshake state.
+    //
+
+    bool idle_ok =
+        cpm18_usart_is_idle();
+
+    bool state_ok =
+        cpm18_get_state() == CPM18_STATE_DONE;
+
+    printf(
+        "   Data errors=%" PRIu32 "\n",
+        data_errors);
+
+    printf(
+        "   Protocol errors=%" PRIu32 "\n",
+        cpm18_core0_transfer.protocol_errors);
+
+    printf(
+        "   Transfer counts: %s\n",
+        counts_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   USART idle: %s\n",
+        idle_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Core1 completion: %s\n",
+        state_ok ? "PASS" : "FAIL");
+
+    //
+    // Throughput measurement.
+    //
+
+    printf(
+        "   Elapsed=%" PRIu32 " us\n",
+        elapsed_us);
+
+    if (elapsed_us != 0u) {
+
+        uint64_t total_bytes =
+            (uint64_t)tx_target +
+            (uint64_t)rx_target;
+
+        uint64_t throughput =
+            total_bytes * 1000000ull /
+            elapsed_us;
+
+        printf(
+            "   Throughput=%" PRIu64 " B/s\n",
+            throughput);
+    }
+
+    //
+    // Final group result.
+    //
+
+    bool pass =
+        counts_ok &&
+        idle_ok &&
+        state_ok &&
+        data_errors == 0u &&
+        cpm18_result.errors == 0u &&
+        cpm18_core0_transfer.protocol_errors == 0u;
+
+    printf(
+        "   %s\n",
+        pass ? "PASS" : "FAIL");
+
+    return pass;
+}
+
+//
+// Group B: Basic TX.
+//
+
+static bool cpm18_test_b(void) {
+
+    return cpm18_test_transfer(
+        "B: Basic TX",
+        CPM18_CMD_TEST_B,
+        CPM18_BASIC_TRANSFER_SIZE,
+        0u);
+}
+
+
+//
+// Group C: Basic RX.
+//
+
+static bool cpm18_test_c(void) {
+
+    return cpm18_test_transfer(
+        "C: Basic RX",
+        CPM18_CMD_TEST_C,
+        0u,
+        CPM18_BASIC_TRANSFER_SIZE);
+}
+
 // ============================================================
 // MODE 18 main
 // ============================================================
@@ -6778,11 +7496,10 @@ int z80_test_main(void) {
     printf("Test mode: %u\n",
            (unsigned int)Z80_TEST_8_3_MODE);
 
-    printf("Development stage: 3-6-1\n");
+    printf("Development stage: 3-6-2\n");
 
     //
-    // Initialize shared registers
-    // before Core1 launch.
+    // Initialize before Core1 launch.
     //
 
     io_shared_init();
@@ -6790,7 +7507,7 @@ int z80_test_main(void) {
     if (!cpm18_control_init()) {
 
         printf("Atomic lock-free: FAIL\n");
-        printf("MODE 18 Stage 1: FAIL\n");
+        printf("MODE 18 Stage 2: FAIL\n");
 
         while (true) {
             tight_loop_contents();
@@ -6800,9 +7517,7 @@ int z80_test_main(void) {
     printf("Atomic lock-free: PASS\n");
 
     //
-    // Launch test-specific Core1 entry.
-    //
-    // Do not launch normal Z80 bus processing.
+    // Launch test-specific Core1.
     //
 
     multicore_launch_core1(cpm18_core1_entry);
@@ -6811,32 +7526,79 @@ int z80_test_main(void) {
         CPM18_STATE_IDLE,
         CPM18_START_TIMEOUT_US);
 
-    printf("Core1 startup: %s\n",
-           pass ? "PASS" : "FAIL");
+    printf(
+        "Core1 startup: %s\n",
+        pass ? "PASS" : "FAIL");
 
     //
-    // Execute group A.
+    // Group A: Initial state.
     //
 
     if (pass) {
-
         pass = cpm18_test_a();
+    }
+
+    //
+    // Group B: Basic TX.
+    //
+
+    if (pass) {
+        pass = cpm18_test_b();
+    }
+
+    //
+    // Group C: Basic RX.
+    //
+
+    if (pass) {
+        pass = cpm18_test_c();
     }
 
     //
     // Stop Core1 test processing.
     //
 
-    bool stopped = cpm18_stop_core1(pass);
+    bool stopped =
+        cpm18_stop_core1(pass);
 
-    printf("Core1 stop: %s\n",
-           stopped ? "PASS" : "FAIL");
+    printf(
+        "\nCore1 stop: %s\n",
+        stopped ? "PASS" : "FAIL");
 
     if (stopped) {
 
         //
-        // Core1 no longer accesses io_shared[].
+        // Core1 is now quiescent.
         //
+
+        if (!pass) {
+
+            printf(
+                "Final Core1 TX=%" PRIu32
+                " RX=%" PRIu32 "\n",
+                cpm18_result.tx_count,
+                cpm18_result.rx_count);
+
+            printf(
+                "Final PUTCH: "
+                "TRIGGER=%u TXREADY=%u DATA=%02X\n",
+                (unsigned int)
+                    IO_VOLATILE(PUTCH_TRIGGER),
+                (unsigned int)
+                    IO_VOLATILE(PUTCH_TXREADY),
+                (unsigned int)
+                    IO_VOLATILE(PUTCH_DATA));
+
+            printf(
+                "Final GETCH: "
+                "ACK=%u RXREADY=%u DATA=%02X\n",
+                (unsigned int)
+                    IO_VOLATILE(GETCH_ACK),
+                (unsigned int)
+                    IO_VOLATILE(GETCH_RXREADY),
+                (unsigned int)
+                    IO_VOLATILE(GETCH_DATA));
+        }
 
         io_shared_init();
 
@@ -6853,13 +7615,15 @@ int z80_test_main(void) {
 
     pass = pass && stopped;
 
-    printf("\nMODE 18 Stage 1: %s\n",
-           pass ? "PASS" : "FAIL");
+    printf(
+        "\nMODE 18 Stage 2: %s\n",
+        pass ? "PASS" : "FAIL");
 
     while (true) {
         tight_loop_contents();
     }
 }
+
 
 #else
 
