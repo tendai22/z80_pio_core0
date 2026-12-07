@@ -6245,8 +6245,11 @@ int z80_test_main(void) {
 // CP/M Step 3-6:
 // Dual-core virtual USART test.
 //
-// Development stage 3-6-1:
-// Test control framework and initial state test.
+// Development stage 3-6-3:
+// Test control framework,
+// initial state test,
+// basic TX/RX tests,
+// continuous TX/RX and full-duplex stress tests.
 //
 
 #define CPM18_START_TIMEOUT_US 1000000u
@@ -6255,6 +6258,13 @@ int z80_test_main(void) {
 #define CPM18_STOP_TIMEOUT_US 1000000u
 
 #define CPM18_BASIC_TRANSFER_SIZE 256u
+
+#define CPM18_STRESS_TRANSFER_SIZE  (1024u * 1024u)
+
+#define CPM18_TX_RANDOM_SEED        0x12345678u
+#define CPM18_RX_RANDOM_SEED        0x87654321u
+
+
 
 //
 // Core1 execution state.
@@ -6277,6 +6287,9 @@ typedef enum {
     CPM18_CMD_TEST_A,
     CPM18_CMD_TEST_B,
     CPM18_CMD_TEST_C,
+    CPM18_CMD_TEST_D,
+    CPM18_CMD_TEST_E,
+    CPM18_CMD_TEST_F,
     CPM18_CMD_STOP
 } cpm18_command_t;
 
@@ -6319,6 +6332,16 @@ typedef struct {
 static cpm18_result_t cpm18_result;
 
 //
+// Transfer data pattern.
+//
+
+typedef enum {
+    CPM18_PATTERN_SEQUENTIAL = 0,
+    CPM18_PATTERN_RANDOM,
+    CPM18_PATTERN_FIXED
+} cpm18_pattern_t;
+
+//
 // Transfer configuration.
 //
 // Written by Core0 before issuing a command.
@@ -6328,6 +6351,10 @@ static cpm18_result_t cpm18_result;
 typedef struct {
     uint32_t tx_target;
     uint32_t rx_target;
+
+    cpm18_pattern_t tx_pattern;
+    cpm18_pattern_t rx_pattern;
+
 } cpm18_transfer_config_t;
 
 static cpm18_transfer_config_t cpm18_config;
@@ -6347,6 +6374,13 @@ typedef struct {
 
     uint32_t tx_errors;
     uint32_t protocol_errors;
+
+    //
+    // Independent PRNG states.
+    //
+
+    uint32_t tx_random_state;
+    uint32_t rx_random_state;
 
 } cpm18_core0_transfer_t;
 
@@ -6450,18 +6484,65 @@ static void cpm18_core1_test_a(void) {
 }
 
 //
-// Generate expected transfer data.
+// xorshift32 pseudo-random generator.
 //
-// Stage 3-6-2:
-// Sequential pattern: 00, 01, ... FF.
+// State must be initialized to a non-zero value.
+//
+
+static inline uint32_t cpm18_random_next(
+    uint32_t *state) {
+
+    uint32_t x = *state;
+
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+
+    *state = x;
+
+    return x;
+}
+
+
+//
+// Generate transfer data.
+//
+// The random state is advanced only when
+// a byte is generated for an actual transfer.
 //
 
 static inline uint8_t cpm18_transfer_data(
-    uint32_t index) {
+    cpm18_pattern_t pattern,
+    uint32_t index,
+    uint32_t *random_state) {
 
-    return (uint8_t)index;
+    static const uint8_t fixed_pattern[] = {
+        0x00u,
+        0xFFu,
+        0x55u,
+        0xAAu
+    };
+
+    switch (pattern) {
+
+    case CPM18_PATTERN_SEQUENTIAL:
+
+        return (uint8_t)index;
+
+    case CPM18_PATTERN_RANDOM:
+
+        return (uint8_t)cpm18_random_next(
+            random_state);
+
+    case CPM18_PATTERN_FIXED:
+
+        return fixed_pattern[index & 3u];
+
+    default:
+
+        return 0u;
+    }
 }
-
 
 //
 // Core1 transfer processing.
@@ -6478,11 +6559,27 @@ static void cpm18_core1_transfer(void) {
     const uint32_t rx_target =
         cpm18_config.rx_target;
 
+    const cpm18_pattern_t tx_pattern =
+        cpm18_config.tx_pattern;
+
+    const cpm18_pattern_t rx_pattern =
+        cpm18_config.rx_pattern;
+
     uint32_t tx_count = 0u;
     uint32_t rx_count = 0u;
 
     uint32_t tx_errors = 0u;
     uint32_t rx_errors = 0u;
+
+    //
+    // Core1-local PRNG states.
+    //
+
+    uint32_t tx_random_state =
+        CPM18_TX_RANDOM_SEED;
+
+    uint32_t rx_random_state =
+        CPM18_RX_RANDOM_SEED;
 
     while (tx_count < tx_target ||
            rx_count < rx_target) {
@@ -6510,7 +6607,10 @@ static void cpm18_core1_transfer(void) {
             (status & USART_TXRDY) != 0u) {
 
             uint8_t data =
-                cpm18_transfer_data(tx_count);
+                cpm18_transfer_data(
+                    tx_pattern,
+                    tx_count,
+                    &tx_random_state);
 
             cpm_io_write(USART_DATA, data);
 
@@ -6525,7 +6625,10 @@ static void cpm18_core1_transfer(void) {
             (status & USART_RXRDY) != 0u) {
 
             uint8_t expected =
-                cpm18_transfer_data(rx_count);
+                cpm18_transfer_data(
+                    rx_pattern,
+                    rx_count,
+                    &rx_random_state);
 
             uint8_t actual =
                 cpm_io_read(USART_DATA);
@@ -6542,7 +6645,6 @@ static void cpm18_core1_transfer(void) {
 
     //
     // Store local results.
-    //
     // Published later by command ACK.
     //
 
@@ -6631,6 +6733,9 @@ static void cpm18_core1_entry(void) {
 
         case CPM18_CMD_TEST_B:
         case CPM18_CMD_TEST_C:
+        case CPM18_CMD_TEST_D:
+        case CPM18_CMD_TEST_E:
+        case CPM18_CMD_TEST_F:
 
             cpm18_core1_transfer();
             break;
@@ -6948,7 +7053,10 @@ static void cpm18_tx_poll(void) {
         //
 
         uint8_t expected =
-            cpm18_transfer_data(s->tx_consumed);
+            cpm18_transfer_data(
+                cpm18_config.tx_pattern,
+                s->tx_consumed,
+                &s->tx_random_state);
 
         if (actual != expected) {
             ++s->tx_errors;
@@ -7063,7 +7171,10 @@ static void cpm18_rx_poll(void) {
         }
 
         uint8_t data =
-            cpm18_transfer_data(s->rx_published);
+            cpm18_transfer_data(
+                cpm18_config.rx_pattern,
+                s->rx_published,
+                &s->rx_random_state);
 
         IO_VOLATILE(GETCH_DATA) = data;
 
@@ -7253,7 +7364,9 @@ static bool cpm18_test_transfer(
     const char *name,
     cpm18_command_t command,
     uint32_t tx_target,
-    uint32_t rx_target) {
+    uint32_t rx_target,
+    cpm18_pattern_t tx_pattern,
+    cpm18_pattern_t rx_pattern) {
 
     //
     // Core1 must be waiting for a new command.
@@ -7286,7 +7399,10 @@ static bool cpm18_test_transfer(
     //
 
     cpm18_core0_transfer =
-        (cpm18_core0_transfer_t){0};
+        (cpm18_core0_transfer_t){
+            .tx_random_state = CPM18_TX_RANDOM_SEED,
+            .rx_random_state = CPM18_RX_RANDOM_SEED
+        };
 
     //
     // Configure transfer.
@@ -7296,6 +7412,9 @@ static bool cpm18_test_transfer(
 
     cpm18_config.tx_target = tx_target;
     cpm18_config.rx_target = rx_target;
+
+    cpm18_config.tx_pattern = tx_pattern;
+    cpm18_config.rx_pattern = rx_pattern;
 
     printf("\n%s\n", name);
 
@@ -7417,17 +7536,39 @@ static bool cpm18_test_transfer(
 
     if (elapsed_us != 0u) {
 
-        uint64_t total_bytes =
-            (uint64_t)tx_target +
-            (uint64_t)rx_target;
+        uint64_t tx_throughput =
+            (uint64_t)cpm18_core0_transfer.tx_consumed
+            * 1000000ull / elapsed_us;
 
-        uint64_t throughput =
+        uint64_t rx_throughput =
+            (uint64_t)cpm18_core0_transfer.rx_acked
+            * 1000000ull / elapsed_us;
+
+        uint64_t total_bytes =
+            (uint64_t)cpm18_core0_transfer.tx_consumed +
+            (uint64_t)cpm18_core0_transfer.rx_acked;
+
+        uint64_t total_throughput =
             total_bytes * 1000000ull /
             elapsed_us;
 
+        if (tx_target != 0u) {
+
+            printf(
+                "   TX throughput=%" PRIu64 " B/s\n",
+                tx_throughput);
+        }
+
+        if (rx_target != 0u) {
+
+            printf(
+                "   RX throughput=%" PRIu64 " B/s\n",
+                rx_throughput);
+        }
+
         printf(
-            "   Throughput=%" PRIu64 " B/s\n",
-            throughput);
+            "   Total throughput=%" PRIu64 " B/s\n",
+            total_throughput);
     }
 
     //
@@ -7449,6 +7590,7 @@ static bool cpm18_test_transfer(
     return pass;
 }
 
+
 //
 // Group B: Basic TX.
 //
@@ -7459,7 +7601,9 @@ static bool cpm18_test_b(void) {
         "B: Basic TX",
         CPM18_CMD_TEST_B,
         CPM18_BASIC_TRANSFER_SIZE,
-        0u);
+        0u,
+        CPM18_PATTERN_SEQUENTIAL,
+        CPM18_PATTERN_SEQUENTIAL);
 }
 
 
@@ -7473,8 +7617,59 @@ static bool cpm18_test_c(void) {
         "C: Basic RX",
         CPM18_CMD_TEST_C,
         0u,
-        CPM18_BASIC_TRANSFER_SIZE);
+        CPM18_BASIC_TRANSFER_SIZE,
+        CPM18_PATTERN_SEQUENTIAL,
+        CPM18_PATTERN_SEQUENTIAL);
 }
+
+
+//
+// Group D: Continuous TX stress test.
+//
+
+static bool cpm18_test_d(void) {
+
+    return cpm18_test_transfer(
+        "D: Continuous TX (1 MiB)",
+        CPM18_CMD_TEST_D,
+        CPM18_STRESS_TRANSFER_SIZE,
+        0u,
+        CPM18_PATTERN_RANDOM,
+        CPM18_PATTERN_RANDOM);
+}
+
+
+//
+// Group E: Continuous RX stress test.
+//
+
+static bool cpm18_test_e(void) {
+
+    return cpm18_test_transfer(
+        "E: Continuous RX (1 MiB)",
+        CPM18_CMD_TEST_E,
+        0u,
+        CPM18_STRESS_TRANSFER_SIZE,
+        CPM18_PATTERN_RANDOM,
+        CPM18_PATTERN_RANDOM);
+}
+
+
+//
+// Group F: Full-duplex stress test.
+//
+
+static bool cpm18_test_f(void) {
+
+    return cpm18_test_transfer(
+        "F: Full duplex (1 MiB each)",
+        CPM18_CMD_TEST_F,
+        CPM18_STRESS_TRANSFER_SIZE,
+        CPM18_STRESS_TRANSFER_SIZE,
+        CPM18_PATTERN_RANDOM,
+        CPM18_PATTERN_RANDOM);
+}
+
 
 // ============================================================
 // MODE 18 main
@@ -7496,7 +7691,7 @@ int z80_test_main(void) {
     printf("Test mode: %u\n",
            (unsigned int)Z80_TEST_8_3_MODE);
 
-    printf("Development stage: 3-6-2\n");
+    printf("Development stage: 3-6-3\n");
 
     //
     // Initialize before Core1 launch.
@@ -7507,7 +7702,7 @@ int z80_test_main(void) {
     if (!cpm18_control_init()) {
 
         printf("Atomic lock-free: FAIL\n");
-        printf("MODE 18 Stage 2: FAIL\n");
+        printf("MODE 18 Stage 3: FAIL\n");
 
         while (true) {
             tight_loop_contents();
@@ -7552,6 +7747,30 @@ int z80_test_main(void) {
 
     if (pass) {
         pass = cpm18_test_c();
+    }
+
+    //
+    // Group D: Continuous TX.
+    //
+
+    if (pass) {
+        pass = cpm18_test_d();
+    }
+
+    //
+    // Group E: Continuous RX.
+    //
+
+    if (pass) {
+        pass = cpm18_test_e();
+    }
+
+    //
+    // Group F: Full-duplex transfer.
+    //
+
+    if (pass) {
+        pass = cpm18_test_f();
     }
 
     //
@@ -7616,7 +7835,7 @@ int z80_test_main(void) {
     pass = pass && stopped;
 
     printf(
-        "\nMODE 18 Stage 2: %s\n",
+        "\nMODE 18 Stage 3: %s\n",
         pass ? "PASS" : "FAIL");
 
     while (true) {
