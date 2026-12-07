@@ -65,7 +65,7 @@ bool z80_test_mem_write(uint16_t address);
 // Core1 test hooks: I/O WRITE
 //
 
-#if Z80_TEST_8_3_MODE == 3
+#if Z80_TEST_8_3_MODE == 3 || Z80_TEST_8_3_MODE == 13
 
 bool z80_test_io_write(uint8_t port);
 
@@ -86,7 +86,7 @@ bool z80_test_io_write(uint8_t port);
 // Core1 test hooks: I/O READ
 //
 
-#if Z80_TEST_8_3_MODE == 4
+#if Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 13
 
 bool z80_test_io_read(uint8_t port);
 

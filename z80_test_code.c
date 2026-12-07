@@ -196,6 +196,208 @@ static const uint8_t test8_8_program[] = {
     // 001D: JP 001Dh
     0xC3, 0x1D, 0x00
 };
+
+#if Z80_TEST_8_3_MODE == 11
+
+static const uint8_t test64k_program[] = {
+    // 0000: DI
+    0xF3,
+
+    // 0001: LD C,00h
+    0x0E, 0x00,
+
+    // 0003: FILL: LD HL,0100h
+    0x21, 0x00, 0x01,
+
+    // 0006: FILL_LOOP
+    0x7C,             // LD A,H
+    0xAD,             // XOR L
+    0xA9,             // XOR C
+    0x77,             // LD (HL),A
+    0x23,             // INC HL
+    0x7C,             // LD A,H
+    0xB5,             // OR L
+    0x20, 0xF7,       // JR NZ,0006h
+
+    // 000F: LD HL,0100h
+    0x21, 0x00, 0x01,
+
+    // 0012: VERIFY_LOOP
+    0x7C,             // LD A,H
+    0xAD,             // XOR L
+    0xA9,             // XOR C
+    0xBE,             // CP (HL)
+    0x20, 0x12,       // JR NZ,002Ah
+    0x23,             // INC HL
+    0x7C,             // LD A,H
+    0xB5,             // OR L
+    0x20, 0xF5,       // JR NZ,0012h
+
+    // 001D:
+    0x79,             // LD A,C
+    0xB7,             // OR A
+    0x20, 0x04,       // JR NZ,0025h
+    0x0E, 0xFF,       // LD C,FFh
+    0x18, 0xDE,       // JR 0003h
+
+    // 0025: PASS
+    0x3E, 0xA5,       // LD A,A5h
+    0x18, 0x03,       // JR 002Ch
+
+    // 0029: Padding (not executed)
+    0x00,
+
+    // 002A: FAIL
+    0x3E, 0xFF,       // LD A,FFh
+
+    // 002C: FINISH
+    0x32, 0xFF, 0x00, // LD (00FFh),A
+
+    // 002F: STOP
+    0x18, 0xFE        // JR 002Fh
+};
+
+_Static_assert(
+    sizeof(test64k_program) < TEST_64K_RESULT_ADDR,
+    "64K test program overlaps result address");
+
+#endif
+
+#if Z80_TEST_8_3_MODE == 12
+
+static const uint8_t test_io_program[] = {
+    // 0000: DI
+    0xF3,
+
+    //
+    // Upper address decode test.
+    //
+
+    // 0001: BC=0010h, write 11h, read FF10h
+    0x01, 0x10, 0x00, // LD BC,0010h
+    0x3E, 0x11,       // LD A,11h
+    0xED, 0x79,       // OUT (C),A
+    0x06, 0xFF,       // LD B,FFh
+    0xED, 0x78,       // IN A,(C)
+    0xFE, 0x11,       // CP 11h
+    0xC2, 0x7A, 0x00, // JP NZ,FAIL_DECODE
+
+    // 0011: Write 5510h, read AA10h
+    0x06, 0x55,       // LD B,55h
+    0x3E, 0x22,       // LD A,22h
+    0xED, 0x79,       // OUT (C),A
+    0x06, 0xAA,       // LD B,AAh
+    0xED, 0x78,       // IN A,(C)
+    0xFE, 0x22,       // CP 22h
+    0xC2, 0x7A, 0x00, // JP NZ,FAIL_DECODE
+
+    // 0020: Write AA10h, read 0010h
+    0x06, 0xAA,       // LD B,AAh
+    0x3E, 0x33,       // LD A,33h
+    0xED, 0x79,       // OUT (C),A
+    0x06, 0x00,       // LD B,00h
+    0xED, 0x78,       // IN A,(C)
+    0xFE, 0x33,       // CP 33h
+    0xC2, 0x7A, 0x00, // JP NZ,FAIL_DECODE
+
+    // 002F: Write FF10h, read 5510h
+    0x06, 0xFF,       // LD B,FFh
+    0x3E, 0x44,       // LD A,44h
+    0xED, 0x79,       // OUT (C),A
+    0x06, 0x55,       // LD B,55h
+    0xED, 0x78,       // IN A,(C)
+    0xFE, 0x44,       // CP 44h
+    0xC2, 0x7A, 0x00, // JP NZ,FAIL_DECODE
+
+    //
+    // Normal pattern.
+    //
+
+    // 003E:
+    0x01, 0x00, 0x55, // LD BC,5500h
+
+    // 0041: FILL_NORMAL
+    0x79,             // LD A,C
+    0xED, 0x79,       // OUT (C),A
+    0x0C,             // INC C
+    0xC2, 0x41, 0x00, // JP NZ,FILL_NORMAL
+
+    // 0048:
+    0x01, 0x00, 0xAA, // LD BC,AA00h
+
+    // 004B: VERIFY_NORMAL
+    0xED, 0x78,       // IN A,(C)
+    0xB9,             // CP C
+    0xC2, 0x7F, 0x00, // JP NZ,FAIL_NORMAL
+    0x0C,             // INC C
+    0xC2, 0x4B, 0x00, // JP NZ,VERIFY_NORMAL
+
+    //
+    // Inverted pattern.
+    //
+
+    // 0055:
+    0x01, 0x00, 0xAA, // LD BC,AA00h
+
+    // 0058: FILL_INVERT
+    0x79,             // LD A,C
+    0x2F,             // CPL
+    0xED, 0x79,       // OUT (C),A
+    0x0C,             // INC C
+    0xC2, 0x58, 0x00, // JP NZ,FILL_INVERT
+
+    // 0060:
+    0x01, 0x00, 0x55, // LD BC,5500h
+
+    // 0063: VERIFY_INVERT
+    0xED, 0x78,       // IN A,(C)
+    0x2F,             // CPL
+    0xB9,             // CP C
+    0xC2, 0x84, 0x00, // JP NZ,FAIL_INVERT
+    0x0C,             // INC C
+    0xC2, 0x63, 0x00, // JP NZ,VERIFY_INVERT
+
+    //
+    // Publish result.
+    //
+
+    // 006E: PASS
+    0x3E, 0xA5,       // LD A,A5h
+    0xC3, 0x86, 0x00, // JP FINISH
+
+    // 0073-0079: Padding
+    0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00,
+
+    // 007A: FAIL_DECODE
+    0x3E, 0xE1,       // LD A,E1h
+    0xC3, 0x86, 0x00, // JP FINISH
+
+    // 007F: FAIL_NORMAL
+    0x3E, 0xE2,       // LD A,E2h
+    0xC3, 0x86, 0x00, // JP FINISH
+
+    // 0084: FAIL_INVERT
+    0x3E, 0xE3,       // LD A,E3h
+
+    // 0086: FINISH
+    0x32, 0xFF, 0x00, // LD (00FFh),A
+
+    // 0089: STOP
+    0xC3, 0x89, 0x00  // JP STOP
+};
+
+_Static_assert(
+    sizeof(test_io_program) == 0x8Cu,
+    "Unexpected I/O test program size");
+
+_Static_assert(
+    sizeof(test_io_program) <= TEST_IO_RESULT_ADDR,
+    "I/O test program overlaps result address");
+
+#endif
+
+
 //
 //
 //
@@ -287,7 +489,7 @@ void z80_test_code(void) {
 
     mem[0x4000u] = 0xFFu;
     mem[0x4001u] = 0xFFu;
-#elif Z80_TEST_8_3_MODE == 10
+#elif Z80_TEST_8_3_MODE == 10 || Z80_TEST_8_3_MODE == 13
     LOAD_TEST_CODE(test8_8_program);
 
     //
@@ -314,7 +516,22 @@ void z80_test_code(void) {
 
     io_test[0x20u] = 0x5Au;
     io_test[0x21u] = 0xA5u;
+#elif Z80_TEST_8_3_MODE == 11
 
+    LOAD_TEST_CODE(test64k_program);
+
+    mem[TEST_64K_RESULT_ADDR] = 0x00u;
+#elif Z80_TEST_8_3_MODE == 12
+
+    LOAD_TEST_CODE(test_io_program);
+
+    //
+    // Initialize I/O ports and result area.
+    //
+
+    memset(io_test, 0xA5, sizeof(io_test));
+
+    mem[TEST_IO_RESULT_ADDR] = 0x00u;
 #else
     LOAD_TEST_CODE(test5_program);
 #endif

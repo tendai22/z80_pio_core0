@@ -56,6 +56,13 @@ target_sources(z80_pio_core0 PRIVATE
     z80_test_code.c
 )
 
+#
+# Core0-1 interface
+#
+target_sources(z80_pio_core0 PRIVATE
+    io_shared.c
+)
+
 pico_set_program_name(z80_pio_core0 "z80_pio_core0")
 pico_set_program_version(z80_pio_core0 "0.1")
 

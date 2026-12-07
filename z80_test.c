@@ -17,11 +17,24 @@
 #include "z80_pio_internal.h"
 #include "z80_test_code.h"
 
+#include "io_shared.h"
 #include "z80_test.h"
 
 //
 // Shared test control
 //
+#if Z80_TEST_8_3_MODE == 13
+
+typedef enum {
+    TEST_WAIT_NONE = 0,
+    TEST_WAIT_WRITE,
+    TEST_WAIT_READ
+} test_wait_target_t;
+
+// Core0 -> Core1
+static atomic_uint test_wait_target = TEST_WAIT_NONE;
+
+#endif
 
 #if Z80_TEST_8_3_MODE != 0
 
@@ -92,7 +105,8 @@ typedef struct {
 // Common test access control
 //
 
-#if Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 9
+#if (Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 9) || \
+    Z80_TEST_8_3_MODE == 13
 
 static inline bool test_access_is_armed(void) {
     return atomic_load_explicit(
@@ -102,11 +116,8 @@ static inline bool test_access_is_armed(void) {
 
 #endif
 
-//
-// Common access abort test
-//
-
-#if Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 4
+#if (Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 4) || \
+    Z80_TEST_8_3_MODE == 13
 
 static void
 __time_critical_func(test_access_wait_reset)(void) {
@@ -569,15 +580,28 @@ bool __time_critical_func(z80_test_mem_write)(
 // MODE=3: I/O WRITE abort
 //
 
-#if Z80_TEST_8_3_MODE == 3
+#if Z80_TEST_8_3_MODE == 3 || Z80_TEST_8_3_MODE == 13
 
 bool __time_critical_func(z80_test_io_write)(
     uint8_t port) {
 
-    if (port != TEST_8_4_WRITE_PORT ||
-        !test_access_is_armed()) {
+#if Z80_TEST_8_3_MODE == 13
+
+    if (port != TEST_WAIT_WRITE_PORT ||
+        atomic_load_explicit(
+            &test_wait_target,
+            memory_order_acquire) != TEST_WAIT_WRITE) {
+
         return false;
     }
+
+#else
+
+    if (port != TEST_8_4_WRITE_PORT) {
+        return false;
+    }
+
+#endif
 
     // WAIT# remains asserted.
     // Do NOT execute I/O service.
@@ -592,15 +616,28 @@ bool __time_critical_func(z80_test_io_write)(
 // MODE=4: I/O READ abort
 //
 
-#if Z80_TEST_8_3_MODE == 4
+#if Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 13
 
 bool __time_critical_func(z80_test_io_read)(
     uint8_t port) {
 
-    if (port != TEST_8_5_READ_PORT ||
-        !test_access_is_armed()) {
+#if Z80_TEST_8_3_MODE == 13
+
+    if (port != TEST_WAIT_READ_PORT ||
+        atomic_load_explicit(
+            &test_wait_target,
+            memory_order_acquire) != TEST_WAIT_READ) {
+
         return false;
     }
+
+#else
+
+    if (port != TEST_8_5_READ_PORT) {
+        return false;
+    }
+
+#endif
 
     // Read data has already been supplied.
     // WAIT# remains asserted.
@@ -612,7 +649,6 @@ bool __time_critical_func(z80_test_io_read)(
 }
 
 #endif
-
 
 #if Z80_TEST_8_3_MODE != 0
 
@@ -1179,12 +1215,10 @@ static uint32_t test8_8_get_hold_ms(
         1u,
         10u,
         100u,
-        1000u
-    };
+        1000u};
 
-    return hold_ms[
-        cycle % (sizeof(hold_ms) /
-                 sizeof(hold_ms[0]))];
+    return hold_ms[cycle % (sizeof(hold_ms) /
+                            sizeof(hold_ms[0]))];
 
 #else
 
@@ -1219,8 +1253,7 @@ static test8_8_fifo_t test8_8_get_fifo(void) {
 
         .waitgen_tx =
             pio_sm_get_tx_fifo_level(
-                pio1, SM_WAITGEN)
-    };
+                pio1, SM_WAITGEN)};
 
     return fifo;
 }
@@ -1331,7 +1364,7 @@ static bool test8_8_fail_stop(void) {
         tight_loop_contents();
     }
 }
-#endif  // Z80_TEST_8_3_MODE == 10
+#endif // Z80_TEST_8_3_MODE == 10
 
 //
 // Core0 main
@@ -1980,7 +2013,8 @@ int z80_test_main(void) {
         (uint32_t)(time_us_32() - start_us);
 
     printf("Final stop elapsed: %" PRIu32
-           " us\n", stop_elapsed);
+           " us\n",
+           stop_elapsed);
 
     phase = "Final stopped state";
 
@@ -2090,6 +2124,1402 @@ fail:
         tight_loop_contents();
     }
 }
+#elif Z80_TEST_8_3_MODE == 11
+
+#if Z80_USE_TEST_PIN
+#error "64K memory test requires A15"
+#endif
+
+//
+// Generate memory test pattern.
+//
+static uint8_t test64k_pattern(
+    unsigned int pattern,
+    uint32_t addr) {
+    switch (pattern) {
+    case 0:
+        return 0x00u;
+
+    case 1:
+        return 0xFFu;
+
+    case 2:
+        return 0x55u;
+
+    case 3:
+        return 0xAAu;
+
+    case 4:
+        return (uint8_t)(addr ^ (addr >> 8));
+
+    case 5:
+        return (uint8_t)~(addr ^ (addr >> 8));
+
+    default:
+        return 0u;
+    }
+}
+
+//
+// Check shared memory sentinel.
+//
+static bool test64k_check_shared(void) {
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE; ++i) {
+
+        uint8_t expected = (uint8_t)(0xA0u + i);
+        uint8_t actual = io_shared[i];
+
+        if (actual != expected) {
+            printf(
+                "Shared[%02X]: actual=%02X expected=%02X\n",
+                (unsigned)i,
+                (unsigned)actual,
+                (unsigned)expected);
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+//
+// RP2350-side destructive memory test.
+//
+// Core1 must not access mem[] during this test.
+//
+static bool test64k_host_memory(void) {
+    volatile uint8_t *p = mem;
+
+    for (unsigned int pattern = 0;
+         pattern < 6u; ++pattern) {
+
+        // Fill entire memory.
+        for (uint32_t addr = 0;
+             addr < sizeof(mem); ++addr) {
+
+            p[addr] = test64k_pattern(pattern, addr);
+        }
+
+        // Verify entire memory.
+        for (uint32_t addr = 0;
+             addr < sizeof(mem); ++addr) {
+
+            uint8_t expected =
+                test64k_pattern(pattern, addr);
+
+            uint8_t actual = p[addr];
+
+            if (actual != expected) {
+                printf(
+                    "MEM[%04X]: actual=%02X expected=%02X\n",
+                    (unsigned)addr,
+                    (unsigned)actual,
+                    (unsigned)expected);
+
+                return false;
+            }
+        }
+
+        if (!test64k_check_shared()) {
+            return false;
+        }
+
+        printf(
+            "Host memory pattern %u: PASS\n",
+            pattern);
+    }
+
+    return true;
+}
+
+//
+// Check shared memory -> main memory independence.
+//
+// Main memory contains pattern 5.
+//
+static bool test64k_shared_write(void) {
+    io_shared_init();
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE; ++i) {
+
+        if (io_shared[i] != 0u) {
+            return false;
+        }
+
+        io_shared[i] = (uint8_t)(0xA0u + i);
+    }
+
+    for (uint32_t addr = 0;
+         addr < sizeof(mem); ++addr) {
+
+        if (mem[addr] != test64k_pattern(5u, addr)) {
+            printf(
+                "Shared write affected MEM[%04X]\n",
+                (unsigned)addr);
+
+            return false;
+        }
+    }
+
+    return test64k_check_shared();
+}
+
+//
+// Wait for Z80 completion.
+//
+// Do not inspect mem[] while Core1 is running.
+//
+static bool test64k_wait_completion(uint8_t *status) {
+    uint32_t start_us = time_us_32();
+    uint32_t last_progress_us = time_us_32();
+
+    while (true) {
+        uint32_t result = atomic_load_explicit(
+            &z80_write_result,
+            memory_order_relaxed);
+
+        if ((result & Z80_WRITE_RESULT_VALID) &&
+            (uint16_t)(result >> 8) ==
+                TEST_64K_RESULT_ADDR) {
+
+            *status = (uint8_t)result;
+            printf("\n");
+            return true;
+        }
+
+        if (z80_get_state() == Z80_STATE_ERROR) {
+            printf("\n");
+            printf("Z80 entered ERROR state\n");
+            return false;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >=
+            TEST_64K_TIMEOUT_US) {
+            printf("\n");
+            printf("Z80 memory test: TIMEOUT\n");
+            return false;
+        }
+        uint32_t now_us = time_us_32();
+
+        if ((uint32_t)(now_us - last_progress_us) >= 5000000u) {
+            last_progress_us = now_us;
+            printf("*");
+        }
+        tight_loop_contents();
+    }
+}
+
+//
+// Verify final memory contents.
+//
+// Called only while Z80 is safely stopped.
+//
+static bool test64k_verify_memory(void) {
+    for (uint32_t addr = TEST_64K_START_ADDR;
+         addr < sizeof(mem); ++addr) {
+
+        uint8_t expected = test64k_pattern(5u, addr);
+        uint8_t actual = mem[addr];
+
+        if (actual != expected) {
+            printf(
+                "Z80 MEM[%04X]: actual=%02X expected=%02X\n",
+                (unsigned)addr,
+                (unsigned)actual,
+                (unsigned)expected);
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+//
+// Check representative A15 address pairs.
+//
+static bool test64k_check_a15(void) {
+    static const uint16_t addresses[] = {
+        0x2000u,
+        0x4000u,
+        0x6000u,
+        0x7FFFu};
+
+    for (unsigned int i = 0;
+         i < sizeof(addresses) / sizeof(addresses[0]);
+         ++i) {
+
+        uint16_t low = addresses[i];
+        uint16_t high = low | 0x8000u;
+
+        uint8_t a = mem[low];
+        uint8_t b = mem[high];
+
+        bool ok =
+            a == test64k_pattern(5u, low) &&
+            b == test64k_pattern(5u, high) &&
+            (a ^ b) == 0x80u;
+
+        printf(
+            "A15: %04X=%02X %04X=%02X %s\n",
+            (unsigned)low,
+            (unsigned)a,
+            (unsigned)high,
+            (unsigned)b,
+            ok ? "PASS" : "FAIL");
+
+        if (!ok) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+//
+// CP/M Step 2-5 main test. (mode == 11)
+//
+int z80_test_main(void) {
+    bool core1_started = false;
+    bool stopped = false;
+
+    uint8_t status = 0u;
+    uint32_t start_us;
+    uint32_t elapsed_us;
+
+    const char *phase = "Initialization";
+
+    z80_gpio_init();
+
+    stdio_init_all();
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 2-5: 64KiB memory test\n");
+
+    z80_pio_init();
+    z80_mem_init();
+
+    //
+    // Core1 has not been launched.
+    // Destructive memory test is safe here.
+    //
+    io_shared_init();
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE; ++i) {
+
+        io_shared[i] = (uint8_t)(0xA0u + i);
+    }
+
+    phase = "Host 64KiB memory test";
+
+    if (!test64k_host_memory()) {
+        goto fail;
+    }
+
+    printf("2-5-2: Host 64KiB memory: PASS\n");
+
+    phase = "Shared -> memory independence";
+
+    if (!test64k_shared_write()) {
+        goto fail;
+    }
+
+    printf("Shared -> memory: PASS\n");
+
+    //
+    // Prepare Z80 test program.
+    //
+    phase = "Z80 program loading";
+
+    memset(mem, 0, sizeof(mem));
+    z80_test_code();
+
+    if (!test64k_check_shared()) {
+        goto fail;
+    }
+
+    atomic_store_explicit(
+        &test_access_armed,
+        false,
+        memory_order_release);
+
+    atomic_store_explicit(
+        &z80_write_result,
+        0u,
+        memory_order_relaxed);
+
+    //
+    // Start Z80 memory test.
+    //
+    phase = "Z80 memory test";
+
+    printf("Z80 memory test: start\n");
+
+    start_us = time_us_32();
+
+    multicore_launch_core1(z80_core1_entry);
+    core1_started = true;
+
+    if (!test64k_wait_completion(&status)) {
+        goto fail;
+    }
+
+    elapsed_us =
+        (uint32_t)(time_us_32() - start_us);
+
+    //
+    // Stop before inspecting memory.
+    //
+    phase = "Safe stop";
+
+    if (!z80_request_stop()) {
+        goto fail;
+    }
+
+    if (!test_check_stopped()) {
+        goto fail;
+    }
+
+    stopped = true;
+
+    printf("Z80 stopped: OK\n");
+
+    phase = "Z80 execution result";
+
+    if (status != TEST_64K_PASS ||
+        mem[TEST_64K_RESULT_ADDR] != TEST_64K_PASS) {
+
+        printf(
+            "Z80 result: %02X\n",
+            (unsigned)status);
+
+        goto fail;
+    }
+
+    printf(
+        "Z80 execution time: %" PRIu32 " us\n",
+        elapsed_us);
+
+    phase = "Z80 memory verification";
+
+    if (!test64k_verify_memory()) {
+        goto fail;
+    }
+
+    printf("2-5-3: Z80 memory access: PASS\n");
+
+    phase = "A15 verification";
+
+    if (!test64k_check_a15()) {
+        goto fail;
+    }
+
+    printf("2-5-1: A15 separation: PASS\n");
+
+    //
+    // E000h-E01Fh was included in both
+    // Z80 pattern passes and host verification.
+    //
+    printf("2-5-4: E000-E01F memory: PASS\n");
+
+    phase = "Memory -> shared independence";
+
+    if (!test64k_check_shared()) {
+        goto fail;
+    }
+
+    printf("Memory -> shared: PASS\n");
+    printf("2-5-5: Shared independence: PASS\n");
+
+    //
+    // Restore shared registers to idle state.
+    //
+    io_shared_init();
+
+    printf("\nCP/M Step 2-5: PASS\n");
+
+    while (true) {
+        tight_loop_contents();
+    }
+
+fail:
+    printf("\nCP/M Step 2-5: FAIL\n");
+    printf("Failed phase: %s\n", phase);
+
+    if (core1_started && !stopped) {
+
+        if (z80_request_stop() &&
+            test_check_stopped()) {
+
+            stopped = true;
+        }
+    }
+
+    if (!core1_started || stopped) {
+
+        io_shared_init();
+
+    } else {
+
+        atomic_store_explicit(
+            &z80_restart_request,
+            false,
+            memory_order_release);
+
+        atomic_store_explicit(
+            &z80_reset_request,
+            true,
+            memory_order_release);
+
+        printf("Safe stop not confirmed\n");
+    }
+
+    while (true) {
+        tight_loop_contents();
+    }
+}
+
+#elif Z80_TEST_8_3_MODE == 12
+
+#if Z80_USE_TEST_PIN
+#error "I/O address decode test requires A15"
+#endif
+
+//
+// Wait for Z80 to publish the test result.
+//
+static bool test_io_wait_completion(uint8_t *status) {
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        uint32_t result = atomic_load_explicit(
+            &z80_write_result,
+            memory_order_relaxed);
+
+        if ((result & Z80_WRITE_RESULT_VALID) &&
+            (uint16_t)(result >> 8) ==
+                TEST_IO_RESULT_ADDR) {
+
+            *status = (uint8_t)result;
+
+            return true;
+        }
+
+        if (z80_get_state() == Z80_STATE_ERROR) {
+
+            printf("Z80 entered ERROR state\n");
+
+            return false;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >=
+            TEST_IO_TIMEOUT_US) {
+
+            printf("Z80 I/O test: TIMEOUT\n");
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+//
+// Decode Z80 test result.
+//
+static const char *test_io_result_string(uint8_t status) {
+
+    switch (status) {
+
+    case TEST_IO_PASS:
+        return "PASS";
+
+    case TEST_IO_FAIL_DECODE:
+        return "Upper address decode: FAIL";
+
+    case TEST_IO_FAIL_NORMAL:
+        return "Normal pattern: FAIL";
+
+    case TEST_IO_FAIL_INVERT:
+        return "Inverted pattern: FAIL";
+
+    default:
+        return "Unknown result";
+    }
+}
+
+//
+// Verify all 256 I/O ports.
+//
+// Core1 must remain stopped during this check.
+//
+static bool test_io_verify_ports(void) {
+
+    unsigned int errors = 0u;
+
+    for (unsigned int port = 0;
+         port < sizeof(io_test); ++port) {
+
+        uint8_t expected = (uint8_t)~port;
+        uint8_t actual = io_test[port];
+
+        if (actual != expected) {
+
+            printf(
+                "IO[%02X]: actual=%02X expected=%02X\n",
+                port,
+                (unsigned)actual,
+                (unsigned)expected);
+
+            ++errors;
+        }
+    }
+
+    printf("I/O ports checked: %u\n",
+           (unsigned)sizeof(io_test));
+
+    printf("I/O port errors  : %u\n",
+           errors);
+
+    return errors == 0u;
+}
+
+//
+// CP/M Step 2-6:
+// I/O address decode and independence test.
+//
+int z80_test_main(void) {
+
+    bool core1_started = false;
+    bool stopped = false;
+
+    uint8_t status = 0u;
+
+    uint32_t start_us;
+    uint32_t elapsed_us;
+
+    const char *phase = "Initialization";
+
+    z80_gpio_init();
+
+    stdio_init_all();
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 2-6: I/O address decode test\n");
+    printf("Test mode: %u\n",
+           (unsigned)Z80_TEST_8_3_MODE);
+
+    z80_pio_init();
+    z80_mem_init();
+
+    //
+    // Prepare test program.
+    // Core1 has not been launched.
+    //
+
+    phase = "Z80 program loading";
+
+    io_shared_init();
+
+    memset(mem, 0, sizeof(mem));
+
+    z80_test_code();
+
+    atomic_store_explicit(
+        &test_access_armed,
+        false,
+        memory_order_release);
+
+    atomic_store_explicit(
+        &z80_write_result,
+        0u,
+        memory_order_relaxed);
+
+    //
+    // Start Z80 test.
+    //
+
+    phase = "Z80 I/O test";
+
+    printf("Z80 I/O test: start\n");
+
+    start_us = time_us_32();
+
+    multicore_launch_core1(z80_core1_entry);
+
+    core1_started = true;
+
+    if (!test_io_wait_completion(&status)) {
+
+        goto fail;
+    }
+
+    elapsed_us =
+        (uint32_t)(time_us_32() - start_us);
+
+    //
+    // Stop Z80 before inspecting memory and I/O.
+    //
+
+    phase = "Safe stop";
+
+    if (!z80_request_stop()) {
+
+        goto fail;
+    }
+
+    if (!test_check_stopped()) {
+
+        goto fail;
+    }
+
+    stopped = true;
+
+    printf("Z80 stopped: OK\n");
+
+    printf("Z80 execution time: %" PRIu32 " us\n",
+           elapsed_us);
+
+    //
+    // Verify Z80 execution result.
+    //
+
+    phase = "Z80 execution result";
+
+    printf("Z80 result: %02X (%s)\n",
+           (unsigned)status,
+           test_io_result_string(status));
+
+    if (mem[TEST_IO_RESULT_ADDR] != status) {
+
+        printf("Result notification mismatch\n");
+
+        goto fail;
+    }
+
+    if (status != TEST_IO_PASS) {
+
+        goto fail;
+    }
+
+    printf("2-6-1: Upper address decode: PASS\n");
+    printf("Normal pattern: PASS\n");
+    printf("Inverted pattern: PASS\n");
+
+    //
+    // Verify final contents of all I/O ports.
+    //
+
+    phase = "I/O port verification";
+
+    if (!test_io_verify_ports()) {
+
+        goto fail;
+    }
+
+    //
+    // Representative I/O port values.
+    //
+
+    printf("IO[00]: %02X\n",
+           (unsigned)io_test[0x00u]);
+
+    printf("IO[10]: %02X\n",
+           (unsigned)io_test[0x10u]);
+
+    printf("IO[7F]: %02X\n",
+           (unsigned)io_test[0x7Fu]);
+
+    printf("IO[80]: %02X\n",
+           (unsigned)io_test[0x80u]);
+
+    printf("IO[FF]: %02X\n",
+           (unsigned)io_test[0xFFu]);
+
+    printf("2-6-2: I/O port independence: PASS\n");
+
+    printf("\nMODE 12: PASS\n");
+
+    while (true) {
+
+        tight_loop_contents();
+    }
+
+fail:
+
+    printf("\nMODE 12: FAIL\n");
+
+    printf("Failed phase: %s\n", phase);
+
+    //
+    // Attempt safe stop if Core1 is running.
+    //
+
+    if (core1_started && !stopped) {
+
+        if (z80_request_stop() &&
+            test_check_stopped()) {
+
+            stopped = true;
+        }
+    }
+
+    if (core1_started && !stopped) {
+
+        atomic_store_explicit(
+            &z80_restart_request,
+            false,
+            memory_order_release);
+
+        atomic_store_explicit(
+            &z80_reset_request,
+            true,
+            memory_order_release);
+
+        printf("Safe stop not confirmed\n");
+    }
+
+    printf("State: %u\n",
+           (unsigned)z80_get_state());
+
+    printf("Error: %u\n",
+           (unsigned)atomic_load_explicit(
+               &z80_error_code,
+               memory_order_relaxed));
+
+    while (true) {
+
+        tight_loop_contents();
+    }
+}
+
+#elif Z80_TEST_8_3_MODE == 13
+
+#if Z80_USE_TEST_PIN
+#error "MODE 13 requires A15"
+#endif
+
+//
+// Prepare next execution.
+//
+// Called before launching Core1,
+// or while Core1 is safely stopped.
+//
+static void test_wait_prepare(test_wait_target_t target) {
+
+    atomic_store_explicit(
+        &test_access_armed,
+        false,
+        memory_order_release);
+
+    //
+    // Initialize verification area.
+    //
+
+    mem[0x4000u] = 0xFFu;
+    mem[0x4001u] = 0xFFu;
+    mem[0x4002u] = 0xFFu;
+    mem[0x4003u] = 0xFFu;
+
+    io_test[0x10u] = 0xFFu;
+    io_test[0x11u] = 0xFFu;
+
+    atomic_store_explicit(
+        &z80_write_result,
+        0u,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &test_access_reached,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &test_wait_target,
+        target,
+        memory_order_release);
+
+    atomic_store_explicit(
+        &test_access_armed,
+        target != TEST_WAIT_NONE,
+        memory_order_release);
+}
+
+//
+// Wait for initial RUNNING state.
+//
+static bool test_wait_running(void) {
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        z80_state_t state = z80_get_state();
+
+        if (state == Z80_STATE_RUNNING) {
+            return true;
+        }
+
+        if (state == Z80_STATE_ERROR) {
+            return false;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >=
+            TEST_WAIT_TIMEOUT_US) {
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+//
+// Check request flags after safe stop.
+//
+static bool test_wait_check_requests(void) {
+
+    if (z80_reset_requested()) {
+
+        printf("RESET request remains asserted\n");
+        return false;
+    }
+
+    if (z80_restart_requested()) {
+
+        printf("Restart request remains asserted\n");
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Common safe stop verification.
+//
+static bool test_wait_check_stopped(void) {
+
+    return test_check_stopped() &&
+           test_wait_check_requests();
+}
+
+//
+// Check active I/O cycle while Core1
+// is waiting for RESET.
+//
+static bool test_wait_check_active(
+    test_wait_target_t target) {
+
+    uint32_t pins = gpio_get_all();
+
+    uint32_t expected_cycle =
+        target == TEST_WAIT_WRITE
+            ? Z80_CYCLE_IO_WRITE
+            : Z80_CYCLE_IO_READ;
+
+    if (z80_get_state() != Z80_STATE_RUNNING) {
+
+        printf("WAIT check: state error\n");
+        return false;
+    }
+
+    if (!(pins & (1u << PIN_RESET))) {
+
+        printf("WAIT check: RESET# is Low\n");
+        return false;
+    }
+
+    if (pins & (1u << PIN_WAIT)) {
+
+        printf("WAIT check: WAIT# is High\n");
+        return false;
+    }
+
+    if (z80_get_cycle(pins) != expected_cycle) {
+
+        printf("WAIT check: bus cycle error\n");
+        return false;
+    }
+
+    if (z80_get_io_address(pins) != 0x11u) {
+
+        printf("WAIT check: port address error\n");
+        return false;
+    }
+
+    if (z80_clk_get_freq() == 0u) {
+
+        printf("WAIT check: CLK stopped\n");
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Verify memory and I/O values.
+//
+// Called only after safe stop.
+//
+static bool test_wait_check_values(
+    test_wait_target_t target) {
+
+    uint8_t expected[6];
+
+    expected[0] = 0x55u;
+    expected[1] =
+        target == TEST_WAIT_WRITE ? 0xFFu : 0x55u;
+
+    expected[2] =
+        target == TEST_WAIT_NONE ? 0xAAu : 0xFFu;
+
+    expected[3] =
+        target == TEST_WAIT_NONE ? 0xA5u : 0xFFu;
+
+    expected[4] = 0x55u;
+
+    expected[5] =
+        target == TEST_WAIT_WRITE ? 0xFFu : 0xAAu;
+
+    uint8_t actual[6] = {
+        mem[0x4000u],
+        mem[0x4001u],
+        mem[0x4002u],
+        mem[0x4003u],
+        io_test[0x10u],
+        io_test[0x11u]
+    };
+
+    static const char *const names[] = {
+        "MEM[4000]",
+        "MEM[4001]",
+        "MEM[4002]",
+        "MEM[4003]",
+        "IO[10]",
+        "IO[11]"
+    };
+
+    bool ok = true;
+
+    for (unsigned int i = 0; i < 6u; ++i) {
+
+        if (actual[i] != expected[i]) {
+
+            printf(
+                "%s: actual=%02X expected=%02X\n",
+                names[i],
+                (unsigned)actual[i],
+                (unsigned)expected[i]);
+
+            ok = false;
+        }
+    }
+
+    return ok;
+}
+
+//
+// Check unrelated memory and I/O retention.
+//
+// Initial values are set by z80_test_code().
+//
+static bool test_wait_check_retention(void) {
+
+    if (mem[0x4100u] != 0x12u ||
+        mem[0x4101u] != 0x34u ||
+        mem[0x4102u] != 0x56u ||
+        mem[0x4103u] != 0x78u) {
+
+        printf("Memory retention: FAIL\n");
+        return false;
+    }
+
+    if (io_test[0x20u] != 0x5Au ||
+        io_test[0x21u] != 0xA5u) {
+
+        printf("I/O retention: FAIL\n");
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Wait for normal execution completion.
+//
+static bool test_wait_completion(void) {
+
+    const uint32_t expected_result =
+        Z80_WRITE_RESULT_VALID |
+        (TEST_WAIT_RESULT_ADDR << 8) |
+        TEST_WAIT_PASS;
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        uint32_t result = atomic_load_explicit(
+            &z80_write_result,
+            memory_order_relaxed);
+
+        if (result == expected_result) {
+            return true;
+        }
+
+        if (z80_get_state() == Z80_STATE_ERROR) {
+            return false;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >=
+            TEST_WAIT_TIMEOUT_US) {
+
+            printf("Recovery execution: TIMEOUT\n");
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+//
+// Restart without fault injection,
+// verify normal execution, and stop again.
+//
+static bool test_wait_recovery(void) {
+
+    test_wait_prepare(TEST_WAIT_NONE);
+
+    if (!z80_request_restart()) {
+
+        printf("Recovery restart: FAIL\n");
+        return false;
+    }
+
+    if (!test_wait_completion()) {
+
+        printf("Recovery completion: FAIL\n");
+        return false;
+    }
+
+    if (!z80_request_stop()) {
+
+        printf("Recovery stop: FAIL\n");
+        return false;
+    }
+
+    if (!test_wait_check_stopped()) {
+        return false;
+    }
+
+    if (!test_wait_check_values(TEST_WAIT_NONE)) {
+        return false;
+    }
+
+    if (!test_wait_check_retention()) {
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Execute one WAIT abort test.
+//
+// Core1 is already running.
+// Fault injection has been armed.
+//
+static bool test_wait_abort(
+    test_wait_target_t target,
+    uint32_t *stop_elapsed) {
+
+    //
+    // Wait until Core1 reaches the test hook.
+    //
+
+    if (!test_wait_access_reached()) {
+
+        printf("WAIT hook: TIMEOUT\n");
+        return false;
+    }
+
+    if (!test_wait_check_active(target)) {
+        return false;
+    }
+
+    //
+    // Keep Z80 stalled in WAIT.
+    //
+
+    sleep_ms(TEST_WAIT_HOLD_MS);
+
+    //
+    // Confirm that the same I/O cycle
+    // is still active.
+    //
+
+    if (!test_wait_check_active(target)) {
+        return false;
+    }
+
+    //
+    // Issue RESET request using normal API.
+    //
+
+    uint32_t start_us = time_us_32();
+
+    if (!z80_request_stop()) {
+
+        printf("WAIT abort stop: FAIL\n");
+        return false;
+    }
+
+    *stop_elapsed =
+        (uint32_t)(time_us_32() - start_us);
+
+    //
+    // Verify physical and logical stop state.
+    //
+
+    if (!test_wait_check_stopped()) {
+        return false;
+    }
+
+    //
+    // Verify aborted instruction effects.
+    //
+
+    if (!test_wait_check_values(target)) {
+        return false;
+    }
+
+    if (!test_wait_check_retention()) {
+        return false;
+    }
+
+    return true;
+}
+
+//
+// CP/M Step 2-6:
+// RESET recovery during I/O WAIT.
+//
+int z80_test_main(void) {
+
+    bool core1_started = false;
+
+    uint32_t stop_elapsed = 0u;
+    unsigned int completed = 0u;
+
+    const char *phase = "Initialization";
+
+    z80_gpio_init();
+
+    stdio_init_all();
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+
+    printf("CP/M Step 2-6: RESET recovery during WAIT\n");
+    printf("Test mode   : %u\n",
+           (unsigned)Z80_TEST_8_3_MODE);
+
+    printf("Repeat count: %u per target\n",
+           (unsigned)TEST_WAIT_REPEAT);
+
+    printf("WAIT hold   : %u ms\n",
+           (unsigned)TEST_WAIT_HOLD_MS);
+
+    z80_pio_init();
+    z80_mem_init();
+
+    io_shared_init();
+
+    memset(mem, 0, sizeof(mem));
+
+    z80_test_code();
+
+    //
+    // Prepare first WRITE abort test.
+    //
+
+    test_wait_prepare(TEST_WAIT_WRITE);
+
+    phase = "Initial startup";
+
+    multicore_launch_core1(z80_core1_entry);
+
+    core1_started = true;
+
+    if (!test_wait_running()) {
+        goto fail;
+    }
+
+    printf("Initial RUNNING state: OK\n");
+
+    //
+    // Execute WRITE and READ abort tests.
+    //
+
+    for (unsigned int target_index = 0u;
+         target_index < 2u;
+         ++target_index) {
+
+        test_wait_target_t target =
+            target_index == 0u
+                ? TEST_WAIT_WRITE
+                : TEST_WAIT_READ;
+
+        const char *name =
+            target == TEST_WAIT_WRITE
+                ? "I/O WRITE"
+                : "I/O READ";
+
+        printf("\n%s abort test\n", name);
+
+        for (unsigned int cycle = 0u;
+             cycle < TEST_WAIT_REPEAT;
+             ++cycle) {
+
+            //
+            // First execution has already started.
+            // All later executions start from STOPPED.
+            //
+
+            if (target_index != 0u || cycle != 0u) {
+
+                phase = "Abort test restart";
+
+                test_wait_prepare(target);
+
+                if (!z80_request_restart()) {
+                    goto fail;
+                }
+            }
+
+            //
+            // Abort active WAIT cycle.
+            //
+
+            phase = target == TEST_WAIT_WRITE
+                ? "I/O WRITE abort"
+                : "I/O READ abort";
+
+            if (!test_wait_abort(
+                    target,
+                    &stop_elapsed)) {
+
+                goto fail;
+            }
+
+            //
+            // Verify normal operation after restart.
+            //
+
+            phase = "Recovery execution";
+
+            if (!test_wait_recovery()) {
+                goto fail;
+            }
+
+            ++completed;
+
+            printf(
+                "%s cycle %2u: "
+                "stop=%" PRIu32 " us, "
+                "abort=PASS, recovery=PASS\n",
+                name,
+                cycle + 1u,
+                stop_elapsed);
+        }
+
+        printf("%s abort/recovery: PASS\n", name);
+    }
+
+    //
+    // Final state verification.
+    //
+
+    phase = "Final verification";
+
+    if (!test_wait_check_stopped() ||
+        !test_wait_check_retention()) {
+
+        goto fail;
+    }
+
+    printf("\nCompleted cycles: %u/%u\n",
+           completed,
+           (unsigned)(TEST_WAIT_REPEAT * 2u));
+
+    printf("Final stopped state: OK\n");
+    printf("Memory retention: PASS\n");
+    printf("I/O retention: PASS\n");
+    printf("Request flags: OK\n");
+
+    printf("2-6-3: RESET during WAIT: PASS\n");
+    printf("2-6-4: RESET recovery: PASS\n");
+
+    printf("\nMODE 13: PASS\n");
+
+    while (true) {
+        tight_loop_contents();
+    }
+
+fail:
+
+    printf("\nMODE 13: FAIL\n");
+    printf("Failed phase: %s\n", phase);
+    printf("Completed cycles: %u\n", completed);
+
+    //
+    // Attempt safe stop.
+    // Do not access mem[] or io_test[]
+    // until safe stop has been confirmed.
+    //
+
+    if (core1_started) {
+
+        if (z80_get_state() == Z80_STATE_RUNNING) {
+            (void)z80_request_stop();
+        }
+
+        if (!test_check_stopped()) {
+
+            atomic_store_explicit(
+                &z80_restart_request,
+                false,
+                memory_order_release);
+
+            atomic_store_explicit(
+                &z80_reset_request,
+                true,
+                memory_order_release);
+
+            printf("Safe stop not confirmed\n");
+        }
+    }
+
+    printf("State: %u\n",
+           (unsigned)z80_get_state());
+
+    printf("Error: %u\n",
+           (unsigned)atomic_load_explicit(
+               &z80_error_code,
+               memory_order_relaxed));
+
+    while (true) {
+        tight_loop_contents();
+    }
+}
+
 #else
 
 int z80_test_main(void) {

@@ -12,9 +12,10 @@
 
 //
 // Development measurement pin
-//
+// 1: GP15 as TEST pin (Z80 A15 is not connected any)
+// 0: GP15 as A15 (TEST pin jumper is closed)
 
-#define Z80_USE_TEST_PIN 1
+#define Z80_USE_TEST_PIN 0
 
 //
 // Z80 clock and reset configuration

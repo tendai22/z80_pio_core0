@@ -11,13 +11,68 @@
 // 7: Test 8-6-4：WAITGEN TX FIFO FULL
 // 8: Test 8-7-1：INVALID1 autonomous safe stop
 // 9: Test 8-7-2：INVALID0 autonomous safe stop
-// 10: Test 8-8：Repeated stop/restart
-#define Z80_TEST_8_3_MODE 0
+// 10: Test 8-8: Repeated stop/restart
+// 11: CP/M Step 2-5: 64KiB memory test
+// 12: CP/M Step 2-6: I/O address decode test
+// 13: CP/M Step 2-6: RESET recovery during WAIT
+
+#define Z80_TEST_8_3_MODE 13
 #define TEST_8_8_SUBTEST 1
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 10
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 13
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
+
+//
+// CP/M Step 2-6 configuration.
+// RESET recovery during I/O WAIT.
+//
+#if Z80_TEST_8_3_MODE == 13
+
+#define TEST_WAIT_WRITE_PORT   0x11u
+#define TEST_WAIT_READ_PORT    0x11u
+
+#define TEST_WAIT_HOLD_MS      100u
+#define TEST_WAIT_TIMEOUT_US   100000u
+
+#define TEST_WAIT_REPEAT       10u
+
+#define TEST_WAIT_RESULT_ADDR  0x4003u
+#define TEST_WAIT_PASS         0xA5u
+
+#endif
+
+//
+// CP/M Step 2-6 configuration.
+// I/O address decode and independence test.
+//
+#if Z80_TEST_8_3_MODE == 12
+
+#define TEST_IO_RESULT_ADDR  0x00FFu
+
+#define TEST_IO_PASS         0xA5u
+#define TEST_IO_FAIL_DECODE  0xE1u
+#define TEST_IO_FAIL_NORMAL  0xE2u
+#define TEST_IO_FAIL_INVERT  0xE3u
+
+#define TEST_IO_TIMEOUT_US   5000000u
+
+#endif
+//
+// CP/M Step 2-5 configuration
+//
+#if Z80_TEST_8_3_MODE == 11
+
+#define TEST_64K_START_ADDR  0x0100u
+#define TEST_64K_RESULT_ADDR 0x00FFu
+
+#define TEST_64K_PASS        0xA5u
+#define TEST_64K_FAIL        0xFFu
+
+#define TEST_64K_TIMEOUT_US  180000000u
+
+#endif
+
 
 #if Z80_TEST_8_3_MODE == 10
 
