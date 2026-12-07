@@ -16,14 +16,15 @@
 // 12: CP/M Step 2-6: I/O address decode test
 // 13: CP/M Step 2-6: RESET recovery during WAIT
 // 13: CP/M Step 2-6: RESET recovery during WAIT
-// 14: CP/M Step 3-2: Basic CP/M I/O service test
-
+// 14: CP/M Step 3-2: Basic I/O service test. (Obsolate)
+//     Historical test for the initial stub implementation.
+//     Excluded from final regression tests.
 // 16: CP/M Step 3-4: Virtual FDC unit test
 
-#define Z80_TEST_8_3_MODE 16
+#define Z80_TEST_8_3_MODE 17
 #define TEST_8_8_SUBTEST 1
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 16
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 17
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 

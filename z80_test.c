@@ -12,6 +12,7 @@
 #include "pico/stdlib.h"
 
 #include "hardware/pio.h"
+#include "hardware/sync.h"
 
 #include "z80_clk.h"
 #include "z80_pio_internal.h"
@@ -5176,6 +5177,1069 @@ int z80_test_main(void) {
 
     printf("MODE 16: %s\n",
            fdc_test_errors == 0u
+               ? "PASS" : "FAIL");
+
+    while (true) {
+        tight_loop_contents();
+    }
+}
+
+#elif Z80_TEST_8_3_MODE == 17
+
+static unsigned int cpm17_count;
+static unsigned int cpm17_errors;
+
+//
+// Diagnostic context.
+//
+
+static unsigned int cpm17_port;
+static unsigned int cpm17_data;
+
+static void cpm17_check(
+    const char *name,
+    unsigned int actual,
+    unsigned int expected) {
+
+    ++cpm17_count;
+
+    if (actual != expected) {
+
+        ++cpm17_errors;
+
+        if (cpm17_errors <= 32u) {
+
+            printf(
+                "FAIL: %s port=%02X data=%02X "
+                "actual=%04X expected=%04X\n",
+                name,
+                cpm17_port,
+                cpm17_data,
+                actual,
+                expected);
+        }
+    }
+}
+
+static void cpm17_report(
+    const char *name,
+    unsigned int start_count,
+    unsigned int start_errors) {
+
+    unsigned int count =
+        cpm17_count - start_count;
+
+    unsigned int errors =
+        cpm17_errors - start_errors;
+
+    printf("%s: checks=%u errors=%u %s\n",
+           name,
+           count,
+           errors,
+           errors == 0u ? "PASS" : "FAIL");
+}
+
+static uint8_t cpm17_expected_initial(
+    uint8_t port) {
+
+    switch (port) {
+
+    case 0x00u:
+    case 0x01u:
+    case 0x02u:
+    case 0x0Au:
+    case 0x0Bu:
+    case 0x0Eu:
+    case 0x10u:
+        return 0x00u;
+
+    case 0x05u:
+        return 0x1Au;
+
+    case 0x0Cu:
+        return 0x01u;
+
+    case 0x0Fu:
+        return 0x80u;
+
+    default:
+        return 0xFFu;
+    }
+}
+
+static void cpm17_set_fdc(
+    uint8_t drive,
+    uint8_t track,
+    uint8_t sector,
+    uint16_t dma) {
+
+    cpm_io_write(0x0Au, drive);
+    cpm_io_write(0x0Bu, track);
+    cpm_io_write(0x0Cu, sector);
+    cpm_io_write(0x0Fu, (uint8_t)dma);
+    cpm_io_write(0x10u, (uint8_t)(dma >> 8));
+}
+
+static void cpm17_check_fdc(
+    uint8_t drive,
+    uint8_t track,
+    uint8_t sector,
+    uint16_t dma,
+    uint8_t error) {
+
+    cpm17_check(
+        "FDCD", cpm_io_read(0x0Au), drive);
+
+    cpm17_check(
+        "FDCT", cpm_io_read(0x0Bu), track);
+
+    cpm17_check(
+        "FDCS", cpm_io_read(0x0Cu), sector);
+
+    cpm17_check(
+        "DMAL", cpm_io_read(0x0Fu),
+        dma & 0xFFu);
+
+    cpm17_check(
+        "DMAH", cpm_io_read(0x10u),
+        dma >> 8);
+
+    cpm17_check(
+        "FDCST", cpm_io_read(0x0Eu),
+        error == 0u ? 0u : 1u);
+
+    cpm17_check(
+        "FDCOP", cpm_io_read(0x0Du), 0xFFu);
+
+    cpm17_check(
+        "FDC last error",
+        cpm_io_get_last_error(), error);
+}
+
+#define CPM17_USART_REG_COUNT 6u
+
+static void cpm17_save_usart(
+    uint8_t *saved) {
+
+    for (unsigned int i = 0;
+         i < CPM17_USART_REG_COUNT;
+         ++i) {
+
+        saved[i] = io_shared[i];
+    }
+}
+
+static void cpm17_check_usart(
+    const uint8_t *expected) {
+
+    for (unsigned int i = 0;
+         i < CPM17_USART_REG_COUNT;
+         ++i) {
+
+        cpm17_check(
+            "USART register retention",
+            io_shared[i],
+            expected[i]);
+    }
+}
+
+static void cpm17_tx_grant(void) {
+
+    IO_VOLATILE(PUTCH_TXREADY) = 1u;
+}
+
+static void cpm17_tx_complete(void) {
+
+    IO_VOLATILE(PUTCH_TXREADY) = 0u;
+
+    __dmb();
+
+    IO_VOLATILE(PUTCH_TRIGGER) = 0u;
+}
+
+static void cpm17_rx_publish(uint8_t data) {
+
+    IO_VOLATILE(GETCH_DATA) = data;
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_RXREADY) = 1u;
+}
+
+static void cpm17_rx_complete(void) {
+
+    IO_VOLATILE(GETCH_RXREADY) = 0u;
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_ACK) = 0u;
+}
+
+static void cpm17_test_initial_read(void) {
+
+    unsigned int start_count = cpm17_count;
+    unsigned int start_errors = cpm17_errors;
+
+    io_shared_init();
+    cpm_io_init();
+
+    for (unsigned int pass = 0;
+         pass < 2u;
+         ++pass) {
+
+        for (unsigned int p = 0;
+             p < 256u;
+             ++p) {
+
+            cpm17_port = p;
+            cpm17_data = 0u;
+
+            cpm17_check(
+                "Initial port read",
+                cpm_io_read((uint8_t)p),
+                cpm17_expected_initial(
+                    (uint8_t)p));
+        }
+    }
+
+    cpm17_report(
+        "A: Initial port read",
+        start_count, start_errors);
+}
+
+static void cpm17_test_write_dispatch(void) {
+
+    unsigned int start_count = cpm17_count;
+    unsigned int start_errors = cpm17_errors;
+
+    for (unsigned int p = 0;
+         p < 256u;
+         ++p) {
+
+        uint8_t expected_shared[IO_SHARED_SIZE] = {0};
+
+        uint8_t expected_error = 0u;
+
+        io_shared_init();
+        cpm_io_init();
+
+        cpm17_tx_grant();
+
+        expected_shared[PUTCH_TXREADY] = 1u;
+
+        cpm17_port = p;
+        cpm17_data = 0x55u;
+
+        cpm_io_write((uint8_t)p, 0x55u);
+
+        //
+        // Expected shared register changes.
+        //
+
+        if (p == 0x01u) {
+
+            expected_shared[PUTCH_DATA] = 0x55u;
+            expected_shared[PUTCH_TRIGGER] = 1u;
+        }
+
+        //
+        // Expected FDC errors.
+        //
+
+        if (p == 0x0Au) {
+
+            expected_error = 2u;
+
+        } else if (p == 0x0Du) {
+
+            expected_error = 1u;
+        }
+
+        //
+        // Verify all 256 port responses.
+        //
+
+        for (unsigned int q = 0;
+             q < 256u;
+             ++q) {
+
+            uint8_t expected =
+                cpm17_expected_initial((uint8_t)q);
+
+            if (q == 0x00u) {
+
+                expected =
+                    p == 0x01u ? 0u : 1u;
+
+            } else if (
+                q == p &&
+                (p == 0x0Au ||
+                 p == 0x0Bu ||
+                 p == 0x0Cu ||
+                 p == 0x0Fu ||
+                 p == 0x10u)) {
+
+                expected = 0x55u;
+
+            } else if (q == 0x0Eu) {
+
+                expected =
+                    expected_error == 0u ? 0u : 1u;
+            }
+
+            cpm17_check(
+                "OUT dispatch readback",
+                cpm_io_read((uint8_t)q),
+                expected);
+        }
+
+        cpm17_check(
+            "OUT dispatch last error",
+            cpm_io_get_last_error(),
+            expected_error);
+
+        //
+        // Verify all shared registers.
+        //
+
+        for (unsigned int i = 0;
+             i < IO_SHARED_SIZE;
+             ++i) {
+
+            cpm17_check(
+                "OUT dispatch shared",
+                io_shared[i],
+                expected_shared[i]);
+        }
+    }
+
+    cpm17_report(
+        "B: OUT dispatch",
+        start_count, start_errors);
+}
+
+static void cpm17_test_usart(void) {
+
+    unsigned int start_count = cpm17_count;
+    unsigned int start_errors = cpm17_errors;
+
+    static const uint8_t patterns[] = {
+        0x00u, 0x55u, 0xAAu, 0xFFu
+    };
+
+    for (unsigned int i = 0;
+         i < sizeof(patterns);
+         ++i) {
+
+        uint8_t data = patterns[i];
+
+        cpm17_port = 0x01u;
+        cpm17_data = data;
+
+        io_shared_init();
+        cpm_io_init();
+
+        IO_VOLATILE(PUTCH_DATA) = 0xCCu;
+
+        //
+        // TX without grant.
+        //
+
+        cpm17_check(
+            "TX initial status",
+            cpm_io_read(0x00u), 0u);
+
+        cpm_io_write(0x01u, data);
+
+        cpm17_check(
+            "TX rejected data",
+            IO_VOLATILE(PUTCH_DATA), 0xCCu);
+
+        cpm17_check(
+            "TX rejected trigger",
+            IO_VOLATILE(PUTCH_TRIGGER), 0u);
+
+        //
+        // TX with grant.
+        //
+
+        cpm17_tx_grant();
+
+        cpm17_check(
+            "TX ready",
+            cpm_io_read(0x00u), 1u);
+
+        cpm_io_write(0x01u, data);
+
+        cpm17_check(
+            "TX accepted data",
+            IO_VOLATILE(PUTCH_DATA), data);
+
+        cpm17_check(
+            "TX accepted trigger",
+            IO_VOLATILE(PUTCH_TRIGGER), 1u);
+
+        cpm17_check(
+            "TX busy status",
+            cpm_io_read(0x00u), 0u);
+
+        //
+        // Reject a second write while busy.
+        //
+
+        cpm_io_write(
+            0x01u, (uint8_t)(data ^ 0xFFu));
+
+        cpm17_check(
+            "TX busy data retention",
+            IO_VOLATILE(PUTCH_DATA), data);
+
+        cpm17_tx_complete();
+
+        cpm17_check(
+            "TX complete status",
+            cpm_io_read(0x00u), 0u);
+
+        cpm17_tx_grant();
+
+        cpm17_check(
+            "TX next grant",
+            cpm_io_read(0x00u), 1u);
+
+        //
+        // RX empty.
+        //
+
+        io_shared_init();
+
+        cpm17_check(
+            "RX empty data",
+            cpm_io_read(0x01u), 0u);
+
+        //
+        // RX publish.
+        //
+
+        cpm17_rx_publish(data);
+
+        cpm17_check(
+            "RX ready",
+            cpm_io_read(0x00u), 2u);
+
+        cpm17_check(
+            "RX repeated status",
+            cpm_io_read(0x00u), 2u);
+
+        cpm17_check(
+            "RX received data",
+            cpm_io_read(0x01u), data);
+
+        cpm17_check(
+            "RX ACK",
+            IO_VOLATILE(GETCH_ACK), 1u);
+
+        cpm17_check(
+            "RX consumed status",
+            cpm_io_read(0x00u), 0u);
+
+        cpm17_check(
+            "RX duplicate read",
+            cpm_io_read(0x01u), 0u);
+
+        cpm17_rx_complete();
+
+        cpm17_check(
+            "RX complete ACK",
+            IO_VOLATILE(GETCH_ACK), 0u);
+
+        cpm17_check(
+            "RX complete status",
+            cpm_io_read(0x00u), 0u);
+
+        //
+        // Simultaneous TX/RX readiness.
+        //
+
+        cpm17_tx_grant();
+        cpm17_rx_publish(data);
+
+        cpm17_check(
+            "TX/RX ready",
+            cpm_io_read(0x00u), 3u);
+    }
+
+    cpm17_report(
+        "C: USART port access",
+        start_count, start_errors);
+}
+
+static void cpm17_test_fdc(void) {
+
+    unsigned int start_count = cpm17_count;
+    unsigned int start_errors = cpm17_errors;
+
+    static const struct {
+        uint8_t drive;
+        uint8_t track;
+        uint8_t sector;
+        uint16_t dma;
+        uint8_t command;
+        uint8_t error;
+    } cases[] = {
+
+        {0u,  0u,  1u, 0x0080u, 0u,    0u},
+        {1u, 76u, 26u, 0xFF80u, 1u,    0u},
+        {2u,  0u,  1u, 0x0080u, 0u,    2u},
+        {0u, 77u,  1u, 0x0080u, 0u,    3u},
+        {0u,  0u,  0u, 0x0080u, 0u,    3u},
+        {0u,  0u,  1u, 0xFF81u, 1u,    4u},
+        {0u,  0u,  1u, 0x0080u, 0xFFu, 1u},
+        {0u,  0u,  1u, 0xE000u, 0u,    0u}
+    };
+
+    cpm_io_init();
+
+    for (unsigned int i = 0;
+         i < sizeof(cases) / sizeof(cases[0]);
+         ++i) {
+
+        cpm17_port = 0x0Du;
+        cpm17_data = cases[i].command;
+
+        cpm17_set_fdc(
+            cases[i].drive,
+            cases[i].track,
+            cases[i].sector,
+            cases[i].dma);
+
+        cpm_io_write(
+            0x0Du, cases[i].command);
+
+        cpm17_check_fdc(
+            cases[i].drive,
+            cases[i].track,
+            cases[i].sector,
+            cases[i].dma,
+            cases[i].error);
+    }
+
+    cpm17_report(
+        "D: FDC port access",
+        start_count, start_errors);
+}
+
+static void cpm17_check_fdc_sentinel(void) {
+
+    cpm17_check_fdc(
+        1u, 76u, 26u, 0x1234u, 1u);
+}
+
+static void cpm17_test_usart_to_fdc(void) {
+
+    unsigned int start_count = cpm17_count;
+    unsigned int start_errors = cpm17_errors;
+
+    io_shared_init();
+    cpm_io_init();
+
+    cpm17_set_fdc(
+        1u, 76u, 26u, 0x1234u);
+
+    cpm_io_write(0x0Du, 0xFFu);
+
+    cpm17_check_fdc_sentinel();
+
+    cpm17_port = 0x01u;
+    cpm17_data = 0x55u;
+
+    //
+    // Rejected TX.
+    //
+
+    cpm_io_write(0x01u, 0x55u);
+
+    cpm17_check_fdc_sentinel();
+
+    //
+    // Accepted TX.
+    //
+
+    cpm17_tx_grant();
+    cpm_io_write(0x01u, 0x55u);
+
+    cpm17_check_fdc_sentinel();
+
+    //
+    // TX busy write.
+    //
+
+    cpm_io_write(0x01u, 0xAAu);
+
+    cpm17_check_fdc_sentinel();
+
+    //
+    // TX completion.
+    //
+
+    cpm17_tx_complete();
+
+    cpm17_check_fdc_sentinel();
+
+    //
+    // RX publication and status read.
+    //
+
+    cpm17_rx_publish(0xAAu);
+
+    cpm17_check(
+        "RX status",
+        cpm_io_read(0x00u), 2u);
+
+    cpm17_check_fdc_sentinel();
+
+    //
+    // RX consumption.
+    //
+
+    cpm17_check(
+        "RX data",
+        cpm_io_read(0x01u), 0xAAu);
+
+    cpm17_check_fdc_sentinel();
+
+    //
+    // Duplicate RX read.
+    //
+
+    cpm17_check(
+        "RX duplicate",
+        cpm_io_read(0x01u), 0u);
+
+    cpm17_check_fdc_sentinel();
+
+    //
+    // RX completion.
+    //
+
+    cpm17_rx_complete();
+
+    cpm17_check_fdc_sentinel();
+
+    cpm17_report(
+        "E: USART to FDC independence",
+        start_count, start_errors);
+}
+
+static void cpm17_set_usart_state(
+    unsigned int state) {
+
+    static const uint8_t states[4][4] = {
+
+        // TXREADY, TRIGGER, RXREADY, ACK
+
+        {0u, 0u, 0u, 0u},
+        {1u, 0u, 1u, 0u},
+        {1u, 1u, 1u, 1u},
+        {0u, 1u, 0u, 1u}
+    };
+
+    io_shared_init();
+
+    IO_VOLATILE(PUTCH_DATA) = 0x55u;
+    IO_VOLATILE(GETCH_DATA) = 0xAAu;
+
+    IO_VOLATILE(PUTCH_TXREADY) =
+        states[state][0];
+
+    IO_VOLATILE(PUTCH_TRIGGER) =
+        states[state][1];
+
+    IO_VOLATILE(GETCH_RXREADY) =
+        states[state][2];
+
+    IO_VOLATILE(GETCH_ACK) =
+        states[state][3];
+}
+
+static void cpm17_test_fdc_to_usart(void) {
+
+    unsigned int start_count = cpm17_count;
+    unsigned int start_errors = cpm17_errors;
+
+    for (unsigned int state = 0;
+         state < 4u;
+         ++state) {
+
+        uint8_t saved[CPM17_USART_REG_COUNT];
+
+        uint8_t expected_status =
+            state == 1u ? 3u : 0u;
+
+        cpm17_set_usart_state(state);
+        cpm_io_init();
+
+        cpm17_save_usart(saved);
+
+        cpm17_check(
+            "Initial USART status",
+            cpm_io_read(0x00u),
+            expected_status);
+
+        static const struct {
+            uint8_t port;
+            uint8_t data;
+        } operations[] = {
+
+            {0x0Au, 1u},
+            {0x0Bu, 76u},
+            {0x0Cu, 26u},
+            {0x0Fu, 0x80u},
+            {0x10u, 0xFFu},
+
+            // Valid READ / WRITE.
+            {0x0Du, 0u},
+            {0x0Du, 1u},
+
+            // Invalid command.
+            {0x0Du, 0xFFu},
+
+            // Invalid drive.
+            {0x0Au, 0xFFu},
+            {0x0Du, 0u},
+
+            // Restore drive, invalid CHS.
+            {0x0Au, 0u},
+            {0x0Bu, 0xFFu},
+            {0x0Du, 0u},
+
+            // Restore track, invalid DMA.
+            {0x0Bu, 0u},
+            {0x0Fu, 0x81u},
+            {0x0Du, 0u}
+        };
+
+        for (unsigned int i = 0;
+             i < sizeof(operations) /
+                 sizeof(operations[0]);
+             ++i) {
+
+            cpm17_port = operations[i].port;
+            cpm17_data = operations[i].data;
+
+            cpm_io_write(
+                operations[i].port,
+                operations[i].data);
+
+            cpm17_check_usart(saved);
+
+            cpm17_check(
+                "USART status retention",
+                cpm_io_read(0x00u),
+                expected_status);
+        }
+    }
+
+    cpm17_report(
+        "F: FDC to USART independence",
+        start_count, start_errors);
+}
+
+static bool cpm17_is_ignored_port(
+    uint8_t port) {
+
+    switch (port) {
+
+    case 0x01u:  // USART_DATA
+    case 0x0Au:  // FDCD
+    case 0x0Bu:  // FDCT
+    case 0x0Cu:  // FDCS
+    case 0x0Du:  // FDCOP
+    case 0x0Fu:  // DMAL
+    case 0x10u:  // DMAH
+        return false;
+
+    default:
+        return true;
+    }
+}
+
+static void cpm17_test_ignored_writes(void) {
+
+    unsigned int start_count = cpm17_count;
+    unsigned int start_errors = cpm17_errors;
+
+    unsigned int port_count = 0u;
+    unsigned int write_count = 0u;
+
+    uint8_t saved[CPM17_USART_REG_COUNT];
+
+    io_shared_init();
+    cpm_io_init();
+
+    //
+    // Prepare FDC sentinel with an error.
+    //
+
+    cpm17_set_fdc(
+        1u, 76u, 26u, 0x1234u);
+
+    cpm_io_write(0x0Du, 0xFFu);
+
+    //
+    // Prepare both TX and RX readiness.
+    //
+
+    IO_VOLATILE(PUTCH_DATA) = 0xCCu;
+
+    cpm17_tx_grant();
+    cpm17_rx_publish(0xAAu);
+
+    cpm17_save_usart(saved);
+
+    for (unsigned int p = 0;
+         p < 256u;
+         ++p) {
+
+        if (!cpm17_is_ignored_port((uint8_t)p)) {
+
+            continue;
+        }
+
+        ++port_count;
+
+        uint8_t expected_read =
+            cpm17_expected_initial((uint8_t)p);
+
+        if (p == 0x00u) {
+
+            expected_read = 3u;
+
+        } else if (p == 0x0Eu) {
+
+            expected_read = 1u;
+        }
+
+        for (unsigned int data = 0;
+             data < 256u;
+             ++data) {
+
+            cpm17_port = p;
+            cpm17_data = data;
+
+            cpm_io_write(
+                (uint8_t)p,
+                (uint8_t)data);
+
+            ++write_count;
+
+            //
+            // Verify all FDC state.
+            //
+
+            cpm17_check_fdc_sentinel();
+
+            //
+            // Verify the target port response.
+            //
+
+            cpm17_check(
+                "Ignored port readback",
+                cpm_io_read((uint8_t)p),
+                expected_read);
+
+            //
+            // Verify USART state after the read.
+            //
+
+            cpm17_check_usart(saved);
+        }
+    }
+
+    cpm17_check(
+        "Ignored port count",
+        port_count, 249u);
+
+    cpm17_check(
+        "Ignored write count",
+        write_count, 63744u);
+
+    printf("   Ignored ports: %u\n", port_count);
+    printf("   OUT operations: %u\n", write_count);
+
+    cpm17_report(
+        "G: Ignored writes",
+        start_count, start_errors);
+}
+
+static void cpm17_prepare_memory(void) {
+
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        mem[i] = (uint8_t)(i ^ (i >> 8));
+    }
+
+    for (unsigned int i = 0;
+         i < 256u;
+         ++i) {
+
+        io_test[i] = (uint8_t)(i ^ 0xFFu);
+    }
+}
+
+static void cpm17_test_initialization(void) {
+
+    unsigned int start_count = cpm17_count;
+    unsigned int start_errors = cpm17_errors;
+
+    //
+    // H-1: cpm_io_init() must preserve io_shared[].
+    //
+
+    cpm17_set_fdc(
+        1u, 76u, 26u, 0x1234u);
+
+    cpm_io_write(0x0Du, 0xFFu);
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE;
+         ++i) {
+
+        io_shared[i] = (uint8_t)(0xA0u + i);
+    }
+
+    cpm_io_init();
+
+    cpm17_check_fdc(
+        0u, 0u, 1u, 0x0080u, 0u);
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE;
+         ++i) {
+
+        cpm17_check(
+            "cpm_io_init shared retention",
+            io_shared[i],
+            (uint8_t)(0xA0u + i));
+    }
+
+    //
+    // H-2: io_shared_init() must preserve FDC.
+    //
+
+    cpm17_set_fdc(
+        1u, 76u, 26u, 0x1234u);
+
+    cpm_io_write(0x0Du, 0xFFu);
+
+    io_shared_init();
+
+    cpm17_check_fdc_sentinel();
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE;
+         ++i) {
+
+        cpm17_check(
+            "io_shared_init zero",
+            io_shared[i], 0u);
+    }
+
+    //
+    // H-3: Verify all memory sentinels.
+    //
+
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        cpm17_check(
+            "Main memory retention",
+            mem[i],
+            (uint8_t)(i ^ (i >> 8)));
+    }
+
+    for (unsigned int i = 0;
+         i < 256u;
+         ++i) {
+
+        cpm17_check(
+            "io_test retention",
+            io_test[i],
+            (uint8_t)(i ^ 0xFFu));
+    }
+
+    cpm17_report(
+        "H: Initialization independence",
+        start_count, start_errors);
+}
+
+int z80_test_main(void) {
+
+    z80_gpio_init();
+
+    stdio_init_all();
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 3-5: Integrated I/O unit test\n");
+
+    printf("Test mode: %u\n",
+           (unsigned)Z80_TEST_8_3_MODE);
+
+    //
+    // Core1 is not launched.
+    // Z80 remains in RESET.
+    //
+
+    cpm17_count = 0u;
+    cpm17_errors = 0u;
+
+    cpm17_port = 0u;
+    cpm17_data = 0u;
+
+    io_shared_init();
+    cpm_io_init();
+
+    uint32_t start_us = time_us_32();
+
+    //
+    // Prepare memory before all test groups.
+    //
+
+    cpm17_prepare_memory();
+
+    cpm17_test_initial_read();
+    cpm17_test_write_dispatch();
+    cpm17_test_usart();
+    cpm17_test_fdc();
+    cpm17_test_usart_to_fdc();
+    cpm17_test_fdc_to_usart();
+    cpm17_test_ignored_writes();
+    cpm17_test_initialization();
+
+    uint32_t elapsed_us =
+        (uint32_t)(time_us_32() - start_us);
+
+    //
+    // Restore device state.
+    //
+
+    cpm_io_init();
+    io_shared_init();
+
+    printf("\nTotal checks: %u\n",
+           cpm17_count);
+
+    printf("Total errors: %u\n",
+           cpm17_errors);
+
+    printf("Elapsed time: %" PRIu32 " us\n",
+           elapsed_us);
+
+    printf("MODE 17: %s\n",
+           cpm17_errors == 0u
                ? "PASS" : "FAIL");
 
     while (true) {
