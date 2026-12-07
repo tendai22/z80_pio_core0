@@ -16,10 +16,10 @@
 #include "hardware/sync.h"
 
 #include "z80_clk.h"
-#include "z80_rp2350a.pio.h"
 #include "z80_pio_internal.h"
-#include "z80_test_code.h"
+#include "z80_rp2350a.pio.h"
 #include "z80_test.h"
+#include "z80_test_code.h"
 
 #define STRICT_ABORT 1
 
@@ -28,7 +28,6 @@
 #error "FIFO abort tests require STRICT_ABORT"
 #endif
 #endif
-
 
 //
 // Core0 -> Core1
@@ -45,17 +44,6 @@ atomic_uint z80_state = Z80_STATE_STARTING;
 atomic_uint z80_error_code = Z80_ERR_NONE;
 atomic_uint z80_error_gpio = 0u;
 
-#if Z80_TEST_8_3_MODE != 0
-//
-// Core0 -> Core1
-//
-atomic_bool test_access_armed = true;
-
-//
-// Core1 -> Core0
-//
-atomic_bool test_access_reached = false;
-#endif
 #if Z80_TEST_8_3_MODE == 5
 
 //
@@ -97,9 +85,6 @@ uint32_t test_invalid_original_gpio = 0u;
 
 #endif
 
-
-
-
 //
 // Core1: Publish execution state.
 //
@@ -108,36 +93,12 @@ static inline void z80_set_state(z80_state_t state) {
     atomic_store_explicit(&z80_state, (unsigned int)state, memory_order_release);
 }
 
-
-#if Z80_TEST_8_3_MODE != 0
+#if Z80_TEST_8_3_MODE >= 5 && Z80_TEST_8_3_MODE <= 9
 
 static inline bool test_access_is_armed(void) {
     return atomic_load_explicit(
         &test_access_armed,
         memory_order_acquire);
-}
-
-//
-// Core1: Suspend memory access processing
-// until RESET is requested.
-//
-// TEST pin remains High during this wait.
-//
-
-static void
-__time_critical_func(test_access_wait_reset)(void) {
-    TEST_SET();
-
-    atomic_store_explicit(
-        &test_access_reached,
-        true,
-        memory_order_release);
-
-    while (!z80_reset_requested()) {
-        tight_loop_contents();
-    }
-
-    TEST_CLR();
 }
 
 #endif
@@ -499,9 +460,6 @@ void z80_pio_init(void) {
 //
 // Z80 bus access helpers
 //
-
-
-
 
 static inline uint8_t z80_io_read(uint8_t port) {
     return io_test[port];
@@ -884,21 +842,8 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
 #else
             z80_data_out(data);
 #endif
-#if Z80_TEST_8_3_MODE == 1
+            Z80_TEST_HOOK_MEM_READ(address);
 
-            //
-            // Test hook: abort READ processing
-            // after supplying read data.
-            //
-            if (address == TEST_8_3_READ_ADDR &&
-                test_access_is_armed()) {
-
-                test_access_wait_reset();
-
-                return Z80_BUS_EXIT_RESET_REQUEST;
-            }
-
-#endif
             //
             // Wait until RD# is negated.
             //
@@ -923,20 +868,7 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             uint16_t address = z80_get_address(pins);
             uint32_t write_pins = pins;
 
-#if Z80_TEST_8_3_MODE == 2
-
-            //
-            // Test hook: suspend an uncommitted write.
-            //
-            if (address == TEST_8_3_WRITE_ADDR &&
-                test_access_is_armed()) {
-
-                test_access_wait_reset();
-
-                return Z80_BUS_EXIT_RESET_REQUEST;
-            }
-
-#endif
+            Z80_TEST_HOOK_MEM_WRITE(address);
 
             //
             // Capture the last GPIO snapshot
@@ -1027,29 +959,9 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             //
             uint32_t write_pins = gpio_get_all();
             uint8_t data = (uint8_t)(write_pins >> PIN_D0);
-#if Z80_TEST_8_3_MODE == 3
 
-            //
-            // Test 8-4:
-            // Suspend I/O WRITE before committing data.
-            //
-            // WAIT# remains asserted.
-            //
+            Z80_TEST_HOOK_IO_WRITE(port);
 
-            if (port == TEST_8_4_WRITE_PORT &&
-                test_access_is_armed()) {
-
-                test_access_wait_reset();
-
-                //
-                // Do NOT execute I/O service.
-                // Do NOT release WAIT#.
-                //
-
-                return Z80_BUS_EXIT_RESET_REQUEST;
-            }
-
-#endif
             //
             // Abort uncommitted I/O WRITE.
             //
@@ -1250,32 +1162,8 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
 
             busy_wait_us_32(1u);
 
-#if Z80_TEST_8_3_MODE == 4
-
-            //
-            // Test 8-5:
-            // Suspend I/O READ after driving data bus,
-            // but before releasing WAIT#.
-            //
-
-            if (port == TEST_8_5_READ_PORT &&
-                test_access_is_armed()) {
-
-                test_access_wait_reset();
-
-                //
-                // Do NOT release WAIT#.
-                // Common stop processing will make
-                // the data bus Hi-Z.
-                //
-
-                TEST_CLR();
-
-                return Z80_BUS_EXIT_RESET_REQUEST;
-            }
-
-#endif
-
+            Z80_TEST_HOOK_IO_READ(port);
+            
             //
             // Abort before releasing WAIT#.
             //

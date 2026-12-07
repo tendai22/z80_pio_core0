@@ -21,6 +21,20 @@
 
 #include "z80_test.h"
 
+//
+// Shared test control
+//
+
+#if Z80_TEST_8_3_MODE != 0
+
+// Core0 -> Core1
+atomic_bool test_access_armed = true;
+
+// Core1 -> Core0
+atomic_bool test_access_reached = false;
+
+#endif
+
 #if Z80_TEST_8_3_MODE == 10
 //
 // Test 8-8 timing statistics.
@@ -33,6 +47,136 @@ typedef struct {
     uint32_t count;
 } test8_8_stats_t;
 #endif
+
+//
+// Core1: Common access abort test functions
+//
+
+#if Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 4
+
+static inline bool test_access_is_armed(void) {
+    return atomic_load_explicit(
+        &test_access_armed,
+        memory_order_acquire);
+}
+
+//
+// Suspend bus access processing
+// until RESET is requested.
+//
+// TEST pin remains High during this wait.
+//
+
+static void
+__time_critical_func(test_access_wait_reset)(void) {
+    TEST_SET();
+
+    atomic_store_explicit(
+        &test_access_reached,
+        true,
+        memory_order_release);
+
+    while (!z80_reset_requested()) {
+        tight_loop_contents();
+    }
+
+    TEST_CLR();
+}
+
+#endif
+
+//
+// MODE=1: Memory READ abort
+//
+
+#if Z80_TEST_8_3_MODE == 1
+
+bool __time_critical_func(z80_test_mem_read)(
+    uint16_t address) {
+
+    if (address != TEST_8_3_READ_ADDR ||
+        !test_access_is_armed()) {
+        return false;
+    }
+
+    // Read data has already been supplied.
+    test_access_wait_reset();
+
+    return true;
+}
+
+#endif
+
+//
+// MODE=2: Memory WRITE abort
+//
+
+#if Z80_TEST_8_3_MODE == 2
+
+bool __time_critical_func(z80_test_mem_write)(
+    uint16_t address) {
+
+    if (address != TEST_8_3_WRITE_ADDR ||
+        !test_access_is_armed()) {
+        return false;
+    }
+
+    // Memory write has not been committed.
+    test_access_wait_reset();
+
+    return true;
+}
+
+#endif
+
+//
+// MODE=3: I/O WRITE abort
+//
+
+#if Z80_TEST_8_3_MODE == 3
+
+bool __time_critical_func(z80_test_io_write)(
+    uint8_t port) {
+
+    if (port != TEST_8_4_WRITE_PORT ||
+        !test_access_is_armed()) {
+        return false;
+    }
+
+    // WAIT# remains asserted.
+    // Do NOT execute I/O service.
+    test_access_wait_reset();
+
+    return true;
+}
+
+#endif
+
+//
+// MODE=4: I/O READ abort
+//
+
+#if Z80_TEST_8_3_MODE == 4
+
+bool __time_critical_func(z80_test_io_read)(
+    uint8_t port) {
+
+    if (port != TEST_8_5_READ_PORT ||
+        !test_access_is_armed()) {
+        return false;
+    }
+
+    // Read data has already been supplied.
+    // WAIT# remains asserted.
+    test_access_wait_reset();
+
+    TEST_CLR();
+
+    return true;
+}
+
+#endif
+
 
 #if Z80_TEST_8_3_MODE != 0
 
