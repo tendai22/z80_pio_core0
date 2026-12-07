@@ -6245,11 +6245,12 @@ int z80_test_main(void) {
 // CP/M Step 3-6:
 // Dual-core virtual USART test.
 //
-// Development stage 3-6-3:
+// Development stage 3-6-4:
 // Test control framework,
 // initial state test,
 // basic TX/RX tests,
-// continuous TX/RX and full-duplex stress tests.
+// continuous TX/RX and full-duplex stress tests,
+// random delay stress tests.
 //
 
 #define CPM18_START_TIMEOUT_US 1000000u
@@ -6259,12 +6260,25 @@ int z80_test_main(void) {
 
 #define CPM18_BASIC_TRANSFER_SIZE 256u
 
-#define CPM18_STRESS_TRANSFER_SIZE  (1024u * 1024u)
+#define CPM18_STRESS_TRANSFER_SIZE (1024u * 1024u)
 
-#define CPM18_TX_RANDOM_SEED        0x12345678u
-#define CPM18_RX_RANDOM_SEED        0x87654321u
+#define CPM18_TX_RANDOM_SEED 0x12345678u
+#define CPM18_RX_RANDOM_SEED 0x87654321u
 
+//
+// PRNG seeds for delay generation.
+//
+// Independent of transfer data PRNG.
+//
+#define CPM18_DELAY_TRANSFER_SIZE  (4u * 1024u)
 
+#define CPM18_CORE0_TX_DELAY_SEED 0x13579BDFu
+#define CPM18_CORE0_RX_DELAY_SEED 0x2468ACE1u
+
+#define CPM18_CORE1_TX_DELAY_SEED 0xA5A51234u
+#define CPM18_CORE1_RX_DELAY_SEED 0x5A5A5678u
+
+#define CPM18_STATUS_DELAY_SEED 0x31415926u
 
 //
 // Core1 execution state.
@@ -6290,6 +6304,7 @@ typedef enum {
     CPM18_CMD_TEST_D,
     CPM18_CMD_TEST_E,
     CPM18_CMD_TEST_F,
+    CPM18_CMD_TEST_G,
     CPM18_CMD_STOP
 } cpm18_command_t;
 
@@ -6342,6 +6357,24 @@ typedef enum {
 } cpm18_pattern_t;
 
 //
+// Non-blocking delay control.
+//
+// Each instance is owned by one core.
+//
+
+typedef struct {
+    bool active;
+
+    uint32_t start_us;
+    uint32_t duration_us;
+
+    uint32_t count;
+    uint32_t max_us;
+    uint64_t total_us;
+
+} cpm18_delay_t;
+
+//
 // Transfer configuration.
 //
 // Written by Core0 before issuing a command.
@@ -6354,6 +6387,12 @@ typedef struct {
 
     cpm18_pattern_t tx_pattern;
     cpm18_pattern_t rx_pattern;
+
+    //
+    // 0: Random delay disabled.
+    //
+
+    uint32_t delay_max_us;
 
 } cpm18_transfer_config_t;
 
@@ -6376,15 +6415,48 @@ typedef struct {
     uint32_t protocol_errors;
 
     //
-    // Independent PRNG states.
+    // Transfer data PRNG states.
     //
 
     uint32_t tx_random_state;
     uint32_t rx_random_state;
 
+    //
+    // Delay PRNG states.
+    //
+
+    uint32_t tx_delay_random_state;
+    uint32_t rx_delay_random_state;
+
+    //
+    // Independent delay controls.
+    //
+
+    cpm18_delay_t tx_grant_delay;
+    cpm18_delay_t tx_consume_delay;
+
+    cpm18_delay_t rx_publish_delay;
+    cpm18_delay_t rx_release_delay;
+
 } cpm18_core0_transfer_t;
 
 static cpm18_core0_transfer_t cpm18_core0_transfer;
+
+//
+// Core1 delay statistics.
+//
+// Written only by Core1.
+// Read by Core0 after command ACK.
+//
+
+typedef struct {
+    cpm18_delay_t status_delay;
+    cpm18_delay_t tx_delay;
+    cpm18_delay_t rx_delay;
+
+} cpm18_core1_delay_stats_t;
+
+static cpm18_core1_delay_stats_t cpm18_core1_delay_stats;
 
 // ============================================================
 // Test control helpers
@@ -6503,7 +6575,6 @@ static inline uint32_t cpm18_random_next(
     return x;
 }
 
-
 //
 // Generate transfer data.
 //
@@ -6520,8 +6591,7 @@ static inline uint8_t cpm18_transfer_data(
         0x00u,
         0xFFu,
         0x55u,
-        0xAAu
-    };
+        0xAAu};
 
     switch (pattern) {
 
@@ -6545,11 +6615,85 @@ static inline uint8_t cpm18_transfer_data(
 }
 
 //
+// Non-blocking random delay.
+//
+// Return true when the operation may proceed.
+//
+// A new random duration is selected only
+// when a new delay starts.
+//
+
+static inline bool cpm18_delay_ready(
+    cpm18_delay_t *delay,
+    uint32_t *random_state,
+    uint32_t max_us,
+    uint32_t now_us) {
+
+    //
+    // Delay disabled.
+    //
+
+    if (max_us == 0u) {
+        return true;
+    }
+
+    //
+    // Start a new delay.
+    //
+
+    if (!delay->active) {
+
+        delay->duration_us =
+            cpm18_random_next(random_state) % (max_us + 1u);
+
+        delay->start_us = now_us;
+        delay->active = true;
+
+        //
+        // Record selected delay duration.
+        //
+
+        ++delay->count;
+
+        delay->total_us +=
+            delay->duration_us;
+
+        if (delay->duration_us > delay->max_us) {
+
+            delay->max_us =
+                delay->duration_us;
+        }
+    }
+
+    //
+    // Check elapsed time.
+    //
+    // Unsigned subtraction handles timer wrap.
+    //
+
+    if ((uint32_t)(now_us - delay->start_us) < delay->duration_us) {
+
+        return false;
+    }
+
+    //
+    // Delay completed.
+    //
+
+    delay->active = false;
+
+    return true;
+}
+
+//
 // Core1 transfer processing.
 //
 // Access virtual USART through product I/O APIs.
 // Never access io_shared[] directly.
 //
+
+bool tx_pending = false;
+bool rx_pending = false;
 
 static void cpm18_core1_transfer(void) {
 
@@ -6658,6 +6802,195 @@ static void cpm18_core1_transfer(void) {
     cpm18_result.errors = tx_errors + rx_errors;
 }
 
+//
+// Core1 transfer with independent random delays.
+//
+// Access virtual USART through product I/O APIs.
+// Never access io_shared[] directly.
+//
+
+static void cpm18_core1_transfer_delayed(void) {
+
+    const uint32_t tx_target =
+        cpm18_config.tx_target;
+
+    const uint32_t rx_target =
+        cpm18_config.rx_target;
+
+    const cpm18_pattern_t tx_pattern =
+        cpm18_config.tx_pattern;
+
+    const cpm18_pattern_t rx_pattern =
+        cpm18_config.rx_pattern;
+
+    const uint32_t delay_max_us =
+        cpm18_config.delay_max_us;
+
+    uint32_t tx_count = 0u;
+    uint32_t rx_count = 0u;
+
+    uint32_t rx_errors = 0u;
+
+    //
+    // Independent data PRNG states.
+    //
+
+    uint32_t tx_random_state =
+        CPM18_TX_RANDOM_SEED;
+
+    uint32_t rx_random_state =
+        CPM18_RX_RANDOM_SEED;
+
+    //
+    // Independent delay PRNG states.
+    //
+
+    uint32_t tx_delay_random_state =
+        CPM18_CORE1_TX_DELAY_SEED;
+
+    uint32_t rx_delay_random_state =
+        CPM18_CORE1_RX_DELAY_SEED;
+
+    uint32_t status_delay_random_state =
+        CPM18_STATUS_DELAY_SEED;
+
+    //
+    // Local handshake states.
+    //
+
+    bool tx_pending = false;
+    bool rx_pending = false;
+
+    cpm18_core1_delay_stats_t *d =
+        &cpm18_core1_delay_stats;
+
+    while (tx_count < tx_target ||
+           rx_count < rx_target) {
+
+        if (cpm18_abort_requested()) {
+            break;
+        }
+
+        uint32_t now_us = time_us_32();
+
+        //
+        // STATUS polling.
+        //
+        // Poll only if at least one direction
+        // is waiting for READY.
+        //
+
+        bool need_status =
+            (tx_count < tx_target && !tx_pending) ||
+            (rx_count < rx_target && !rx_pending);
+
+        if (need_status &&
+            cpm18_delay_ready(
+                &d->status_delay,
+                &status_delay_random_state,
+                delay_max_us,
+                now_us)) {
+
+            uint8_t status =
+                cpm_io_read(USART_STATUS);
+
+            //
+            // Latch TX grant.
+            //
+
+            if (tx_count < tx_target &&
+                !tx_pending &&
+                (status & USART_TXRDY) != 0u) {
+
+                tx_pending = true;
+            }
+
+            //
+            // Latch RX availability.
+            //
+
+            if (rx_count < rx_target &&
+                !rx_pending &&
+                (status & USART_RXRDY) != 0u) {
+
+                rx_pending = true;
+            }
+        }
+
+        //
+        // TX processing.
+        //
+        // Do not recheck TXRDY after delay.
+        //
+
+        if (tx_pending &&
+            cpm18_delay_ready(
+                &d->tx_delay,
+                &tx_delay_random_state,
+                delay_max_us,
+                time_us_32())) {
+
+            uint8_t data =
+                cpm18_transfer_data(
+                    tx_pattern,
+                    tx_count,
+                    &tx_random_state);
+
+            cpm_io_write(USART_DATA, data);
+
+            ++tx_count;
+
+            tx_pending = false;
+        }
+
+        //
+        // RX processing.
+        //
+        // Do not recheck RXRDY after delay.
+        //
+
+        if (rx_pending &&
+            cpm18_delay_ready(
+                &d->rx_delay,
+                &rx_delay_random_state,
+                delay_max_us,
+                time_us_32())) {
+
+            uint8_t expected =
+                cpm18_transfer_data(
+                    rx_pattern,
+                    rx_count,
+                    &rx_random_state);
+
+            uint8_t actual =
+                cpm_io_read(USART_DATA);
+
+            if (actual != expected) {
+                ++rx_errors;
+            }
+
+            ++rx_count;
+
+            rx_pending = false;
+        }
+
+        tight_loop_contents();
+    }
+
+    //
+    // Publish results later through command ACK.
+    //
+
+    cpm18_result.tx_count = tx_count;
+    cpm18_result.rx_count = rx_count;
+
+    cpm18_result.tx_errors = 0u;
+    cpm18_result.rx_errors = rx_errors;
+
+    cpm18_result.checks = rx_count;
+    cpm18_result.errors = rx_errors;
+}
+
 // ============================================================
 // Core1 entry
 // ============================================================
@@ -6718,7 +7051,11 @@ static void cpm18_core1_entry(void) {
         // Clear previous command result.
         //
 
-        cpm18_result = (cpm18_result_t){0};
+        cpm18_result =
+            (cpm18_result_t){0};
+
+        cpm18_core1_delay_stats =
+            (cpm18_core1_delay_stats_t){0};
 
         //
         // Execute requested test.
@@ -6738,6 +7075,11 @@ static void cpm18_core1_entry(void) {
         case CPM18_CMD_TEST_F:
 
             cpm18_core1_transfer();
+            break;
+
+        case CPM18_CMD_TEST_G:
+
+            cpm18_core1_transfer_delayed();
             break;
 
         default:
@@ -7008,12 +7350,10 @@ static bool cpm18_stop_core1(bool normal) {
         CPM18_STOP_TIMEOUT_US);
 }
 
-
 //
 // Core0 mock CDC TX service.
 //
-// Non-blocking.
-// Consume at most one byte per call.
+// Non-blocking, including random delays.
 //
 
 static void cpm18_tx_poll(void) {
@@ -7021,11 +7361,28 @@ static void cpm18_tx_poll(void) {
     cpm18_core0_transfer_t *s =
         &cpm18_core0_transfer;
 
+    const uint32_t delay_max_us =
+        cpm18_config.delay_max_us;
+
     //
     // Consume pending TX request.
     //
 
     if (IO_VOLATILE(PUTCH_TRIGGER) != 0u) {
+
+        //
+        // Random delay before consuming data.
+        //
+
+        if (delay_max_us != 0u &&
+            !cpm18_delay_ready(
+                &s->tx_consume_delay,
+                &s->tx_delay_random_state,
+                delay_max_us,
+                time_us_32())) {
+
+            return;
+        }
 
         //
         // Acquire published TX data.
@@ -7065,8 +7422,6 @@ static void cpm18_tx_poll(void) {
         //
         // Release TX request.
         //
-        // TXREADY must be cleared first.
-        //
 
         IO_VOLATILE(PUTCH_TXREADY) = 0u;
 
@@ -7080,14 +7435,25 @@ static void cpm18_tx_poll(void) {
     }
 
     //
-    // No pending TX request.
-    //
-    // Issue a new grant only if the previous
-    // grant has been consumed.
+    // Issue a new grant.
     //
 
     if (s->tx_granted == s->tx_consumed &&
         s->tx_granted < cpm18_config.tx_target) {
+
+        //
+        // Random delay before issuing grant.
+        //
+
+        if (delay_max_us != 0u &&
+            !cpm18_delay_ready(
+                &s->tx_grant_delay,
+                &s->tx_delay_random_state,
+                delay_max_us,
+                time_us_32())) {
+
+            return;
+        }
 
         __dmb();
 
@@ -7098,7 +7464,7 @@ static void cpm18_tx_poll(void) {
         }
 
         //
-        // Publish one irrevocable TX grant.
+        // Publish irrevocable grant.
         //
 
         IO_VOLATILE(PUTCH_TXREADY) = 1u;
@@ -7110,8 +7476,7 @@ static void cpm18_tx_poll(void) {
 //
 // Core0 mock CDC RX service.
 //
-// Non-blocking.
-// Publish or release at most one byte per call.
+// Non-blocking, including random delays.
 //
 
 static void cpm18_rx_poll(void) {
@@ -7119,11 +7484,28 @@ static void cpm18_rx_poll(void) {
     cpm18_core0_transfer_t *s =
         &cpm18_core0_transfer;
 
+    const uint32_t delay_max_us =
+        cpm18_config.delay_max_us;
+
     //
     // Release acknowledged RX data.
     //
 
     if (IO_VOLATILE(GETCH_ACK) != 0u) {
+
+        //
+        // Random delay before ACK release.
+        //
+
+        if (delay_max_us != 0u &&
+            !cpm18_delay_ready(
+                &s->rx_release_delay,
+                &s->rx_delay_random_state,
+                delay_max_us,
+                time_us_32())) {
+
+            return;
+        }
 
         __dmb();
 
@@ -7140,7 +7522,7 @@ static void cpm18_rx_poll(void) {
         }
 
         //
-        // RXREADY must be cleared first.
+        // Release RX data.
         //
 
         IO_VOLATILE(GETCH_RXREADY) = 0u;
@@ -7155,12 +7537,25 @@ static void cpm18_rx_poll(void) {
     }
 
     //
-    // Publish next RX byte only if the
-    // previous byte has been acknowledged.
+    // Publish next RX byte.
     //
 
     if (s->rx_published == s->rx_acked &&
         s->rx_published < cpm18_config.rx_target) {
+
+        //
+        // Random delay before publishing data.
+        //
+
+        if (delay_max_us != 0u &&
+            !cpm18_delay_ready(
+                &s->rx_publish_delay,
+                &s->rx_delay_random_state,
+                delay_max_us,
+                time_us_32())) {
+
+            return;
+        }
 
         __dmb();
 
@@ -7194,11 +7589,10 @@ static void cpm18_rx_poll(void) {
 
 static bool cpm18_usart_is_idle(void) {
 
-    return
-        IO_VOLATILE(PUTCH_TRIGGER) == 0u &&
-        IO_VOLATILE(PUTCH_TXREADY) == 0u &&
-        IO_VOLATILE(GETCH_ACK) == 0u &&
-        IO_VOLATILE(GETCH_RXREADY) == 0u;
+    return IO_VOLATILE(PUTCH_TRIGGER) == 0u &&
+           IO_VOLATILE(PUTCH_TXREADY) == 0u &&
+           IO_VOLATILE(GETCH_ACK) == 0u &&
+           IO_VOLATILE(GETCH_RXREADY) == 0u;
 }
 
 static bool cpm18_core0_transfer_done(void) {
@@ -7206,23 +7600,17 @@ static bool cpm18_core0_transfer_done(void) {
     const cpm18_core0_transfer_t *s =
         &cpm18_core0_transfer;
 
-    return
-        s->tx_granted  == cpm18_config.tx_target &&
-        s->tx_consumed == cpm18_config.tx_target &&
-        s->rx_published == cpm18_config.rx_target &&
-        s->rx_acked     == cpm18_config.rx_target;
-}
-
-static uint32_t cpm18_get_progress(void) {
-
-    return
-        cpm18_core0_transfer.tx_consumed +
-        cpm18_core0_transfer.rx_acked;
+    return s->tx_granted == cpm18_config.tx_target &&
+           s->tx_consumed == cpm18_config.tx_target &&
+           s->rx_published == cpm18_config.rx_target &&
+           s->rx_acked == cpm18_config.rx_target;
 }
 
 //
 // Execute Core0 services while waiting
 // for Core1 transfer completion.
+//
+// Independent TX/RX progress monitoring.
 //
 
 static bool cpm18_run_transfer(
@@ -7231,10 +7619,15 @@ static bool cpm18_run_transfer(
 
     uint32_t start_us = time_us_32();
 
-    uint32_t last_progress_us = start_us;
-    uint32_t last_progress = 0u;
+    uint32_t last_tx_progress_us = start_us;
+    uint32_t last_rx_progress_us = start_us;
+
+    uint32_t last_tx_progress = 0u;
+    uint32_t last_rx_progress = 0u;
 
     bool core1_done = false;
+
+    const char *failure = NULL;
 
     while (true) {
 
@@ -7247,9 +7640,6 @@ static bool cpm18_run_transfer(
 
         //
         // Check Core1 command completion.
-        //
-        // Avoid repeated acquire operations
-        // during normal byte transfers.
         //
 
         if (!core1_done) {
@@ -7279,14 +7669,8 @@ static bool cpm18_run_transfer(
 
         if (cpm18_core0_transfer.protocol_errors != 0u) {
 
-            *elapsed_us =
-                (uint32_t)(now_us - start_us);
-
-            printf("ERROR: Protocol violation\n");
-
-            cpm18_request_abort();
-
-            return false;
+            failure = "Protocol violation";
+            break;
         }
 
         //
@@ -7303,54 +7687,258 @@ static bool cpm18_run_transfer(
         }
 
         //
-        // Transfer progress monitoring.
+        // Independent TX progress.
         //
 
-        uint32_t progress =
-            cpm18_get_progress();
+        uint32_t tx_progress =
+            cpm18_core0_transfer.tx_consumed;
 
-        if (progress != last_progress) {
+        if (tx_progress != last_tx_progress) {
 
-            last_progress = progress;
-            last_progress_us = now_us;
+            last_tx_progress = tx_progress;
+            last_tx_progress_us = now_us;
         }
 
         //
-        // Progress timeout.
+        // Independent RX progress.
         //
 
-        if ((uint32_t)(now_us - last_progress_us)
-            >= CPM18_PROGRESS_TIMEOUT_US) {
+        uint32_t rx_progress =
+            cpm18_core0_transfer.rx_acked;
 
-            *elapsed_us =
-                (uint32_t)(now_us - start_us);
+        if (rx_progress != last_rx_progress) {
 
-            printf("ERROR: Transfer progress timeout\n");
+            last_rx_progress = rx_progress;
+            last_rx_progress_us = now_us;
+        }
 
-            cpm18_request_abort();
+        //
+        // TX progress timeout.
+        //
 
-            return false;
+        if (tx_progress < cpm18_config.tx_target &&
+            (uint32_t)(now_us - last_tx_progress_us) >= CPM18_PROGRESS_TIMEOUT_US) {
+
+            failure = "TX progress timeout";
+            break;
+        }
+
+        //
+        // RX progress timeout.
+        //
+
+        if (rx_progress < cpm18_config.rx_target &&
+            (uint32_t)(now_us - last_rx_progress_us) >= CPM18_PROGRESS_TIMEOUT_US) {
+
+            failure = "RX progress timeout";
+            break;
+        }
+
+        //
+        // Core1 completion timeout.
+        //
+        // Core0 transfer has finished, but Core1
+        // has not published command ACK.
+        //
+
+        if (!core1_done &&
+            cpm18_core0_transfer_done()) {
+
+            uint32_t tx_elapsed =
+                (uint32_t)(now_us - last_tx_progress_us);
+
+            uint32_t rx_elapsed =
+                (uint32_t)(now_us - last_rx_progress_us);
+
+            if (tx_elapsed >= CPM18_PROGRESS_TIMEOUT_US &&
+                rx_elapsed >= CPM18_PROGRESS_TIMEOUT_US) {
+
+                failure = "Core1 completion timeout";
+                break;
+            }
         }
 
         //
         // Overall group timeout.
         //
 
-        if ((uint32_t)(now_us - start_us)
-            >= CPM18_GROUP_TIMEOUT_US) {
+        if ((uint32_t)(now_us - start_us) >= CPM18_GROUP_TIMEOUT_US) {
 
-            *elapsed_us =
-                (uint32_t)(now_us - start_us);
-
-            printf("ERROR: Transfer group timeout\n");
-
-            cpm18_request_abort();
-
-            return false;
+            failure = "Transfer group timeout";
+            break;
         }
 
         tight_loop_contents();
     }
+
+    //
+    // Failure path.
+    //
+    // Request abort before printing diagnostics.
+    //
+
+    *elapsed_us =
+        (uint32_t)(time_us_32() - start_us);
+
+    cpm18_request_abort();
+
+    printf("ERROR: %s\n", failure);
+
+    return false;
+}
+
+//
+// Print selected delay statistics.
+//
+
+static void cpm18_print_delay_stats(
+    const char *name,
+    const cpm18_delay_t *d) {
+
+    uint32_t average_us = 0u;
+
+    if (d->count != 0u) {
+
+        average_us =
+            (uint32_t)(d->total_us / d->count);
+    }
+
+    printf(
+        "   %-18s count=%" PRIu32
+        " avg=%" PRIu32
+        " max=%" PRIu32 " us\n",
+        name,
+        d->count,
+        average_us,
+        d->max_us);
+}
+
+//
+// Validate per-operation delay statistics.
+//
+
+static bool cpm18_check_delay(
+    const cpm18_delay_t *d,
+    uint32_t expected_count,
+    uint32_t delay_max_us) {
+
+    return !d->active &&
+           d->count == expected_count &&
+           d->max_us <= delay_max_us &&
+           d->total_us <=
+               (uint64_t)d->count * delay_max_us &&
+           (expected_count == 0u ||
+            d->max_us != 0u);
+}
+
+//
+// Verify random delay coverage.
+//
+// Call only after Core1 command ACK.
+//
+
+static bool cpm18_check_delay_stats(void) {
+
+    const cpm18_core0_transfer_t *s =
+        &cpm18_core0_transfer;
+
+    const cpm18_core1_delay_stats_t *d =
+        &cpm18_core1_delay_stats;
+
+    uint32_t tx_target =
+        cpm18_config.tx_target;
+
+    uint32_t rx_target =
+        cpm18_config.rx_target;
+
+    uint32_t max_us =
+        cpm18_config.delay_max_us;
+
+    printf("   Delay statistics:\n");
+
+    cpm18_print_delay_stats(
+        "C0 TX grant",
+        &s->tx_grant_delay);
+
+    cpm18_print_delay_stats(
+        "C0 TX consume",
+        &s->tx_consume_delay);
+
+    cpm18_print_delay_stats(
+        "C0 RX publish",
+        &s->rx_publish_delay);
+
+    cpm18_print_delay_stats(
+        "C0 RX release",
+        &s->rx_release_delay);
+
+    cpm18_print_delay_stats(
+        "C1 STATUS",
+        &d->status_delay);
+
+    cpm18_print_delay_stats(
+        "C1 TX",
+        &d->tx_delay);
+
+    cpm18_print_delay_stats(
+        "C1 RX",
+        &d->rx_delay);
+
+    //
+    // Per-byte delay checks.
+    //
+
+    bool pass =
+        cpm18_check_delay(
+            &s->tx_grant_delay,
+            tx_target,
+            max_us) &&
+
+        cpm18_check_delay(
+            &s->tx_consume_delay,
+            tx_target,
+            max_us) &&
+
+        cpm18_check_delay(
+            &s->rx_publish_delay,
+            rx_target,
+            max_us) &&
+
+        cpm18_check_delay(
+            &s->rx_release_delay,
+            rx_target,
+            max_us) &&
+
+        cpm18_check_delay(
+            &d->tx_delay,
+            tx_target,
+            max_us) &&
+
+        cpm18_check_delay(
+            &d->rx_delay,
+            rx_target,
+            max_us);
+
+    //
+    // STATUS polling count is not fixed.
+    //
+
+    bool status_ok =
+        !d->status_delay.active &&
+        d->status_delay.count != 0u &&
+        d->status_delay.max_us != 0u &&
+        d->status_delay.max_us <= max_us &&
+        d->status_delay.total_us <=
+            (uint64_t)d->status_delay.count *
+                max_us;
+
+    pass = pass && status_ok;
+
+    printf(
+        "   Delay coverage: %s\n",
+        pass ? "PASS" : "FAIL");
+
+    return pass;
 }
 
 //
@@ -7366,7 +7954,8 @@ static bool cpm18_test_transfer(
     uint32_t tx_target,
     uint32_t rx_target,
     cpm18_pattern_t tx_pattern,
-    cpm18_pattern_t rx_pattern) {
+    cpm18_pattern_t rx_pattern,
+    uint32_t delay_max_us) {
 
     //
     // Core1 must be waiting for a new command.
@@ -7400,9 +7989,18 @@ static bool cpm18_test_transfer(
 
     cpm18_core0_transfer =
         (cpm18_core0_transfer_t){
-            .tx_random_state = CPM18_TX_RANDOM_SEED,
-            .rx_random_state = CPM18_RX_RANDOM_SEED
-        };
+
+            .tx_random_state =
+                CPM18_TX_RANDOM_SEED,
+
+            .rx_random_state =
+                CPM18_RX_RANDOM_SEED,
+
+            .tx_delay_random_state =
+                CPM18_CORE0_TX_DELAY_SEED,
+
+            .rx_delay_random_state =
+                CPM18_CORE0_RX_DELAY_SEED};
 
     //
     // Configure transfer.
@@ -7416,8 +8014,16 @@ static bool cpm18_test_transfer(
     cpm18_config.tx_pattern = tx_pattern;
     cpm18_config.rx_pattern = rx_pattern;
 
+    cpm18_config.delay_max_us = delay_max_us;
+
     printf("\n%s\n", name);
 
+    if (delay_max_us != 0u) {
+
+        printf(
+            "   Random delay: 0..%" PRIu32 " us\n",
+            delay_max_us);
+    }
     //
     // Start Core1 transfer.
     //
@@ -7479,6 +8085,17 @@ static bool cpm18_test_transfer(
         cpm18_result.rx_count);
 
     //
+    // Verify random delay coverage.
+    //
+
+    bool delay_ok = true;
+
+    if (delay_max_us != 0u) {
+
+        delay_ok =
+            cpm18_check_delay_stats();
+    }
+    //
     // Data error count.
     //
 
@@ -7537,12 +8154,10 @@ static bool cpm18_test_transfer(
     if (elapsed_us != 0u) {
 
         uint64_t tx_throughput =
-            (uint64_t)cpm18_core0_transfer.tx_consumed
-            * 1000000ull / elapsed_us;
+            (uint64_t)cpm18_core0_transfer.tx_consumed * 1000000ull / elapsed_us;
 
         uint64_t rx_throughput =
-            (uint64_t)cpm18_core0_transfer.rx_acked
-            * 1000000ull / elapsed_us;
+            (uint64_t)cpm18_core0_transfer.rx_acked * 1000000ull / elapsed_us;
 
         uint64_t total_bytes =
             (uint64_t)cpm18_core0_transfer.tx_consumed +
@@ -7579,6 +8194,7 @@ static bool cpm18_test_transfer(
         counts_ok &&
         idle_ok &&
         state_ok &&
+        delay_ok &&
         data_errors == 0u &&
         cpm18_result.errors == 0u &&
         cpm18_core0_transfer.protocol_errors == 0u;
@@ -7589,7 +8205,6 @@ static bool cpm18_test_transfer(
 
     return pass;
 }
-
 
 //
 // Group B: Basic TX.
@@ -7603,13 +8218,9 @@ static bool cpm18_test_b(void) {
         CPM18_BASIC_TRANSFER_SIZE,
         0u,
         CPM18_PATTERN_SEQUENTIAL,
-        CPM18_PATTERN_SEQUENTIAL);
+        CPM18_PATTERN_SEQUENTIAL,
+        0u);
 }
-
-
-//
-// Group C: Basic RX.
-//
 
 static bool cpm18_test_c(void) {
 
@@ -7619,13 +8230,9 @@ static bool cpm18_test_c(void) {
         0u,
         CPM18_BASIC_TRANSFER_SIZE,
         CPM18_PATTERN_SEQUENTIAL,
-        CPM18_PATTERN_SEQUENTIAL);
+        CPM18_PATTERN_SEQUENTIAL,
+        0u);
 }
-
-
-//
-// Group D: Continuous TX stress test.
-//
 
 static bool cpm18_test_d(void) {
 
@@ -7635,13 +8242,9 @@ static bool cpm18_test_d(void) {
         CPM18_STRESS_TRANSFER_SIZE,
         0u,
         CPM18_PATTERN_RANDOM,
-        CPM18_PATTERN_RANDOM);
+        CPM18_PATTERN_RANDOM,
+        0u);
 }
-
-
-//
-// Group E: Continuous RX stress test.
-//
 
 static bool cpm18_test_e(void) {
 
@@ -7651,13 +8254,9 @@ static bool cpm18_test_e(void) {
         0u,
         CPM18_STRESS_TRANSFER_SIZE,
         CPM18_PATTERN_RANDOM,
-        CPM18_PATTERN_RANDOM);
+        CPM18_PATTERN_RANDOM,
+        0u);
 }
-
-
-//
-// Group F: Full-duplex stress test.
-//
 
 static bool cpm18_test_f(void) {
 
@@ -7667,9 +8266,68 @@ static bool cpm18_test_f(void) {
         CPM18_STRESS_TRANSFER_SIZE,
         CPM18_STRESS_TRANSFER_SIZE,
         CPM18_PATTERN_RANDOM,
-        CPM18_PATTERN_RANDOM);
+        CPM18_PATTERN_RANDOM,
+        0u);
 }
 
+//
+// Group G: Random delay stress tests.
+//
+
+static bool cpm18_test_g(void) {
+
+    //
+    // G-1: 0..10 us.
+    //
+
+    if (!cpm18_test_transfer(
+            "G-1: Random delay (0..10 us)",
+            CPM18_CMD_TEST_G,
+            CPM18_DELAY_TRANSFER_SIZE,
+            CPM18_DELAY_TRANSFER_SIZE,
+            CPM18_PATTERN_RANDOM,
+            CPM18_PATTERN_RANDOM,
+            10u)) {
+
+        return false;
+    }
+
+    //
+    // G-2: 0..100 us.
+    //
+
+    if (!cpm18_test_transfer(
+            "G-2: Random delay (0..100 us)",
+            CPM18_CMD_TEST_G,
+            CPM18_DELAY_TRANSFER_SIZE,
+            CPM18_DELAY_TRANSFER_SIZE,
+            CPM18_PATTERN_RANDOM,
+            CPM18_PATTERN_RANDOM,
+            100u)) {
+
+        return false;
+    }
+
+    //
+    // G-3: 0..1000 us.
+    //
+
+    if (!cpm18_test_transfer(
+            "G-3: Random delay (0..1000 us)",
+            CPM18_CMD_TEST_G,
+            CPM18_DELAY_TRANSFER_SIZE,
+            CPM18_DELAY_TRANSFER_SIZE,
+            CPM18_PATTERN_RANDOM,
+            CPM18_PATTERN_RANDOM,
+            1000u)) {
+
+        return false;
+    }
+
+    printf("\nG: Random delay tests: PASS\n");
+
+    return true;
+}
 
 // ============================================================
 // MODE 18 main
@@ -7691,7 +8349,7 @@ int z80_test_main(void) {
     printf("Test mode: %u\n",
            (unsigned int)Z80_TEST_8_3_MODE);
 
-    printf("Development stage: 3-6-3\n");
+    printf("Development stage: 3-6-4\n");
 
     //
     // Initialize before Core1 launch.
@@ -7702,7 +8360,7 @@ int z80_test_main(void) {
     if (!cpm18_control_init()) {
 
         printf("Atomic lock-free: FAIL\n");
-        printf("MODE 18 Stage 3: FAIL\n");
+        printf("MODE 18 Stage 4: FAIL\n");
 
         while (true) {
             tight_loop_contents();
@@ -7774,6 +8432,14 @@ int z80_test_main(void) {
     }
 
     //
+    // Group G: Random delay tests.
+    //
+
+    if (pass) {
+        pass = cpm18_test_g();
+    }
+
+    //
     // Stop Core1 test processing.
     //
 
@@ -7835,14 +8501,13 @@ int z80_test_main(void) {
     pass = pass && stopped;
 
     printf(
-        "\nMODE 18 Stage 3: %s\n",
+        "\nMODE 18 Stage 4: %s\n",
         pass ? "PASS" : "FAIL");
 
     while (true) {
         tight_loop_contents();
     }
 }
-
 
 #else
 
