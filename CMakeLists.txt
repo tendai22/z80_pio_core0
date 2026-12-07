@@ -68,6 +68,7 @@ target_sources(z80_pio_core0 PRIVATE
 #
 target_sources(z80_pio_core0 PRIVATE
     cpm_io.c
+    vuart.c
 )
 
 pico_set_program_name(z80_pio_core0 "z80_pio_core0")

@@ -18,10 +18,10 @@
 // 13: CP/M Step 2-6: RESET recovery during WAIT
 // 14: CP/M Step 3-2: Basic CP/M I/O service test
 
-#define Z80_TEST_8_3_MODE 14
+#define Z80_TEST_8_3_MODE 15
 #define TEST_8_8_SUBTEST 1
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 14
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 15
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 

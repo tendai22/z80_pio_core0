@@ -19,6 +19,7 @@
 
 #include "io_shared.h"
 #include "z80_test.h"
+#include "vuart.h"
 
 //
 // Shared test control
@@ -3870,6 +3871,595 @@ fail:
            (unsigned)atomic_load_explicit(
                &z80_error_code,
                memory_order_relaxed));
+
+    while (true) {
+        tight_loop_contents();
+    }
+}
+#elif Z80_TEST_8_3_MODE == 15
+
+static unsigned int vuart_test_count;
+static unsigned int vuart_test_errors;
+
+static void vuart_test_check(
+    const char *name,
+    unsigned int actual,
+    unsigned int expected) {
+
+    ++vuart_test_count;
+
+    if (actual != expected) {
+
+        ++vuart_test_errors;
+
+        printf(
+            "FAIL: %s actual=%02X expected=%02X\n",
+            name, actual, expected);
+    }
+}
+
+static void vuart_test_report(
+    const char *name,
+    unsigned int start_count,
+    unsigned int start_errors) {
+
+    unsigned int count =
+        vuart_test_count - start_count;
+
+    unsigned int errors =
+        vuart_test_errors - start_errors;
+
+    printf("%s: checks=%u errors=%u %s\n",
+           name,
+           count,
+           errors,
+           errors == 0u ? "PASS" : "FAIL");
+}
+
+static void vuart_test_status(void) {
+
+    unsigned int start_count = vuart_test_count;
+    unsigned int start_errors = vuart_test_errors;
+
+    static const uint8_t expected[16] = {
+        0x00, 0x01, 0x00, 0x00,
+        0x02, 0x03, 0x02, 0x02,
+        0x00, 0x01, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00
+    };
+
+    io_shared_init();
+
+    for (unsigned int i = 0; i < 16u; ++i) {
+
+        IO_VOLATILE(PUTCH_TXREADY) =
+            (i >> 0) & 1u;
+
+        IO_VOLATILE(PUTCH_TRIGGER) =
+            (i >> 1) & 1u;
+
+        IO_VOLATILE(GETCH_RXREADY) =
+            (i >> 2) & 1u;
+
+        IO_VOLATILE(GETCH_ACK) =
+            (i >> 3) & 1u;
+
+        vuart_test_check(
+            "STATUS combination",
+            vuart_read_status(),
+            expected[i]);
+
+        //
+        // STATUS read must have no side effects.
+        //
+
+        vuart_test_check(
+            "STATUS TXREADY retention",
+            IO_VOLATILE(PUTCH_TXREADY),
+            (i >> 0) & 1u);
+
+        vuart_test_check(
+            "STATUS TRIGGER retention",
+            IO_VOLATILE(PUTCH_TRIGGER),
+            (i >> 1) & 1u);
+
+        vuart_test_check(
+            "STATUS RXREADY retention",
+            IO_VOLATILE(GETCH_RXREADY),
+            (i >> 2) & 1u);
+
+        vuart_test_check(
+            "STATUS ACK retention",
+            IO_VOLATILE(GETCH_ACK),
+            (i >> 3) & 1u);
+    }
+
+    vuart_test_report(
+        "A: STATUS",
+        start_count, start_errors);
+}
+
+static void vuart_test_tx(void) {
+
+    unsigned int start_count = vuart_test_count;
+    unsigned int start_errors = vuart_test_errors;
+
+    io_shared_init();
+
+    IO_VOLATILE(PUTCH_DATA) = 0xCCu;
+
+    //
+    // B-1: Write without transmit grant.
+    //
+
+    vuart_write_data(0x55u);
+
+    vuart_test_check(
+        "TX no grant: DATA",
+        IO_VOLATILE(PUTCH_DATA), 0xCCu);
+
+    vuart_test_check(
+        "TX no grant: TRIGGER",
+        IO_VOLATILE(PUTCH_TRIGGER), 0u);
+
+    vuart_test_check(
+        "TX no grant: TXREADY",
+        IO_VOLATILE(PUTCH_TXREADY), 0u);
+
+    //
+    // B-2: Core0 issues transmit grant.
+    //
+
+    IO_VOLATILE(PUTCH_TXREADY) = 1u;
+
+    vuart_test_check(
+        "TX grant: STATUS",
+        vuart_read_status(), 0x01u);
+
+    //
+    // B-3: Core1 publishes transmit request.
+    //
+
+    vuart_write_data(0x55u);
+
+    vuart_test_check(
+        "TX publish: DATA",
+        IO_VOLATILE(PUTCH_DATA), 0x55u);
+
+    vuart_test_check(
+        "TX publish: TRIGGER",
+        IO_VOLATILE(PUTCH_TRIGGER), 1u);
+
+    vuart_test_check(
+        "TX publish: TXREADY",
+        IO_VOLATILE(PUTCH_TXREADY), 1u);
+
+    vuart_test_check(
+        "TX publish: STATUS",
+        vuart_read_status(), 0x00u);
+
+    //
+    // B-4: Reject another write while busy.
+    //
+
+    vuart_write_data(0xAAu);
+
+    vuart_test_check(
+        "TX busy: DATA retention",
+        IO_VOLATILE(PUTCH_DATA), 0x55u);
+
+    vuart_test_check(
+        "TX busy: TRIGGER",
+        IO_VOLATILE(PUTCH_TRIGGER), 1u);
+
+    vuart_test_check(
+        "TX busy: TXREADY",
+        IO_VOLATILE(PUTCH_TXREADY), 1u);
+
+    //
+    // B-5: Core0 completion, intermediate state.
+    //
+
+    IO_VOLATILE(PUTCH_TXREADY) = 0u;
+
+    vuart_test_check(
+        "TX completing: STATUS",
+        vuart_read_status(), 0x00u);
+
+    vuart_write_data(0xAAu);
+
+    vuart_test_check(
+        "TX completing: DATA retention",
+        IO_VOLATILE(PUTCH_DATA), 0x55u);
+
+    //
+    // B-6: Core0 completes request.
+    //
+
+    __dmb();
+
+    IO_VOLATILE(PUTCH_TRIGGER) = 0u;
+
+    vuart_test_check(
+        "TX completed: STATUS",
+        vuart_read_status(), 0x00u);
+
+    //
+    // B-7: Next transmit grant.
+    //
+
+    IO_VOLATILE(PUTCH_TXREADY) = 1u;
+
+    vuart_test_check(
+        "TX next grant: STATUS",
+        vuart_read_status(), 0x01u);
+
+    vuart_write_data(0xAAu);
+
+    vuart_test_check(
+        "TX next request: DATA",
+        IO_VOLATILE(PUTCH_DATA), 0xAAu);
+
+    vuart_test_check(
+        "TX next request: TRIGGER",
+        IO_VOLATILE(PUTCH_TRIGGER), 1u);
+
+    vuart_test_report(
+        "B: TX handshake",
+        start_count, start_errors);
+}
+
+static void vuart_test_rx(void) {
+
+    unsigned int start_count = vuart_test_count;
+    unsigned int start_errors = vuart_test_errors;
+
+    io_shared_init();
+
+    IO_VOLATILE(GETCH_DATA) = 0xCCu;
+
+    //
+    // C-1: Read without receive data.
+    //
+
+    vuart_test_check(
+        "RX empty: DATA",
+        vuart_read_data(), 0x00u);
+
+    vuart_test_check(
+        "RX empty: ACK",
+        IO_VOLATILE(GETCH_ACK), 0u);
+
+    //
+    // C-2: Core0 publishes receive data.
+    //
+
+    IO_VOLATILE(GETCH_DATA) = 0x55u;
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_RXREADY) = 1u;
+
+    vuart_test_check(
+        "RX published: STATUS",
+        vuart_read_status(), 0x02u);
+
+    //
+    // C-3: Core1 reads receive data.
+    //
+
+    vuart_test_check(
+        "RX read: DATA",
+        vuart_read_data(), 0x55u);
+
+    vuart_test_check(
+        "RX read: ACK",
+        IO_VOLATILE(GETCH_ACK), 1u);
+
+    vuart_test_check(
+        "RX read: RXREADY",
+        IO_VOLATILE(GETCH_RXREADY), 1u);
+
+    vuart_test_check(
+        "RX read: STATUS",
+        vuart_read_status(), 0x00u);
+
+    //
+    // C-4: Reject duplicate read.
+    //
+
+    vuart_test_check(
+        "RX duplicate read",
+        vuart_read_data(), 0x00u);
+
+    vuart_test_check(
+        "RX duplicate: ACK",
+        IO_VOLATILE(GETCH_ACK), 1u);
+
+    //
+    // C-5: Core0 completion, intermediate state.
+    //
+
+    IO_VOLATILE(GETCH_RXREADY) = 0u;
+
+    vuart_test_check(
+        "RX completing: STATUS",
+        vuart_read_status(), 0x00u);
+
+    vuart_test_check(
+        "RX completing: DATA",
+        vuart_read_data(), 0x00u);
+
+    //
+    // C-6: Core0 completes acknowledgement.
+    //
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_ACK) = 0u;
+
+    vuart_test_check(
+        "RX completed: STATUS",
+        vuart_read_status(), 0x00u);
+
+    //
+    // C-7: Next receive data.
+    //
+
+    IO_VOLATILE(GETCH_DATA) = 0xAAu;
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_RXREADY) = 1u;
+
+    vuart_test_check(
+        "RX next data: STATUS",
+        vuart_read_status(), 0x02u);
+
+    vuart_test_check(
+        "RX next data: DATA",
+        vuart_read_data(), 0xAAu);
+
+    vuart_test_check(
+        "RX next data: ACK",
+        IO_VOLATILE(GETCH_ACK), 1u);
+
+    vuart_test_report(
+        "C: RX handshake",
+        start_count, start_errors);
+}
+
+static void vuart_test_all_data(void) {
+
+    unsigned int start_count = vuart_test_count;
+    unsigned int start_errors = vuart_test_errors;
+
+    io_shared_init();
+
+    for (unsigned int i = 0; i < 256u; ++i) {
+
+        uint8_t data = (uint8_t)i;
+
+        //
+        // TX test.
+        //
+
+        IO_VOLATILE(PUTCH_TXREADY) = 1u;
+
+        vuart_write_data(data);
+
+        vuart_test_check(
+            "TX all data: DATA",
+            IO_VOLATILE(PUTCH_DATA), data);
+
+        vuart_test_check(
+            "TX all data: TRIGGER",
+            IO_VOLATILE(PUTCH_TRIGGER), 1u);
+
+        vuart_test_check(
+            "TX all data: STATUS",
+            vuart_read_status(), 0x00u);
+
+        //
+        // Simulate Core0 TX completion.
+        //
+
+        IO_VOLATILE(PUTCH_TXREADY) = 0u;
+
+        __dmb();
+
+        IO_VOLATILE(PUTCH_TRIGGER) = 0u;
+
+        //
+        // RX test.
+        //
+
+        IO_VOLATILE(GETCH_DATA) = data;
+
+        __dmb();
+
+        IO_VOLATILE(GETCH_RXREADY) = 1u;
+
+        vuart_test_check(
+            "RX all data: STATUS",
+            vuart_read_status(), 0x02u);
+
+        vuart_test_check(
+            "RX all data: DATA",
+            vuart_read_data(), data);
+
+        vuart_test_check(
+            "RX all data: ACK",
+            IO_VOLATILE(GETCH_ACK), 1u);
+
+        vuart_test_check(
+            "RX all data: duplicate read",
+            vuart_read_data(), 0x00u);
+
+        //
+        // Simulate Core0 RX completion.
+        //
+
+        IO_VOLATILE(GETCH_RXREADY) = 0u;
+
+        __dmb();
+
+        IO_VOLATILE(GETCH_ACK) = 0u;
+    }
+
+    vuart_test_report(
+        "D: All 256 data patterns",
+        start_count, start_errors);
+}
+
+static void vuart_test_independence(void) {
+
+    unsigned int start_count = vuart_test_count;
+    unsigned int start_errors = vuart_test_errors;
+
+    io_shared_init();
+
+    //
+    // Protect non-USART shared registers.
+    //
+
+    for (unsigned int i = 0x06u;
+         i < IO_SHARED_SIZE; ++i) {
+
+        io_shared[i] = (uint8_t)(0xA0u + i);
+    }
+
+    //
+    // Both TX and RX ready.
+    //
+
+    IO_VOLATILE(PUTCH_TXREADY) = 1u;
+
+    IO_VOLATILE(GETCH_DATA) = 0xAAu;
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_RXREADY) = 1u;
+
+    vuart_test_check(
+        "TX/RX ready: STATUS",
+        vuart_read_status(), 0x03u);
+
+    //
+    // Transmit must not affect receive state.
+    //
+
+    vuart_write_data(0x55u);
+
+    vuart_test_check(
+        "TX/RX after TX: STATUS",
+        vuart_read_status(), 0x02u);
+
+    vuart_test_check(
+        "TX/RX after TX: RXDATA",
+        IO_VOLATILE(GETCH_DATA), 0xAAu);
+
+    vuart_test_check(
+        "TX/RX after TX: RXREADY",
+        IO_VOLATILE(GETCH_RXREADY), 1u);
+
+    vuart_test_check(
+        "TX/RX after TX: ACK",
+        IO_VOLATILE(GETCH_ACK), 0u);
+
+    //
+    // Receive must not affect transmit state.
+    //
+
+    vuart_test_check(
+        "TX/RX read DATA",
+        vuart_read_data(), 0xAAu);
+
+    vuart_test_check(
+        "TX/RX after RX: STATUS",
+        vuart_read_status(), 0x00u);
+
+    vuart_test_check(
+        "TX/RX after RX: TXDATA",
+        IO_VOLATILE(PUTCH_DATA), 0x55u);
+
+    vuart_test_check(
+        "TX/RX after RX: TRIGGER",
+        IO_VOLATILE(PUTCH_TRIGGER), 1u);
+
+    vuart_test_check(
+        "TX/RX after RX: TXREADY",
+        IO_VOLATILE(PUTCH_TXREADY), 1u);
+
+    //
+    // Check non-USART shared registers.
+    //
+
+    for (unsigned int i = 0x06u;
+         i < IO_SHARED_SIZE; ++i) {
+
+        vuart_test_check(
+            "Non-USART register retention",
+            io_shared[i],
+            (uint8_t)(0xA0u + i));
+    }
+
+    vuart_test_report(
+        "E: Register independence",
+        start_count, start_errors);
+}
+
+int z80_test_main(void) {
+
+    z80_gpio_init();
+
+    stdio_init_all();
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 3-3: Virtual USART unit test\n");
+    printf("Test mode: %u\n",
+           (unsigned)Z80_TEST_8_3_MODE);
+
+    //
+    // Core1 is not launched.
+    // Z80 remains in RESET.
+    //
+
+    vuart_test_count = 0u;
+    vuart_test_errors = 0u;
+
+    io_shared_init();
+
+    uint32_t start_us = time_us_32();
+
+    vuart_test_status();
+    vuart_test_tx();
+    vuart_test_rx();
+    vuart_test_all_data();
+    vuart_test_independence();
+
+    uint32_t elapsed_us =
+        (uint32_t)(time_us_32() - start_us);
+
+    //
+    // Restore shared registers.
+    //
+
+    io_shared_init();
+
+    printf("\nTotal checks: %u\n",
+           vuart_test_count);
+
+    printf("Total errors: %u\n",
+           vuart_test_errors);
+
+    printf("Elapsed time: %" PRIu32 " us\n",
+           elapsed_us);
+
+    printf("MODE 15: %s\n",
+           vuart_test_errors == 0u
+               ? "PASS" : "FAIL");
 
     while (true) {
         tight_loop_contents();

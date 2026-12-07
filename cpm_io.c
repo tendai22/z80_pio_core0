@@ -3,9 +3,9 @@
 //
 #include <stdint.h>
 
-#include "pico.h"
 #include "cpm_io.h"
-
+#include "pico.h"
+#include "vuart.h"
 //
 // Initialize Core1-owned virtual I/O devices.
 //
@@ -26,19 +26,18 @@ uint8_t __time_critical_func(cpm_io_read)(uint8_t port) {
 
     switch (port) {
 
-    //
-    // Virtual USART (temporary stub)
-    //
+        //
+        // Virtual USART
+        //
 
     case USART_STATUS:
-        return 0x00u;
+        return vuart_read_status();
 
     case USART_DATA:
-        return 0x00u;
-
-    //
-    // Printer
-    //
+        return vuart_read_data();
+        //
+        // Printer
+        //
 
     case PRTSTA:
         return 0x00u;
@@ -46,16 +45,16 @@ uint8_t __time_critical_func(cpm_io_read)(uint8_t port) {
     case PRTDAT:
         return 0xFFu;
 
-    //
-    // Auxiliary device
-    //
+        //
+        // Auxiliary device
+        //
 
     case AUXDAT:
         return 0x1Au;
 
-    //
-    // Undefined or not yet implemented
-    //
+        //
+        // Undefined or not yet implemented
+        //
 
     default:
         return 0xFFu;
@@ -68,21 +67,38 @@ uint8_t __time_critical_func(cpm_io_read)(uint8_t port) {
 // Called by Core1 only.
 //
 
-void __time_critical_func(cpm_io_write)(uint8_t port, uint8_t data) {
+void __time_critical_func(cpm_io_write)(
+    uint8_t port,
+    uint8_t data) {
+
     switch (port) {
 
-    case USART_STATUS:
+    //
+    // Virtual USART
+    //
+
     case USART_DATA:
+        vuart_write_data(data);
+        break;
+
+    case USART_STATUS:
+        // Read-only status register.
+        break;
+
+    //
+    // Printer and auxiliary device
+    //
+
     case PRTSTA:
     case PRTDAT:
     case AUXDAT:
-        // Ignore at this development stage.
         break;
+
+    //
+    // Undefined or not yet implemented
+    //
 
     default:
-        // Undefined or not yet implemented.
         break;
     }
-
-    (void)data;
 }

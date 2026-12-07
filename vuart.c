@@ -1,0 +1,129 @@
+//
+// vuart.c: Virtual USART
+//
+// Minimal subset of Intel 8251 USART.
+//
+// Core1-side implementation.
+// Communication with Core0 through io_shared[].
+//
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#include "pico.h"
+#include "hardware/sync.h"
+
+#include "io_shared.h"
+#include "vuart.h"
+
+//
+// Check whether one transmit byte can be accepted.
+//
+
+static inline bool vuart_tx_ready(void) {
+
+    if (IO_VOLATILE(PUTCH_TRIGGER) != 0u) {
+        return false;
+    }
+
+    __dmb();
+
+    return IO_VOLATILE(PUTCH_TXREADY) != 0u;
+}
+
+//
+// Check whether an unread receive byte is available.
+//
+
+static inline bool vuart_rx_ready(void) {
+
+    if (IO_VOLATILE(GETCH_ACK) != 0u) {
+        return false;
+    }
+
+    __dmb();
+
+    return IO_VOLATILE(GETCH_RXREADY) != 0u;
+}
+
+//
+// Read USART status register.
+//
+// D0: TxRDY
+// D1: RxRDY
+// D2-D7: Always zero
+//
+
+uint8_t __time_critical_func(vuart_read_status)(void) {
+
+    uint8_t status = 0u;
+
+    if (vuart_tx_ready()) {
+        status |= USART_TXRDY;
+    }
+
+    if (vuart_rx_ready()) {
+        status |= USART_RXRDY;
+    }
+
+    return status;
+}
+
+//
+// Read USART receive data.
+//
+// Return 00h if no unread data is available.
+//
+
+uint8_t __time_critical_func(vuart_read_data)(void) {
+
+    if (!vuart_rx_ready()) {
+        return 0x00u;
+    }
+
+    //
+    // Acquire published receive data.
+    //
+
+    __dmb();
+
+    uint8_t data = IO_VOLATILE(GETCH_DATA);
+
+    //
+    // Publish receive acknowledgement.
+    //
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_ACK) = 1u;
+
+    return data;
+}
+
+//
+// Write USART transmit data.
+//
+// Discard data if no transmit grant is available.
+//
+
+void __time_critical_func(vuart_write_data)(
+    uint8_t data) {
+
+    if (!vuart_tx_ready()) {
+        return;
+    }
+
+    //
+    // Store transmit data.
+    //
+
+    IO_VOLATILE(PUTCH_DATA) = data;
+
+    //
+    // Publish transmit request.
+    //
+
+    __dmb();
+
+    IO_VOLATILE(PUTCH_TRIGGER) = 1u;
+}
