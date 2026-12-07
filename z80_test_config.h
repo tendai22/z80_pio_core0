@@ -15,12 +15,39 @@
 // 11: CP/M Step 2-5: 64KiB memory test
 // 12: CP/M Step 2-6: I/O address decode test
 // 13: CP/M Step 2-6: RESET recovery during WAIT
+// 13: CP/M Step 2-6: RESET recovery during WAIT
+// 14: CP/M Step 3-2: Basic CP/M I/O service test
 
-#define Z80_TEST_8_3_MODE 13
+#define Z80_TEST_8_3_MODE 14
 #define TEST_8_8_SUBTEST 1
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 13
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 14
 #error "Invalid Z80_TEST_8_3_MODE"
+#endif
+
+//
+// Select virtual I/O service.
+//
+
+#if Z80_TEST_8_3_MODE >= 14
+#define Z80_USE_CPM_IO 1
+#else
+#define Z80_USE_CPM_IO 0
+#endif
+
+//
+// CP/M Step 3-2 configuration.
+// Basic CP/M I/O service test.
+//
+#if Z80_TEST_8_3_MODE == 14
+
+#define TEST_CPM_IO_RESULT_ADDR  0x00FFu
+#define TEST_CPM_IO_BEFORE_ADDR  0x4000u
+#define TEST_CPM_IO_AFTER_ADDR   0x4100u
+
+#define TEST_CPM_IO_PASS         0xA5u
+#define TEST_CPM_IO_TIMEOUT_US   5000000u
+
 #endif
 
 //

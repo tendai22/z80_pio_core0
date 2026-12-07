@@ -18,6 +18,8 @@
 #include "z80_rp2350a.pio.h"
 #include "z80_test.h"
 
+#include "cpm_io.h"
+
 //
 // Core0 -> Core1
 //
@@ -397,11 +399,20 @@ void z80_pio_init(void) {
 //
 
 static inline uint8_t z80_io_read(uint8_t port) {
+
+#if Z80_USE_CPM_IO
+    return cpm_io_read(port);
+#else
     return io_test[port];
+#endif
 }
 
 static inline void z80_io_write(uint8_t port, uint8_t data) {
+#if Z80_USE_CPM_IO
+    cpm_io_write(port, data);
+#else
     io_test[port] = data;
+#endif
 }
 
 #if !defined(STRICT_ABORT)
@@ -1171,6 +1182,12 @@ __attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
         uint32_t irq_state =
             save_and_disable_interrupts();
 
+        //
+        // initialize cpm_io system
+        //
+#if Z80_USE_CPM_IO
+        cpm_io_init();
+#endif
         //
         // Release Z80 RESET#.
         //

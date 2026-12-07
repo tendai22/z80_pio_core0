@@ -396,7 +396,86 @@ _Static_assert(
     "I/O test program overlaps result address");
 
 #endif
+#if Z80_TEST_8_3_MODE == 14
 
+static const uint8_t test_cpm_io_program[] = {
+
+    // 0000: DI
+    0xF3,
+
+    //
+    // Read all 256 I/O ports.
+    // Store results at 4000h-40FFh.
+    //
+
+    // 0001: LD BC,0000h
+    0x01, 0x00, 0x00,
+
+    // 0004: LD HL,4000h
+    0x21, 0x00, 0x40,
+
+    // 0007: READ_BEFORE
+    0xED, 0x78,       // IN A,(C)
+    0x77,             // LD (HL),A
+    0x23,             // INC HL
+    0x0C,             // INC C
+    0xC2, 0x07, 0x00, // JP NZ,0007h
+
+    //
+    // Write all 256 I/O ports.
+    // Data = port number.
+    //
+
+    // 000F: LD BC,5500h
+    0x01, 0x00, 0x55,
+
+    // 0012: WRITE_ALL
+    0x79,             // LD A,C
+    0xED, 0x79,       // OUT (C),A
+    0x0C,             // INC C
+    0xC2, 0x12, 0x00, // JP NZ,0012h
+
+    //
+    // Read all 256 I/O ports again.
+    // Store results at 4100h-41FFh.
+    //
+
+    // 0019: LD BC,AA00h
+    0x01, 0x00, 0xAA,
+
+    // 001C: LD HL,4100h
+    0x21, 0x00, 0x41,
+
+    // 001F: READ_AFTER
+    0xED, 0x78,       // IN A,(C)
+    0x77,             // LD (HL),A
+    0x23,             // INC HL
+    0x0C,             // INC C
+    0xC2, 0x1F, 0x00, // JP NZ,001Fh
+
+    //
+    // Publish completion marker.
+    //
+
+    // 0027: LD A,A5h
+    0x3E, 0xA5,
+
+    // 0029: LD (00FFh),A
+    0x32, 0xFF, 0x00,
+
+    // 002C: STOP
+    0xC3, 0x2C, 0x00  // JP 002Ch
+};
+
+_Static_assert(
+    sizeof(test_cpm_io_program) == 0x2Fu,
+    "Unexpected CP/M I/O test program size");
+
+_Static_assert(
+    sizeof(test_cpm_io_program) <= TEST_CPM_IO_RESULT_ADDR,
+    "CP/M I/O test program overlaps result address");
+
+#endif
 
 //
 //
@@ -532,6 +611,21 @@ void z80_test_code(void) {
     memset(io_test, 0xA5, sizeof(io_test));
 
     mem[TEST_IO_RESULT_ADDR] = 0x00u;
+#elif Z80_TEST_8_3_MODE == 14
+
+    LOAD_TEST_CODE(test_cpm_io_program);
+
+    //
+    // Initialize verification areas.
+    //
+
+    memset(&mem[TEST_CPM_IO_BEFORE_ADDR],
+           0xCC, 256u);
+
+    memset(&mem[TEST_CPM_IO_AFTER_ADDR],
+           0xCC, 256u);
+
+    mem[TEST_CPM_IO_RESULT_ADDR] = 0x00u;
 #else
     LOAD_TEST_CODE(test5_program);
 #endif
