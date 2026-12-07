@@ -35,4 +35,12 @@ uint8_t cpm_io_read(uint8_t port);
 
 void cpm_io_write(uint8_t port, uint8_t data);
 
+//
+// Diagnostic interface.
+//
+// Call from Core1, or while Core1 is quiescent.
+//
+
+uint8_t cpm_io_get_last_error(void);
+
 #endif // CPM_IO_H

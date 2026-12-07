@@ -20,6 +20,9 @@
 #include "io_shared.h"
 #include "z80_test.h"
 #include "vuart.h"
+#include "cpm_io.h"
+#include "flp_protocol.h"
+#include "io_shared.h"
 
 //
 // Shared test control
@@ -4459,6 +4462,720 @@ int z80_test_main(void) {
 
     printf("MODE 15: %s\n",
            vuart_test_errors == 0u
+               ? "PASS" : "FAIL");
+
+    while (true) {
+        tight_loop_contents();
+    }
+}
+
+#elif Z80_TEST_8_3_MODE == 16
+
+static unsigned int fdc_test_count;
+static unsigned int fdc_test_errors;
+
+static void fdc_test_check(
+    const char *name,
+    unsigned int actual,
+    unsigned int expected) {
+
+    ++fdc_test_count;
+
+    if (actual != expected) {
+
+        ++fdc_test_errors;
+
+        // Limit error output.
+        if (fdc_test_errors <= 32u) {
+
+            printf(
+                "FAIL: %s actual=%04X expected=%04X\n",
+                name, actual, expected);
+        }
+    }
+}
+
+static void fdc_test_report(
+    const char *name,
+    unsigned int start_count,
+    unsigned int start_errors) {
+
+    unsigned int count =
+        fdc_test_count - start_count;
+
+    unsigned int errors =
+        fdc_test_errors - start_errors;
+
+    printf("%s: checks=%u errors=%u %s\n",
+           name,
+           count,
+           errors,
+           errors == 0u ? "PASS" : "FAIL");
+}
+
+static void fdc_test_set_dma(uint16_t address) {
+
+    cpm_io_write(DMAL, (uint8_t)address);
+    cpm_io_write(DMAH, (uint8_t)(address >> 8));
+}
+
+static void fdc_test_set_params(
+    uint8_t drive,
+    uint8_t track,
+    uint8_t sector,
+    uint16_t dma) {
+
+    cpm_io_write(FDCD, drive);
+    cpm_io_write(FDCT, track);
+    cpm_io_write(FDCS, sector);
+
+    fdc_test_set_dma(dma);
+}
+
+static void fdc_test_check_result(
+    const char *name,
+    uint8_t expected_error) {
+
+    uint8_t expected_status =
+        expected_error == FLP_ERR_OK ? 0u : 1u;
+
+    fdc_test_check(
+        name,
+        cpm_io_read(FDCST),
+        expected_status);
+
+    fdc_test_check(
+        name,
+        cpm_io_get_last_error(),
+        expected_error);
+}
+
+static void fdc_test_execute(
+    const char *name,
+    uint8_t command,
+    uint8_t expected_error) {
+
+    cpm_io_write(FDCOP, command);
+
+    fdc_test_check_result(name, expected_error);
+}
+
+static void fdc_test_initial_values(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    fdc_test_check(
+        "Initial FDCD", cpm_io_read(FDCD), 0u);
+
+    fdc_test_check(
+        "Initial FDCT", cpm_io_read(FDCT), 0u);
+
+    fdc_test_check(
+        "Initial FDCS", cpm_io_read(FDCS), 1u);
+
+    fdc_test_check(
+        "Initial DMAL", cpm_io_read(DMAL), 0x80u);
+
+    fdc_test_check(
+        "Initial DMAH", cpm_io_read(DMAH), 0u);
+
+    fdc_test_check(
+        "Initial FDCOP", cpm_io_read(FDCOP), 0xFFu);
+
+    fdc_test_check_result(
+        "Initial status", FLP_ERR_OK);
+
+    fdc_test_report(
+        "A: Initial values",
+        start_count, start_errors);
+}
+
+static void fdc_test_registers(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    static const uint8_t ports[] = {
+        FDCD, FDCT, FDCS, DMAL, DMAH
+    };
+
+    cpm_io_init();
+
+    for (unsigned int p = 0;
+         p < sizeof(ports) / sizeof(ports[0]);
+         ++p) {
+
+        for (unsigned int i = 0; i < 256u; ++i) {
+
+            cpm_io_write(ports[p], (uint8_t)i);
+
+            fdc_test_check(
+                "Register readback",
+                cpm_io_read(ports[p]),
+                i);
+        }
+    }
+
+    fdc_test_report(
+        "B: Register readback",
+        start_count, start_errors);
+}
+
+static void fdc_test_drives(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    for (unsigned int i = 0; i < 256u; ++i) {
+
+        uint8_t expected =
+            i <= 1u ? FLP_ERR_OK : FLP_ERR_DRIVE;
+
+        cpm_io_write(FDCD, (uint8_t)i);
+
+        fdc_test_check(
+            "Drive retention",
+            cpm_io_read(FDCD), i);
+
+        fdc_test_check_result(
+            "Drive selection", expected);
+
+        fdc_test_execute(
+            "Drive READ", 0u, expected);
+
+        fdc_test_execute(
+            "Drive WRITE", 1u, expected);
+    }
+
+    fdc_test_report(
+        "C: Drive validation",
+        start_count, start_errors);
+}
+
+static void fdc_test_tracks(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    for (unsigned int i = 0; i < 256u; ++i) {
+
+        uint8_t expected =
+            i <= 76u ? FLP_ERR_OK : FLP_ERR_CHS;
+
+        cpm_io_write(FDCT, (uint8_t)i);
+
+        fdc_test_execute(
+            "Track READ", 0u, expected);
+
+        fdc_test_execute(
+            "Track WRITE", 1u, expected);
+    }
+
+    fdc_test_report(
+        "D: Track validation",
+        start_count, start_errors);
+}
+
+static void fdc_test_sectors(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    for (unsigned int i = 0; i < 256u; ++i) {
+
+        uint8_t expected =
+            (i >= 1u && i <= 26u)
+                ? FLP_ERR_OK
+                : FLP_ERR_CHS;
+
+        cpm_io_write(FDCS, (uint8_t)i);
+
+        fdc_test_execute(
+            "Sector READ", 0u, expected);
+
+        fdc_test_execute(
+            "Sector WRITE", 1u, expected);
+    }
+
+    fdc_test_report(
+        "E: Sector validation",
+        start_count, start_errors);
+}
+
+static void fdc_test_dma(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    for (uint32_t i = 0; i < 65536u; ++i) {
+
+        uint8_t expected =
+            i <= 0xFF80u
+                ? FLP_ERR_OK
+                : FLP_ERR_BUFFER;
+
+        fdc_test_set_dma((uint16_t)i);
+
+        fdc_test_check(
+            "DMA low",
+            cpm_io_read(DMAL),
+            i & 0xFFu);
+
+        fdc_test_check(
+            "DMA high",
+            cpm_io_read(DMAH),
+            i >> 8);
+
+        fdc_test_execute(
+            "DMA READ", 0u, expected);
+
+        fdc_test_execute(
+            "DMA WRITE", 1u, expected);
+    }
+
+    fdc_test_report(
+        "F: DMA validation",
+        start_count, start_errors);
+}
+
+static void fdc_test_commands(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    for (unsigned int i = 0; i < 256u; ++i) {
+
+        uint8_t expected =
+            i <= 1u
+                ? FLP_ERR_OK
+                : FLP_ERR_COMMAND;
+
+        fdc_test_execute(
+            "Command validation",
+            (uint8_t)i,
+            expected);
+
+        fdc_test_check(
+            "FDCOP readback",
+            cpm_io_read(FDCOP),
+            0xFFu);
+    }
+
+    fdc_test_report(
+        "G: Command validation",
+        start_count, start_errors);
+}
+
+static void fdc_test_priority(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    fdc_test_set_params(
+        0xFFu, 0xFFu, 0xFFu, 0xFFFFu);
+
+    fdc_test_execute(
+        "Priority COMMAND",
+        0xFFu, FLP_ERR_COMMAND);
+
+    fdc_test_execute(
+        "Priority DRIVE",
+        0u, FLP_ERR_DRIVE);
+
+    cpm_io_write(FDCD, 0u);
+
+    fdc_test_execute(
+        "Priority track CHS",
+        0u, FLP_ERR_CHS);
+
+    cpm_io_write(FDCT, 0u);
+
+    fdc_test_execute(
+        "Priority sector CHS",
+        0u, FLP_ERR_CHS);
+
+    cpm_io_write(FDCS, 1u);
+
+    fdc_test_execute(
+        "Priority BUFFER",
+        0u, FLP_ERR_BUFFER);
+
+    fdc_test_set_dma(0xFF80u);
+
+    fdc_test_execute(
+        "Priority OK",
+        0u, FLP_ERR_OK);
+
+    fdc_test_report(
+        "H: Error priority",
+        start_count, start_errors);
+}
+
+static void fdc_test_status_retention(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    //
+    // Generate a COMMAND error.
+    //
+
+    fdc_test_execute(
+        "Generate COMMAND error",
+        0xFFu, FLP_ERR_COMMAND);
+
+    //
+    // Repeated status reads must not clear errors.
+    //
+
+    for (unsigned int i = 0; i < 16u; ++i) {
+
+        fdc_test_check_result(
+            "Repeated status read",
+            FLP_ERR_COMMAND);
+    }
+
+    //
+    // FDCST writes must be ignored.
+    //
+
+    for (unsigned int i = 0; i < 256u; ++i) {
+
+        cpm_io_write(FDCST, (uint8_t)i);
+
+        fdc_test_check_result(
+            "Status write ignored",
+            FLP_ERR_COMMAND);
+    }
+
+    //
+    // Parameter writes must retain status.
+    //
+
+    static const uint8_t ports[] = {
+        FDCT, FDCS, DMAL, DMAH
+    };
+
+    for (unsigned int p = 0;
+         p < sizeof(ports) / sizeof(ports[0]);
+         ++p) {
+
+        for (unsigned int i = 0; i < 256u; ++i) {
+
+            cpm_io_write(ports[p], (uint8_t)i);
+
+            fdc_test_check_result(
+                "Parameter status retention",
+                FLP_ERR_COMMAND);
+        }
+    }
+
+    //
+    // Valid drive selection clears errors.
+    //
+
+    cpm_io_write(FDCD, 1u);
+
+    fdc_test_check_result(
+        "Valid drive clears error",
+        FLP_ERR_OK);
+
+    //
+    // Other invalid parameters still remain.
+    //
+
+    fdc_test_execute(
+        "Revalidate CHS",
+        0u, FLP_ERR_CHS);
+
+    cpm_io_write(FDCT, 76u);
+    cpm_io_write(FDCS, 26u);
+
+    fdc_test_check_result(
+        "CHS error retained",
+        FLP_ERR_CHS);
+
+    fdc_test_execute(
+        "Revalidate DMA",
+        0u, FLP_ERR_BUFFER);
+
+    fdc_test_set_dma(0xFF80u);
+
+    fdc_test_check_result(
+        "BUFFER error retained",
+        FLP_ERR_BUFFER);
+
+    fdc_test_execute(
+        "Recover by valid READ",
+        0u, FLP_ERR_OK);
+
+    fdc_test_execute(
+        "Valid WRITE",
+        1u, FLP_ERR_OK);
+
+    fdc_test_report(
+        "I: Status retention",
+        start_count, start_errors);
+}
+
+static void fdc_test_independence(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    //
+    // Prepare memory sentinels.
+    //
+
+    for (uint32_t i = 0; i < 65536u; ++i) {
+
+        mem[i] = (uint8_t)(i ^ (i >> 8));
+    }
+
+    for (unsigned int i = 0; i < 256u; ++i) {
+
+        io_test[i] = (uint8_t)(i ^ 0xFFu);
+    }
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE; ++i) {
+
+        io_shared[i] = (uint8_t)(0xA0u + i);
+    }
+
+    //
+    // Initialization must not affect other regions.
+    //
+
+    cpm_io_init();
+
+    //
+    // Valid READ/WRITE operations.
+    //
+
+    static const uint16_t dma_addresses[] = {
+        0x0000u,
+        0x0080u,
+        0x4000u,
+        0xE000u,
+        0xFF80u
+    };
+
+    for (unsigned int i = 0;
+         i < sizeof(dma_addresses) /
+             sizeof(dma_addresses[0]);
+         ++i) {
+
+        fdc_test_set_params(
+            1u, 76u, 26u, dma_addresses[i]);
+
+        fdc_test_execute(
+            "Independent READ",
+            0u, FLP_ERR_OK);
+
+        fdc_test_execute(
+            "Independent WRITE",
+            1u, FLP_ERR_OK);
+    }
+
+    //
+    // Invalid operations.
+    //
+
+    fdc_test_execute(
+        "Independent COMMAND error",
+        0xFFu, FLP_ERR_COMMAND);
+
+    cpm_io_write(FDCD, 0xFFu);
+
+    fdc_test_execute(
+        "Independent DRIVE error",
+        0u, FLP_ERR_DRIVE);
+
+    cpm_io_write(FDCD, 0u);
+    cpm_io_write(FDCT, 0xFFu);
+
+    fdc_test_execute(
+        "Independent CHS error",
+        0u, FLP_ERR_CHS);
+
+    cpm_io_write(FDCT, 0u);
+
+    fdc_test_set_dma(0xFFFFu);
+
+    fdc_test_execute(
+        "Independent BUFFER error",
+        0u, FLP_ERR_BUFFER);
+
+    //
+    // Verify all memory regions.
+    //
+
+    for (uint32_t i = 0; i < 65536u; ++i) {
+
+        fdc_test_check(
+            "Memory retention",
+            mem[i],
+            (uint8_t)(i ^ (i >> 8)));
+    }
+
+    for (unsigned int i = 0; i < 256u; ++i) {
+
+        fdc_test_check(
+            "io_test retention",
+            io_test[i],
+            (uint8_t)(i ^ 0xFFu));
+    }
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE; ++i) {
+
+        fdc_test_check(
+            "io_shared retention",
+            io_shared[i],
+            (uint8_t)(0xA0u + i));
+    }
+
+    io_shared_init();
+
+    fdc_test_report(
+        "J: Independence",
+        start_count, start_errors);
+}
+
+static void fdc_test_reset(void) {
+
+    unsigned int start_count = fdc_test_count;
+    unsigned int start_errors = fdc_test_errors;
+
+    cpm_io_init();
+
+    //
+    // Modify all FDC state.
+    //
+
+    fdc_test_set_params(
+        0xFFu, 76u, 26u, 0x1234u);
+
+    fdc_test_execute(
+        "Pre-reset error",
+        0u, FLP_ERR_DRIVE);
+
+    //
+    // Simulate FDC initialization on Z80 RESET.
+    //
+
+    cpm_io_init();
+
+    fdc_test_check(
+        "Reset FDCD", cpm_io_read(FDCD), 0u);
+
+    fdc_test_check(
+        "Reset FDCT", cpm_io_read(FDCT), 0u);
+
+    fdc_test_check(
+        "Reset FDCS", cpm_io_read(FDCS), 1u);
+
+    fdc_test_check(
+        "Reset DMAL", cpm_io_read(DMAL), 0x80u);
+
+    fdc_test_check(
+        "Reset DMAH", cpm_io_read(DMAH), 0u);
+
+    fdc_test_check(
+        "Reset FDCOP", cpm_io_read(FDCOP), 0xFFu);
+
+    fdc_test_check_result(
+        "Reset status",
+        FLP_ERR_OK);
+
+    fdc_test_execute(
+        "Post-reset READ",
+        0u, FLP_ERR_OK);
+
+    fdc_test_execute(
+        "Post-reset WRITE",
+        1u, FLP_ERR_OK);
+
+    fdc_test_report(
+        "K: Reset initialization",
+        start_count, start_errors);
+}
+
+int z80_test_main(void) {
+
+    z80_gpio_init();
+
+    stdio_init_all();
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 3-4: Virtual FDC unit test\n");
+    printf("Test mode: %u\n",
+           (unsigned)Z80_TEST_8_3_MODE);
+
+    //
+    // Core1 is not launched.
+    // Z80 remains in RESET.
+    //
+
+    fdc_test_count = 0u;
+    fdc_test_errors = 0u;
+
+    io_shared_init();
+
+    uint32_t start_us = time_us_32();
+
+    fdc_test_initial_values();
+    fdc_test_registers();
+    fdc_test_drives();
+    fdc_test_tracks();
+    fdc_test_sectors();
+    fdc_test_dma();
+    fdc_test_commands();
+    fdc_test_priority();
+    fdc_test_status_retention();
+    fdc_test_independence();
+    fdc_test_reset();
+
+    uint32_t elapsed_us =
+        (uint32_t)(time_us_32() - start_us);
+
+    //
+    // Restore FDC and shared registers.
+    //
+
+    cpm_io_init();
+    io_shared_init();
+
+    printf("\nTotal checks: %u\n",
+           fdc_test_count);
+
+    printf("Total errors: %u\n",
+           fdc_test_errors);
+
+    printf("Elapsed time: %" PRIu32 " us\n",
+           elapsed_us);
+
+    printf("MODE 16: %s\n",
+           fdc_test_errors == 0u
                ? "PASS" : "FAIL");
 
     while (true) {
