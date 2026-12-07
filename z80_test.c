@@ -6247,6 +6247,620 @@ int z80_test_main(void) {
     }
 }
 
+
+#elif Z80_TEST_8_3_MODE == 18
+
+//
+// CP/M Step 3-6:
+// Dual-core virtual USART test.
+//
+// Development stage 3-6-1:
+// Test control framework and initial state test.
+//
+
+#define CPM18_START_TIMEOUT_US     1000000u
+#define CPM18_PROGRESS_TIMEOUT_US  2000000u
+#define CPM18_GROUP_TIMEOUT_US    60000000u
+#define CPM18_STOP_TIMEOUT_US      1000000u
+
+//
+// Core1 execution state.
+//
+
+typedef enum {
+    CPM18_STATE_BOOTING = 0,
+    CPM18_STATE_IDLE,
+    CPM18_STATE_RUNNING,
+    CPM18_STATE_DONE,
+    CPM18_STATE_STOPPED
+} cpm18_state_t;
+
+//
+// Test command.
+//
+
+typedef enum {
+    CPM18_CMD_NONE = 0,
+    CPM18_CMD_TEST_A,
+    CPM18_CMD_STOP
+} cpm18_command_t;
+
+//
+// Test control registers.
+//
+// Core0 -> Core1
+//
+
+static atomic_uint cpm18_command;
+static atomic_uint cpm18_request;
+static atomic_uint cpm18_abort;
+
+//
+// Core1 -> Core0
+//
+
+static atomic_uint cpm18_state;
+static atomic_uint cpm18_ack;
+
+//
+// Core1 test result.
+//
+// Written by Core1.
+// Read by Core0 only after completion ACK.
+//
+
+typedef struct {
+    uint32_t checks;
+    uint32_t errors;
+} cpm18_result_t;
+
+static cpm18_result_t cpm18_result;
+
+
+// ============================================================
+// Test control helpers
+// ============================================================
+
+static void cpm18_set_state(cpm18_state_t state) {
+
+    atomic_store_explicit(
+        &cpm18_state,
+        (unsigned int)state,
+        memory_order_release);
+}
+
+static cpm18_state_t cpm18_get_state(void) {
+
+    return (cpm18_state_t)atomic_load_explicit(
+        &cpm18_state,
+        memory_order_acquire);
+}
+
+static bool cpm18_abort_requested(void) {
+
+    return atomic_load_explicit(
+        &cpm18_abort,
+        memory_order_relaxed) != 0u;
+}
+
+static void cpm18_request_abort(void) {
+
+    atomic_store_explicit(
+        &cpm18_abort,
+        1u,
+        memory_order_relaxed);
+}
+
+
+// ============================================================
+// Core1 test functions
+// ============================================================
+
+static void cpm18_core1_check(
+    unsigned int actual,
+    unsigned int expected) {
+
+    ++cpm18_result.checks;
+
+    if (actual != expected) {
+        ++cpm18_result.errors;
+    }
+}
+
+//
+// Group A: Initial device state.
+//
+
+static void cpm18_core1_test_a(void) {
+
+    cpm18_result.checks = 0u;
+    cpm18_result.errors = 0u;
+
+    //
+    // USART initial state.
+    //
+
+    cpm18_core1_check(
+        cpm_io_read(0x00u), 0x00u);
+
+    cpm18_core1_check(
+        cpm_io_read(0x01u), 0x00u);
+
+    //
+    // FDC initial state.
+    //
+
+    cpm18_core1_check(
+        cpm_io_read(0x0Au), 0x00u);
+
+    cpm18_core1_check(
+        cpm_io_read(0x0Bu), 0x00u);
+
+    cpm18_core1_check(
+        cpm_io_read(0x0Cu), 0x01u);
+
+    cpm18_core1_check(
+        cpm_io_read(0x0Du), 0xFFu);
+
+    cpm18_core1_check(
+        cpm_io_read(0x0Eu), 0x00u);
+
+    cpm18_core1_check(
+        cpm_io_read(0x0Fu), 0x80u);
+
+    cpm18_core1_check(
+        cpm_io_read(0x10u), 0x00u);
+
+    cpm18_core1_check(
+        cpm_io_get_last_error(), 0u);
+}
+
+
+// ============================================================
+// Core1 entry
+// ============================================================
+
+static void cpm18_core1_entry(void) {
+
+    unsigned int last_request = 0u;
+
+    //
+    // Initialize Core1-owned device state.
+    //
+
+    cpm_io_init();
+
+    cpm18_set_state(CPM18_STATE_IDLE);
+
+    while (true) {
+
+        //
+        // Emergency stop request.
+        //
+
+        if (cpm18_abort_requested()) {
+            break;
+        }
+
+        //
+        // Wait for a new request.
+        //
+
+        unsigned int request =
+            atomic_load_explicit(
+                &cpm18_request,
+                memory_order_acquire);
+
+        if (request == last_request) {
+
+            tight_loop_contents();
+            continue;
+        }
+
+        //
+        // The command is published by REQUEST.
+        //
+
+        cpm18_command_t command =
+            (cpm18_command_t)atomic_load_explicit(
+                &cpm18_command,
+                memory_order_relaxed);
+
+        if (command == CPM18_CMD_STOP) {
+            break;
+        }
+
+        cpm18_set_state(CPM18_STATE_RUNNING);
+
+        //
+        // Execute requested test.
+        //
+
+        switch (command) {
+
+        case CPM18_CMD_TEST_A:
+
+            cpm18_core1_test_a();
+            break;
+
+        default:
+
+            cpm18_result.checks = 0u;
+            cpm18_result.errors = 1u;
+            break;
+        }
+
+        last_request = request;
+
+        cpm18_set_state(CPM18_STATE_DONE);
+
+        //
+        // Publish test result.
+        //
+
+        atomic_store_explicit(
+            &cpm18_ack,
+            last_request,
+            memory_order_release);
+    }
+
+    //
+    // No further access to device state
+    // or test results after STOPPED.
+    //
+
+    cpm18_set_state(CPM18_STATE_STOPPED);
+
+    while (true) {
+        tight_loop_contents();
+    }
+}
+
+
+// ============================================================
+// Core0 test control
+// ============================================================
+
+static bool cpm18_control_init(void) {
+
+    atomic_init(
+        &cpm18_command, CPM18_CMD_NONE);
+
+    atomic_init(&cpm18_request, 0u);
+    atomic_init(&cpm18_abort, 0u);
+
+    atomic_init(
+        &cpm18_state, CPM18_STATE_BOOTING);
+
+    atomic_init(&cpm18_ack, 0u);
+
+    cpm18_result.checks = 0u;
+    cpm18_result.errors = 0u;
+
+    //
+    // Test management must not introduce
+    // hidden lock-based synchronization.
+    //
+
+    return
+        atomic_is_lock_free(&cpm18_command) &&
+        atomic_is_lock_free(&cpm18_request) &&
+        atomic_is_lock_free(&cpm18_abort) &&
+        atomic_is_lock_free(&cpm18_state) &&
+        atomic_is_lock_free(&cpm18_ack);
+}
+
+//
+// Wait for Core1 execution state.
+//
+
+static bool cpm18_wait_state(
+    cpm18_state_t expected,
+    uint32_t timeout_us) {
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        if (cpm18_get_state() == expected) {
+            return true;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us)
+            >= timeout_us) {
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+//
+// Publish a new command.
+//
+// The caller must confirm completion
+// of the previous request before issuing
+// another command.
+//
+
+static unsigned int cpm18_issue_command(
+    cpm18_command_t command) {
+
+    unsigned int request =
+        atomic_load_explicit(
+            &cpm18_request,
+            memory_order_relaxed) + 1u;
+
+    atomic_store_explicit(
+        &cpm18_command,
+        (unsigned int)command,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &cpm18_request,
+        request,
+        memory_order_release);
+
+    return request;
+}
+
+//
+// Wait for command completion.
+//
+
+static bool cpm18_wait_ack(
+    unsigned int request,
+    uint32_t timeout_us) {
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        unsigned int ack =
+            atomic_load_explicit(
+                &cpm18_ack,
+                memory_order_acquire);
+
+        if (ack == request) {
+            return true;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us)
+            >= timeout_us) {
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+
+// ============================================================
+// Group A: Initial state test
+// ============================================================
+
+static bool cpm18_test_a(void) {
+
+    unsigned int checks = 0u;
+    unsigned int errors = 0u;
+
+    //
+    // Check initial shared registers.
+    // Core1 is idle.
+    //
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE;
+         ++i) {
+
+        ++checks;
+
+        if (io_shared[i] != 0u) {
+
+            ++errors;
+
+            printf(
+                "FAIL: Initial shared[%02X]=%02X\n",
+                i,
+                (unsigned int)io_shared[i]);
+        }
+    }
+
+    //
+    // Execute initial device test on Core1.
+    //
+
+    unsigned int request =
+        cpm18_issue_command(CPM18_CMD_TEST_A);
+
+    if (!cpm18_wait_ack(
+            request,
+            CPM18_START_TIMEOUT_US)) {
+
+        printf("A: Core1 command timeout\n");
+
+        return false;
+    }
+
+    //
+    // Result is now available.
+    //
+
+    checks += cpm18_result.checks;
+    errors += cpm18_result.errors;
+
+    //
+    // Verify completion state.
+    //
+
+    ++checks;
+
+    if (cpm18_get_state() != CPM18_STATE_DONE) {
+
+        ++errors;
+
+        printf("FAIL: Core1 completion state\n");
+    }
+
+    //
+    // Verify that the initial reads
+    // did not change shared registers.
+    //
+
+    for (unsigned int i = 0;
+         i < IO_SHARED_SIZE;
+         ++i) {
+
+        ++checks;
+
+        if (io_shared[i] != 0u) {
+
+            ++errors;
+
+            printf(
+                "FAIL: Shared retention[%02X]=%02X\n",
+                i,
+                (unsigned int)io_shared[i]);
+        }
+    }
+
+    printf(
+        "A: Initial state: "
+        "checks=%u errors=%u %s\n",
+        checks,
+        errors,
+        errors == 0u ? "PASS" : "FAIL");
+
+    return errors == 0u;
+}
+
+
+// ============================================================
+// Core1 stop control
+// ============================================================
+
+static bool cpm18_stop_core1(bool normal) {
+
+    if (normal) {
+
+        cpm18_issue_command(CPM18_CMD_STOP);
+
+    } else {
+
+        cpm18_request_abort();
+    }
+
+    return cpm18_wait_state(
+        CPM18_STATE_STOPPED,
+        CPM18_STOP_TIMEOUT_US);
+}
+
+
+// ============================================================
+// MODE 18 main
+// ============================================================
+
+int z80_test_main(void) {
+
+    z80_gpio_init();
+
+    stdio_init_all();
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+
+    printf(
+        "CP/M Step 3-6: "
+        "Dual-core virtual USART test\n");
+
+    printf("Test mode: %u\n",
+           (unsigned int)Z80_TEST_8_3_MODE);
+
+    printf("Development stage: 3-6-1\n");
+
+    //
+    // Initialize shared registers
+    // before Core1 launch.
+    //
+
+    io_shared_init();
+
+    if (!cpm18_control_init()) {
+
+        printf("Atomic lock-free: FAIL\n");
+        printf("MODE 18 Stage 1: FAIL\n");
+
+        while (true) {
+            tight_loop_contents();
+        }
+    }
+
+    printf("Atomic lock-free: PASS\n");
+
+    //
+    // Launch test-specific Core1 entry.
+    //
+    // Do not launch normal Z80 bus processing.
+    //
+
+    multicore_launch_core1(cpm18_core1_entry);
+
+    bool pass = cpm18_wait_state(
+        CPM18_STATE_IDLE,
+        CPM18_START_TIMEOUT_US);
+
+    printf("Core1 startup: %s\n",
+           pass ? "PASS" : "FAIL");
+
+    //
+    // Execute group A.
+    //
+
+    if (pass) {
+
+        pass = cpm18_test_a();
+    }
+
+    //
+    // Stop Core1 test processing.
+    //
+
+    bool stopped = cpm18_stop_core1(pass);
+
+    printf("Core1 stop: %s\n",
+           stopped ? "PASS" : "FAIL");
+
+    if (stopped) {
+
+        //
+        // Core1 no longer accesses io_shared[].
+        //
+
+        io_shared_init();
+
+    } else {
+
+        printf(
+            "ERROR: Core1 quiescence "
+            "not confirmed\n");
+
+        printf(
+            "Shared registers "
+            "not reinitialized\n");
+    }
+
+    pass = pass && stopped;
+
+    printf("\nMODE 18 Stage 1: %s\n",
+           pass ? "PASS" : "FAIL");
+
+    while (true) {
+        tight_loop_contents();
+    }
+}
+
 #else
 
 int z80_test_main(void) {

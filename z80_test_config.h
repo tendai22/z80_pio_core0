@@ -21,10 +21,10 @@
 //     Excluded from final regression tests.
 // 16: CP/M Step 3-4: Virtual FDC unit test
 
-#define Z80_TEST_8_3_MODE 17
+#define Z80_TEST_8_3_MODE 18
 #define TEST_8_8_SUBTEST 1
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 17
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 18
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 
