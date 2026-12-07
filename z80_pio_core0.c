@@ -166,6 +166,17 @@ static bool test_cycle_detect_fault_injected = false;
 static bool test_waitgen_fault_injected = false;
 
 #endif
+#if Z80_TEST_8_3_MODE == 8 || Z80_TEST_8_3_MODE == 9
+
+//
+// Test 8-7-1:
+// Original GPIO snapshot before fault injection.
+//
+
+static uint32_t test_invalid_original_gpio = 0u;
+
+#endif
+
 //
 // Core1: Check RESET request.
 //
@@ -974,6 +985,38 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             return Z80_BUS_EXIT_RESET_REQUEST;
         }
         uint32_t pins = gpio_get_all();
+#if Z80_TEST_8_3_MODE == 8
+
+        //
+        // Test 8-7-1:
+        // Inject INVALID1 during a memory read.
+        //
+
+        if (z80_get_cycle(pins) == Z80_CYCLE_MEM_READ &&
+            z80_get_address(pins) == TEST_8_3_READ_ADDR &&
+            test_access_is_armed()) {
+
+            //
+            // Save the original GPIO snapshot.
+            //
+
+            test_invalid_original_gpio = pins;
+
+            //
+            // MEM_READ (5) -> INVALID1 (1).
+            //
+            // Force WR# Low in the software snapshot only.
+            //
+
+            pins &= ~(1u << PIN_WR);
+
+            TEST_SET();
+        }
+
+#endif
+#if Z80_TEST_8_3_MODE == 9
+    dispatch_cycle:
+#endif
         switch (z80_get_cycle(pins)) {
         //
         // Memory read
@@ -1257,7 +1300,57 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
 
                 tight_loop_contents();
             }
+#if Z80_TEST_8_3_MODE == 9
 
+            //
+            // Test 8-7-2:
+            // Inject INVALID0 during an I/O READ
+            // with WAIT# asserted.
+            //
+
+            if (port == TEST_8_5_READ_PORT &&
+                test_access_is_armed()) {
+
+                //
+                // Acquire a fresh GPIO snapshot after
+                // WAIT# has been asserted.
+                //
+
+                uint32_t original_gpio = gpio_get_all();
+
+                //
+                // Confirm the fault injection conditions.
+                //
+
+                if (z80_get_cycle(original_gpio) ==
+                        Z80_CYCLE_IO_READ &&
+                    z80_get_io_address(original_gpio) ==
+                        TEST_8_5_READ_PORT &&
+                    !(original_gpio & (1u << PIN_WAIT))) {
+
+                    //
+                    // Save the original GPIO snapshot.
+                    //
+
+                    test_invalid_original_gpio = original_gpio;
+
+                    //
+                    // IO_READ (4) -> INVALID0 (0).
+                    //
+                    // Force WR# Low in the software snapshot only.
+                    //
+
+                    pins = original_gpio & ~(1u << PIN_WR);
+
+                    //
+                    // Redispatch the modified GPIO snapshot.
+                    //
+
+                    goto dispatch_cycle;
+                }
+            }
+
+#endif
             //
             // Abort before executing I/O service.
             //
@@ -2023,19 +2116,41 @@ static bool test_wait_access_reached(void) {
     return true;
 }
 
+#if Z80_TEST_8_3_MODE == 8 || Z80_TEST_8_3_MODE == 9
+
 //
-// Check safe stopped state.
+// Wait for autonomous error stop.
+//
+
+static bool test_wait_error(void) {
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        if (z80_get_state() == Z80_STATE_ERROR) {
+            return true;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >=
+            TEST_8_3_TIMEOUT_US) {
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+#endif
+//
+// Check physical safe-stop conditions.
 //
 // Called by Core0 only.
 // Core1 must remain stopped during this check.
 //
 
-static bool test_check_stopped(void) {
-
-    if (z80_get_state() != Z80_STATE_STOPPED) {
-        printf("STOPPED check: state error\n");
-        return false;
-    }
+static bool test_check_safe_stop(void) {
 
     if (gpio_get(PIN_RESET)) {
         printf("STOPPED check: RESET# error\n");
@@ -2065,7 +2180,9 @@ static bool test_check_stopped(void) {
     // DATA bus must be SIO input.
     //
 
-    for (uint pin = PIN_D0; pin < PIN_D0 + 8u; pin++) {
+    for (uint pin = PIN_D0;
+         pin < PIN_D0 + 8u;
+         pin++) {
 
         if (gpio_get_function(pin) != GPIO_FUNC_SIO ||
             gpio_get_dir(pin)) {
@@ -2091,6 +2208,26 @@ static bool test_check_stopped(void) {
         return false;
     }
 
+    return true;
+}
+
+//
+// Check safe stopped state.
+//
+// Called by Core0 only.
+// Core1 must remain stopped during this check.
+//
+
+static bool test_check_stopped(void) {
+
+    if (z80_get_state() != Z80_STATE_STOPPED) {
+        printf("STOPPED check: state error\n");
+        return false;
+    }
+
+    if (!test_check_safe_stop()) {
+        return false;
+    }
     //
     // Confirm normal stop.
     //
@@ -2104,6 +2241,159 @@ static bool test_check_stopped(void) {
     }
 
     return true;
+}
+
+#endif
+
+#if Z80_TEST_8_3_MODE == 8 || Z80_TEST_8_3_MODE == 9
+
+static bool test_check_error_stopped(void) {
+
+    if (z80_get_state() != Z80_STATE_ERROR) {
+
+        printf("ERROR check: state error\n");
+        return false;
+    }
+
+    if (!test_check_safe_stop()) {
+        return false;
+    }
+
+    if (atomic_load_explicit(
+            &z80_error_code,
+            memory_order_relaxed) !=
+        Z80_ERR_INVALID_CYCLE) {
+
+        printf("ERROR check: error code\n");
+        return false;
+    }
+
+    return true;
+}
+
+#endif
+#if Z80_TEST_8_3_MODE == 8 || \
+    Z80_TEST_8_3_MODE == 9
+
+static bool test_check_invalid_cycle(void) {
+
+    uint32_t original_gpio =
+        test_invalid_original_gpio;
+
+    uint32_t error_gpio =
+        atomic_load_explicit(
+            &z80_error_gpio,
+            memory_order_relaxed);
+
+    uint32_t original_cycle =
+        z80_get_cycle(original_gpio);
+
+    uint32_t error_cycle =
+        z80_get_cycle(error_gpio);
+
+    printf("Original GPIO : %08" PRIX32 "\n",
+           original_gpio);
+
+    printf("Error GPIO    : %08" PRIX32 "\n",
+           error_gpio);
+
+    printf("Original cycle: %u\n",
+           (unsigned)original_cycle);
+
+    printf("Error cycle   : %u\n",
+           (unsigned)error_cycle);
+
+    printf("GPIO XOR      : %08" PRIX32 "\n",
+           original_gpio ^ error_gpio);
+
+    printf("Original WAIT#: %u\n",
+           (unsigned)((original_gpio >> PIN_WAIT) & 1u));
+
+    //
+    // Common check:
+    // Only the WR# bit must have changed.
+    //
+
+    if ((original_gpio ^ error_gpio) !=
+        (1u << PIN_WR)) {
+
+        return false;
+    }
+
+#if Z80_TEST_8_3_MODE == 8
+
+    uint16_t address =
+        z80_get_address(error_gpio);
+
+    printf("Error address : %04X\n",
+           (unsigned)address);
+
+    if (original_cycle != Z80_CYCLE_MEM_READ ||
+        error_cycle != Z80_CYCLE_INVALID1 ||
+        address != TEST_8_3_READ_ADDR ||
+        !(original_gpio & (1u << PIN_WAIT))) {
+
+        return false;
+    }
+
+#elif Z80_TEST_8_3_MODE == 9
+
+    uint8_t port =
+        z80_get_io_address(error_gpio);
+
+    printf("Error port    : %02X\n",
+           (unsigned)port);
+
+    if (original_cycle != Z80_CYCLE_IO_READ ||
+        error_cycle != Z80_CYCLE_INVALID0 ||
+        port != TEST_8_5_READ_PORT ||
+        (original_gpio & (1u << PIN_WAIT))) {
+
+        return false;
+    }
+
+#endif
+
+    return true;
+}
+
+#endif
+#if Z80_TEST_8_3_MODE == 8 || \
+    Z80_TEST_8_3_MODE == 9
+
+static bool test_check_error_retention(void) {
+
+#if Z80_TEST_8_3_MODE == 8
+
+    printf("MEM[4000]: %02X\n",
+           (unsigned)mem[0x4000u]);
+
+    printf("MEM[4002]: %02X\n",
+           (unsigned)mem[0x4002u]);
+
+    return mem[0x4000u] == 0x55u &&
+           mem[0x4002u] == 0xFFu;
+
+#elif Z80_TEST_8_3_MODE == 9
+
+    printf("IO[10]: %02X\n",
+           (unsigned)io_test[0x10u]);
+
+    printf("IO[11]: %02X\n",
+           (unsigned)io_test[0x11u]);
+
+    printf("MEM[4000]: %02X\n",
+           (unsigned)mem[0x4000u]);
+
+    printf("MEM[4001]: %02X\n",
+           (unsigned)mem[0x4001u]);
+
+    return io_test[0x10u] == 0x55u &&
+           io_test[0x11u] == 0xAAu &&
+           mem[0x4000u] == 0xFFu &&
+           mem[0x4001u] == 0x55u;
+
+#endif
 }
 
 #endif
@@ -2170,8 +2460,248 @@ int main(void) {
     }
 }
 
+#elif Z80_TEST_8_3_MODE == 8 || Z80_TEST_8_3_MODE == 9
+
+#if Z80_TEST_8_3_MODE == 8
+
+#define TEST_8_7_NAME "Test 8-7-1"
+#define TEST_8_7_ERROR "INVALID1"
+
+#else
+
+#define TEST_8_7_NAME "Test 8-7-2"
+#define TEST_8_7_ERROR "INVALID0"
+
 #endif
-#if Z80_TEST_8_3_MODE != 0
+
+int main(void) {
+
+    z80_gpio_init();
+
+    stdio_init_all();
+
+    sleep_ms(1000);
+
+    printf("\n------ rp2350 start ------\n");
+    printf(TEST_8_7_NAME ": " TEST_8_7_ERROR " safe stop\n");
+
+    printf("Test mode: %u\n", (unsigned)Z80_TEST_8_3_MODE);
+
+    z80_pio_init();
+    z80_mem_init();
+
+    //
+    // Start Core1.
+    //
+
+    multicore_launch_core1(z80_core1_entry);
+
+    //
+    // Wait for autonomous error stop.
+    // Do not issue a RESET request.
+    //
+
+    printf("Waiting for autonomous error stop\n");
+
+    if (!test_wait_error()) {
+
+        printf("ERROR wait: TIMEOUT\n");
+        goto fail;
+    }
+
+    printf("ERROR state: reached\n");
+
+    //
+    // Confirm autonomous stop.
+    //
+
+    if (z80_reset_requested() ||
+        z80_restart_requested()) {
+
+        printf("Autonomous stop: FAIL\n");
+        goto fail;
+    }
+
+    printf("Autonomous stop: PASS\n");
+
+    //
+    // Confirm physical safe stop.
+    //
+
+    if (!test_check_error_stopped()) {
+
+        printf("Error stopped state: FAIL\n");
+        goto fail;
+    }
+
+    printf("Error stopped state: OK\n");
+
+    //
+    // Confirm saved invalid bus cycle.
+    //
+
+    if (!test_check_invalid_cycle()) {
+
+        printf(TEST_8_7_ERROR " detection: FAIL\n");
+        goto fail;
+    }
+
+    printf(TEST_8_7_ERROR " detection: PASS\n");
+    //
+    // Confirm memory and I/O retention.
+    //
+
+    if (!test_check_error_retention()) {
+
+        printf("Retention check: FAIL\n");
+        goto fail;
+    }
+
+    printf("Retention check: PASS\n");
+    //
+    // Save error information.
+    //
+
+    uint32_t saved_error_gpio =
+        atomic_load_explicit(
+            &z80_error_gpio,
+            memory_order_relaxed);
+
+    //
+    // Long ERROR hold test.
+    //
+
+    printf("Long ERROR hold test: start\n");
+
+    printf("Hold time: %u ms\n",
+           (unsigned)TEST_8_3_STOP_HOLD_MS);
+
+    uint32_t gpio_before = gpio_get_all();
+
+    sleep_ms(TEST_8_3_STOP_HOLD_MS);
+
+    uint32_t gpio_after = gpio_get_all();
+
+    printf("GPIO before hold: %08" PRIX32 "\n",
+           gpio_before);
+
+    printf("GPIO after hold : %08" PRIX32 "\n",
+           gpio_after);
+
+    printf("PIO0 CTRL: %08" PRIX32 "\n",
+           (uint32_t)pio0->ctrl);
+
+    printf("PIO1 CTRL: %08" PRIX32 "\n",
+           (uint32_t)pio1->ctrl);
+
+    if (!test_check_error_stopped()) {
+
+        printf("Long ERROR hold test: FAIL\n");
+        goto fail;
+    }
+
+    if (z80_reset_requested() ||
+        z80_restart_requested() ||
+        atomic_load_explicit(
+            &z80_error_gpio,
+            memory_order_relaxed) !=
+            saved_error_gpio) {
+
+        printf("Long ERROR hold test: FAIL\n");
+        goto fail;
+    }
+
+    printf("Long ERROR hold test: PASS\n");
+
+    //
+    // Restart must be rejected in ERROR state.
+    //
+
+    printf("Restart rejection test: start\n");
+
+    if (z80_request_restart()) {
+
+        printf("Restart rejection test: FAIL\n");
+        goto fail;
+    }
+
+    //
+    // Confirm that the restart request was not
+    // published and ERROR state is retained.
+    //
+
+    if (z80_restart_requested() ||
+        z80_reset_requested() ||
+        !test_check_error_stopped()) {
+
+        printf("Restart rejection test: FAIL\n");
+        goto fail;
+    }
+
+    if (atomic_load_explicit(
+            &z80_error_gpio,
+            memory_order_relaxed) !=
+        saved_error_gpio) {
+
+        printf("Error information retention: FAIL\n");
+        goto fail;
+    }
+
+    printf("Restart rejection test: PASS\n");
+    printf("Error information retention: PASS\n");
+
+    //
+    // Final retention check.
+    //
+
+    if (!test_check_error_retention()) {
+
+        printf("Final retention check: FAIL\n");
+        goto fail;
+    }
+
+    printf("Final retention check: PASS\n");
+
+    printf(TEST_8_7_NAME ": PASS\n");
+
+    while (true) {
+        tight_loop_contents();
+    }
+
+fail:
+
+    //
+    // Emergency stop request on test failure only.
+    //
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_release);
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        true,
+        memory_order_release);
+
+    printf(TEST_8_7_NAME ": FAIL\n");
+
+    printf("State: %u\n",
+           (unsigned)z80_get_state());
+
+    printf("Error: %u\n",
+           (unsigned)atomic_load_explicit(
+               &z80_error_code,
+               memory_order_relaxed));
+
+    printf("GPIO : %08" PRIX32 "\n",
+           gpio_get_all());
+
+    while (true) {
+        tight_loop_contents();
+    }
+}
+#else
 
 int main(void) {
     z80_gpio_init();
@@ -2748,7 +3278,7 @@ int main(void) {
 
     printf("I/O WRITE abort: PASS\n");
 #elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5 || \
-      Z80_TEST_8_3_MODE == 6 || Z80_TEST_8_3_MODE == 7
+    Z80_TEST_8_3_MODE == 6 || Z80_TEST_8_3_MODE == 7
 
     printf("IO[10]: %02X\n",
            (unsigned)io_test[0x10u]);

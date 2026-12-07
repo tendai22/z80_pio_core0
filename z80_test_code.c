@@ -195,7 +195,7 @@ void z80_test_code(void) {
     memset(io_test, 0x00, sizeof(io_test));
     LOAD_TEST_CODE(test6_3_program);
 #endif
-#if Z80_TEST_8_3_MODE == 1
+#if Z80_TEST_8_3_MODE == 1 || Z80_TEST_8_3_MODE == 8
     LOAD_TEST_CODE(test8_3_read_program);
     mem[0x4000u] = 0x55u;
     mem[0x4002u] = 0xFFu;
@@ -210,7 +210,8 @@ void z80_test_code(void) {
     io_test[0x11u] = 0xFFu;
     mem[0x4000u] = 0xFFu;
 #elif Z80_TEST_8_3_MODE == 4 || Z80_TEST_8_3_MODE == 5 || \
-      Z80_TEST_8_3_MODE == 6 || Z80_TEST_8_3_MODE == 7
+      Z80_TEST_8_3_MODE == 6 || Z80_TEST_8_3_MODE == 7 || \
+      Z80_TEST_8_3_MODE == 9
 
     //
     // Test 8-5:

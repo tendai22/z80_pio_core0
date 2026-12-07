@@ -12,7 +12,7 @@
 // 6: Test 8-6-3：CYCLE_DETECT RX FIFO EMPTY
 // 7: Test 8-6-4：WAITGEN TX FIFO FULL
 
-#define Z80_TEST_8_3_MODE 7
+#define Z80_TEST_8_3_MODE 9
 
 
 //
