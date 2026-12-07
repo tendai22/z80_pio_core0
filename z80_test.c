@@ -35,6 +35,37 @@ atomic_bool test_access_reached = false;
 
 #endif
 
+#if Z80_TEST_8_3_MODE == 5
+
+//
+// Core1 only:
+// TX FIFO fault injection completed.
+//
+
+static bool test_data_out_fault_injected = false;
+
+#endif
+#if Z80_TEST_8_3_MODE == 6
+
+//
+// Core1 only:
+// RX FIFO fault injection completed.
+//
+
+static bool test_cycle_detect_fault_injected = false;
+
+#endif
+#if Z80_TEST_8_3_MODE == 7
+
+//
+// Core1 only:
+// WAITGEN TX FIFO fault injection completed.
+//
+
+static bool test_waitgen_fault_injected = false;
+
+#endif
+
 #if Z80_TEST_8_3_MODE == 10
 //
 // Test 8-8 timing statistics.
@@ -49,10 +80,10 @@ typedef struct {
 #endif
 
 //
-// Core1: Common access abort test functions
+// Common test access control
 //
 
-#if Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 4
+#if Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 7
 
 static inline bool test_access_is_armed(void) {
     return atomic_load_explicit(
@@ -60,12 +91,13 @@ static inline bool test_access_is_armed(void) {
         memory_order_acquire);
 }
 
+#endif
+
 //
-// Suspend bus access processing
-// until RESET is requested.
+// Common access abort test
 //
-// TEST pin remains High during this wait.
-//
+
+#if Z80_TEST_8_3_MODE >= 1 && Z80_TEST_8_3_MODE <= 4
 
 static void
 __time_critical_func(test_access_wait_reset)(void) {
@@ -85,6 +117,299 @@ __time_critical_func(test_access_wait_reset)(void) {
 
 #endif
 
+#if Z80_TEST_8_3_MODE == 5
+
+//
+// Test 8-6-2:
+// Stop SM_DATA_OUT and fill its TX FIFO.
+//
+// Called by Core1 only.
+//
+// Preconditions:
+//   Z80 is held in an I/O READ cycle by WAIT#.
+//
+
+static bool __time_critical_func(test_data_out_fifo_full)(void) {
+    //
+    // Stop SM_DATA_OUT only.
+    //
+    pio_sm_set_enabled(pio0, SM_DATA_OUT, false);
+    //
+    // Fill TX FIFO with dummy data.
+    //
+    // Maximum FIFO depth is 8 words.
+    //
+    for (uint i = 0; i < 8u; i++) {
+        if (z80_reset_requested()) {
+            return false;
+        }
+        if (pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT)) {
+            break;
+        }
+        pio_sm_put(pio0, SM_DATA_OUT, 0x00u);
+    }
+
+    //
+    // Confirm TX FIFO FULL.
+    //
+
+    if (!pio_sm_is_tx_fifo_full(pio0, SM_DATA_OUT)) {
+        return false;
+    }
+    test_data_out_fault_injected = true;
+    return true;
+}
+
+//
+// Inject DATA_OUT TX FIFO FULL.
+//
+
+bool __time_critical_func(z80_test_data_out_inject)(
+    uint8_t port) {
+
+    if (port != TEST_8_5_READ_PORT ||
+        !test_access_is_armed()) {
+
+        return true;
+    }
+
+    return test_data_out_fifo_full();
+}
+
+//
+// Notify Core0 when the actual TX FIFO wait
+// loop has been reached.
+//
+
+void __time_critical_func(z80_test_data_out_wait)(void) {
+
+    if (test_data_out_fault_injected) {
+
+        test_data_out_fault_injected = false;
+
+        TEST_SET();
+
+        atomic_store_explicit(
+            &test_access_reached,
+            true,
+            memory_order_release);
+    }
+}
+
+#endif
+#if Z80_TEST_8_3_MODE == 6
+
+// static bool test_cycle_detect_fault_injected = false;
+
+static bool __time_critical_func(test_cycle_detect_fifo_empty)(void) {
+
+    //
+    // Stop SM_CYCLE_DETECT only.
+    //
+
+    pio_sm_set_enabled(pio1, SM_CYCLE_DETECT, false);
+
+    //
+    // Drain RX FIFO.
+    //
+
+    for (uint i = 0; i < 8u; i++) {
+
+        if (z80_reset_requested()) {
+            return false;
+        }
+
+        if (pio_sm_is_rx_fifo_empty(
+                pio1, SM_CYCLE_DETECT)) {
+            break;
+        }
+
+        (void)pio_sm_get(pio1, SM_CYCLE_DETECT);
+    }
+
+    //
+    // Confirm RX FIFO EMPTY.
+    //
+
+    if (!pio_sm_is_rx_fifo_empty(
+            pio1, SM_CYCLE_DETECT)) {
+        return false;
+    }
+
+    test_cycle_detect_fault_injected = true;
+
+    return true;
+}
+
+//
+// Inject CYCLE_DETECT RX FIFO EMPTY.
+//
+
+bool __time_critical_func(z80_test_cycle_detect_inject)(
+    uint8_t port) {
+
+    if (port != TEST_8_5_READ_PORT ||
+        !test_access_is_armed()) {
+
+        return true;
+    }
+
+    return test_cycle_detect_fifo_empty();
+}
+
+//
+// Notify Core0 when the actual RX FIFO wait
+// loop has been reached.
+//
+
+void __time_critical_func(z80_test_cycle_detect_wait)(void) {
+
+    if (test_cycle_detect_fault_injected) {
+
+        test_cycle_detect_fault_injected = false;
+
+        TEST_SET();
+
+        atomic_store_explicit(
+            &test_access_reached,
+            true,
+            memory_order_release);
+    }
+}
+
+#endif
+#if Z80_TEST_8_3_MODE == 7
+
+//
+// Test 8-6-4:
+// Stop SM_WAITGEN and fill its TX FIFO.
+//
+// Called by Core1 only.
+//
+// Preconditions:
+//   Z80 is held in an I/O READ cycle by WAIT#.
+//   Read data has already been supplied.
+//   SM_WAITGEN is stalled at pull block.
+//
+
+static bool __time_critical_func(test_waitgen_fifo_full)(void) {
+
+    if (z80_reset_requested()) {
+        return false;
+    }
+
+    //
+    // Confirm WAIT# assertion.
+    //
+
+    if (gpio_get(PIN_WAIT)) {
+        return false;
+    }
+
+    //
+    // Confirm WAITGEN is waiting for a release token.
+    //
+
+    if (pio_sm_get_pc(pio1, SM_WAITGEN) !=
+        off_waitgen + 3u) {
+
+        return false;
+    }
+
+    if (!pio_sm_is_tx_fifo_empty(
+            pio1, SM_WAITGEN)) {
+
+        return false;
+    }
+
+    //
+    // Stop SM_WAITGEN only.
+    //
+
+    pio_sm_set_enabled(
+        pio1, SM_WAITGEN, false);
+
+    //
+    // Fill TX FIFO with dummy data.
+    //
+    // Maximum FIFO depth is 8 words.
+    //
+
+    for (uint i = 0; i < 8u; i++) {
+
+        if (z80_reset_requested()) {
+            return false;
+        }
+
+        if (pio_sm_is_tx_fifo_full(
+                pio1, SM_WAITGEN)) {
+            break;
+        }
+
+        pio_sm_put(
+            pio1, SM_WAITGEN, 0x00u);
+    }
+
+    //
+    // Confirm TX FIFO FULL.
+    //
+
+    if (!pio_sm_is_tx_fifo_full(
+            pio1, SM_WAITGEN)) {
+
+        return false;
+    }
+
+    //
+    // Confirm WAIT# is still asserted.
+    //
+
+    if (gpio_get(PIN_WAIT)) {
+        return false;
+    }
+
+    test_waitgen_fault_injected = true;
+
+    return true;
+}
+
+//
+// Inject WAITGEN TX FIFO FULL.
+//
+
+bool __time_critical_func(z80_test_waitgen_inject)(
+    uint8_t port) {
+
+    if (port != TEST_8_5_READ_PORT ||
+        !test_access_is_armed()) {
+
+        return true;
+    }
+
+    return test_waitgen_fifo_full();
+}
+
+//
+// Notify Core0 when the actual TX FIFO wait
+// loop has been reached.
+//
+
+void __time_critical_func(z80_test_waitgen_wait)(void) {
+
+    if (test_waitgen_fault_injected) {
+
+        test_waitgen_fault_injected = false;
+
+        TEST_SET();
+
+        atomic_store_explicit(
+            &test_access_reached,
+            true,
+            memory_order_release);
+    }
+}
+
+#endif
 //
 // MODE=1: Memory READ abort
 //

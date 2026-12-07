@@ -99,5 +99,92 @@ bool z80_test_io_read(uint8_t port);
 #define Z80_TEST_HOOK_IO_READ(port) ((void)0)
 
 #endif
+//
+// MODE=5: DATA_OUT TX FIFO FULL
+//
+
+#if Z80_TEST_8_3_MODE == 5
+
+bool z80_test_data_out_inject(uint8_t port);
+void z80_test_data_out_wait(void);
+
+#define Z80_TEST_HOOK_DATA_OUT_INJECT(port)          \
+    do {                                            \
+        if (!z80_test_data_out_inject(port)) {       \
+            TEST_CLR();                             \
+            if (z80_reset_requested()) {            \
+                return Z80_BUS_EXIT_RESET_REQUEST;  \
+            }                                       \
+            return Z80_BUS_EXIT_INTERNAL_ERROR;     \
+        }                                           \
+    } while (0)
+
+#define Z80_TEST_HOOK_DATA_OUT_WAIT()                \
+    z80_test_data_out_wait()
+
+#else
+
+#define Z80_TEST_HOOK_DATA_OUT_INJECT(port) ((void)0)
+#define Z80_TEST_HOOK_DATA_OUT_WAIT()       ((void)0)
+
+#endif
+//
+// MODE=6: CYCLE_DETECT RX FIFO EMPTY
+//
+
+#if Z80_TEST_8_3_MODE == 6
+
+bool z80_test_cycle_detect_inject(uint8_t port);
+void z80_test_cycle_detect_wait(void);
+
+#define Z80_TEST_HOOK_CYCLE_DETECT_INJECT(port)      \
+    do {                                           \
+        if (!z80_test_cycle_detect_inject(port)) {  \
+            TEST_CLR();                            \
+            if (z80_reset_requested()) {           \
+                return Z80_BUS_EXIT_RESET_REQUEST; \
+            }                                      \
+            return Z80_BUS_EXIT_INTERNAL_ERROR;    \
+        }                                          \
+    } while (0)
+
+#define Z80_TEST_HOOK_CYCLE_DETECT_WAIT()            \
+    z80_test_cycle_detect_wait()
+
+#else
+
+#define Z80_TEST_HOOK_CYCLE_DETECT_INJECT(port) ((void)0)
+#define Z80_TEST_HOOK_CYCLE_DETECT_WAIT()       ((void)0)
+
+#endif
+//
+// MODE=7: WAITGEN TX FIFO FULL
+//
+
+#if Z80_TEST_8_3_MODE == 7
+
+bool z80_test_waitgen_inject(uint8_t port);
+void z80_test_waitgen_wait(void);
+
+#define Z80_TEST_HOOK_WAITGEN_INJECT(port)           \
+    do {                                            \
+        if (!z80_test_waitgen_inject(port)) {        \
+            TEST_CLR();                             \
+            if (z80_reset_requested()) {            \
+                return Z80_BUS_EXIT_RESET_REQUEST;  \
+            }                                       \
+            return Z80_BUS_EXIT_INTERNAL_ERROR;     \
+        }                                           \
+    } while (0)
+
+#define Z80_TEST_HOOK_WAITGEN_WAIT()                 \
+    z80_test_waitgen_wait()
+
+#else
+
+#define Z80_TEST_HOOK_WAITGEN_INJECT(port) ((void)0)
+#define Z80_TEST_HOOK_WAITGEN_WAIT()       ((void)0)
+
+#endif
 
 #endif // Z80_TEST_H
