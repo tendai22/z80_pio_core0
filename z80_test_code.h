@@ -14,8 +14,8 @@
 // 8: Test 8-7-1：INVALID1 autonomous safe stop
 // 9: Test 8-7-2：INVALID0 autonomous safe stop
 // 10: Test 8-8：Repeated stop/restart
-#define Z80_TEST_8_3_MODE 10
-#define TEST_8_8_SUBTEST 3
+#define Z80_TEST_8_3_MODE 0
+#define TEST_8_8_SUBTEST 1
 
 #if Z80_TEST_8_3_MODE == 10
 
