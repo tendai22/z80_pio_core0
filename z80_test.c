@@ -6245,12 +6245,14 @@ int z80_test_main(void) {
 // CP/M Step 3-6:
 // Dual-core virtual USART test.
 //
-// Development stage 3-6-4:
+// Development stage 3-6-5:
 // Test control framework,
 // initial state test,
 // basic TX/RX tests,
 // continuous TX/RX and full-duplex stress tests,
-// random delay stress tests.
+// random delay stress tests,
+// deterministic long-hold tests,
+// invalid access and intermediate-state tests.
 //
 
 #define CPM18_START_TIMEOUT_US 1000000u
@@ -6280,6 +6282,15 @@ int z80_test_main(void) {
 
 #define CPM18_STATUS_DELAY_SEED 0x31415926u
 
+#define CPM18_HOLD_REPEAT       10u
+#define CPM18_HOLD_CHECK_US     10u
+
+#define CPM18_IO_TIMEOUT_US     1000000u
+
+#define CPM18_TEST_DATA_1       0xA5u
+#define CPM18_TEST_DATA_2       0x5Au
+#define CPM18_TEST_DATA_3       0xC3u
+
 //
 // Core1 execution state.
 //
@@ -6305,8 +6316,29 @@ typedef enum {
     CPM18_CMD_TEST_E,
     CPM18_CMD_TEST_F,
     CPM18_CMD_TEST_G,
+
+    //
+    // Direct I/O operations for groups H/I.
+    //
+
+    CPM18_CMD_READ_STATUS,
+    CPM18_CMD_READ_DATA,
+    CPM18_CMD_WRITE_DATA,
+
     CPM18_CMD_STOP
 } cpm18_command_t;
+
+//
+// Hold test type.
+//
+
+typedef enum {
+    CPM18_HOLD_TX_GRANT = 0,
+    CPM18_HOLD_TX_PENDING,
+    CPM18_HOLD_RX_READY,
+    CPM18_HOLD_RX_ACK
+
+} cpm18_hold_type_t;
 
 //
 // Test control registers.
@@ -6324,6 +6356,25 @@ static atomic_uint cpm18_abort;
 
 static atomic_uint cpm18_state;
 static atomic_uint cpm18_ack;
+
+//
+// Direct I/O command parameters.
+//
+// Written by Core0 before REQUEST.
+// Read by Core1 after acquiring REQUEST.
+//
+
+static uint8_t cpm18_io_write_data;
+
+//
+// Direct I/O command result.
+//
+// Written by Core1 before ACK.
+// Read by Core0 after acquiring ACK.
+//
+
+static uint8_t cpm18_io_read_data;
+
 
 //
 // Core1 test result.
@@ -6345,6 +6396,7 @@ typedef struct {
 } cpm18_result_t;
 
 static cpm18_result_t cpm18_result;
+
 
 //
 // Transfer data pattern.
@@ -6373,6 +6425,23 @@ typedef struct {
     uint64_t total_us;
 
 } cpm18_delay_t;
+
+//
+// Deterministic protocol test statistics.
+//
+
+typedef struct {
+    uint32_t checks;
+    uint32_t errors;
+    uint32_t cases;
+    uint32_t hold_samples;
+    uint32_t io_operations;
+
+    uint64_t total_hold_us;
+
+} cpm18_hi_stats_t;
+
+static cpm18_hi_stats_t cpm18_hi_stats;
 
 //
 // Transfer configuration.
@@ -6490,6 +6559,846 @@ static void cpm18_request_abort(void) {
         &cpm18_abort,
         1u,
         memory_order_relaxed);
+}
+
+//
+// Check final USART handshake state.
+//
+// Call while Core1 is quiescent.
+//
+
+static bool cpm18_usart_is_idle(void) {
+
+    return IO_VOLATILE(PUTCH_TRIGGER) == 0u &&
+           IO_VOLATILE(PUTCH_TXREADY) == 0u &&
+           IO_VOLATILE(GETCH_ACK) == 0u &&
+           IO_VOLATILE(GETCH_RXREADY) == 0u;
+}
+
+//
+// Check an expected value.
+//
+
+static bool cpm18_hi_check(
+    const char *name,
+    uint32_t actual,
+    uint32_t expected) {
+
+    ++cpm18_hi_stats.checks;
+
+    if (actual == expected) {
+        return true;
+    }
+
+    ++cpm18_hi_stats.errors;
+
+    printf(
+        "ERROR: %s actual=%08" PRIX32
+        " expected=%08" PRIX32 "\n",
+        name,
+        actual,
+        expected);
+
+    return false;
+}
+
+//
+// Verify idle state.
+//
+
+static bool cpm18_hi_check_idle(void) {
+
+    return cpm18_hi_check(
+        "USART idle",
+        cpm18_usart_is_idle() ? 1u : 0u,
+        1u);
+}
+
+
+//
+// Verify TX shared-register state.
+//
+
+static bool cpm18_hi_check_tx(
+    uint8_t ready,
+    uint8_t trigger,
+    uint8_t data) {
+
+    return
+        cpm18_hi_check(
+            "PUTCH_TXREADY",
+            IO_VOLATILE(PUTCH_TXREADY),
+            ready) &&
+
+        cpm18_hi_check(
+            "PUTCH_TRIGGER",
+            IO_VOLATILE(PUTCH_TRIGGER),
+            trigger) &&
+
+        cpm18_hi_check(
+            "PUTCH_DATA",
+            IO_VOLATILE(PUTCH_DATA),
+            data);
+}
+
+
+//
+// Verify RX shared-register state.
+//
+
+static bool cpm18_hi_check_rx(
+    uint8_t ready,
+    uint8_t ack,
+    uint8_t data) {
+
+    return
+        cpm18_hi_check(
+            "GETCH_RXREADY",
+            IO_VOLATILE(GETCH_RXREADY),
+            ready) &&
+
+        cpm18_hi_check(
+            "GETCH_ACK",
+            IO_VOLATILE(GETCH_ACK),
+            ack) &&
+
+        cpm18_hi_check(
+            "GETCH_DATA",
+            IO_VOLATILE(GETCH_DATA),
+            data);
+}
+
+//
+// Publish an RX byte.
+//
+
+static bool cpm18_hi_rx_publish(
+    uint8_t data) {
+
+    if (!cpm18_hi_check(
+            "RX publish: RXREADY",
+            IO_VOLATILE(GETCH_RXREADY),
+            0u) ||
+
+        !cpm18_hi_check(
+            "RX publish: ACK",
+            IO_VOLATILE(GETCH_ACK),
+            0u)) {
+
+        return false;
+    }
+
+    IO_VOLATILE(GETCH_DATA) = data;
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_RXREADY) = 1u;
+
+    return true;
+}
+
+
+//
+// Complete an acknowledged RX byte.
+//
+
+static bool cpm18_hi_rx_complete(
+    uint8_t expected) {
+
+    __dmb();
+
+    if (!cpm18_hi_check_rx(
+            1u, 1u, expected)) {
+
+        return false;
+    }
+
+    IO_VOLATILE(GETCH_RXREADY) = 0u;
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_ACK) = 0u;
+
+    return true;
+}
+
+
+
+
+//
+// Wait for command completion.
+//
+
+static bool cpm18_wait_ack(
+    unsigned int request,
+    uint32_t timeout_us) {
+
+    uint32_t start_us = time_us_32();
+
+    while (true) {
+
+        unsigned int ack =
+            atomic_load_explicit(
+                &cpm18_ack,
+                memory_order_acquire);
+
+        if (ack == request) {
+            return true;
+        }
+
+        if ((uint32_t)(time_us_32() - start_us) >= timeout_us) {
+
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+
+//
+// Execute one direct I/O operation on Core1.
+//
+//
+// Publish a new command.
+//
+// The caller must confirm completion
+// of the previous request before issuing
+// another command.
+//
+
+static unsigned int cpm18_issue_command(
+    cpm18_command_t command) {
+
+    unsigned int request =
+        atomic_load_explicit(
+            &cpm18_request,
+            memory_order_relaxed) +
+        1u;
+
+    atomic_store_explicit(
+        &cpm18_command,
+        (unsigned int)command,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &cpm18_request,
+        request,
+        memory_order_release);
+
+    return request;
+}
+
+
+static bool cpm18_hi_io(
+    cpm18_command_t command,
+    uint8_t write_data,
+    uint8_t *read_data) {
+
+    cpm18_state_t state =
+        cpm18_get_state();
+
+    if (state != CPM18_STATE_IDLE &&
+        state != CPM18_STATE_DONE) {
+
+        ++cpm18_hi_stats.errors;
+
+        cpm18_request_abort();
+
+        printf("ERROR: Core1 not ready\n");
+
+        return false;
+    }
+
+    //
+    // Publish command parameters.
+    //
+
+    cpm18_io_write_data = write_data;
+
+    unsigned int request =
+        cpm18_issue_command(command);
+
+    //
+    // Wait for command completion.
+    //
+
+    if (!cpm18_wait_ack(
+            request,
+            CPM18_IO_TIMEOUT_US)) {
+
+        ++cpm18_hi_stats.errors;
+
+        cpm18_request_abort();
+
+        printf("ERROR: Direct I/O timeout\n");
+
+        return false;
+    }
+
+    ++cpm18_hi_stats.io_operations;
+
+    if (!cpm18_hi_check(
+            "Core1 completion",
+            cpm18_get_state(),
+            CPM18_STATE_DONE)) {
+
+        return false;
+    }
+
+    if (!cpm18_hi_check(
+            "Core1 command errors",
+            cpm18_result.errors,
+            0u)) {
+
+        return false;
+    }
+
+    //
+    // Read result only after acquiring ACK.
+    //
+
+    if (read_data != NULL) {
+
+        *read_data =
+            cpm18_io_read_data;
+    }
+
+    return true;
+}
+
+//
+// Read STATUS and verify the complete byte.
+//
+
+static bool cpm18_hi_status(
+    uint8_t expected) {
+
+    uint8_t actual;
+
+    if (!cpm18_hi_io(
+            CPM18_CMD_READ_STATUS,
+            0u,
+            &actual)) {
+
+        return false;
+    }
+
+    return cpm18_hi_check(
+        "USART STATUS",
+        actual,
+        expected);
+}
+
+
+//
+// Read DATA and verify the received byte.
+//
+
+static bool cpm18_hi_read(
+    uint8_t expected) {
+
+    uint8_t actual;
+
+    if (!cpm18_hi_io(
+            CPM18_CMD_READ_DATA,
+            0u,
+            &actual)) {
+
+        return false;
+    }
+
+    return cpm18_hi_check(
+        "USART DATA IN",
+        actual,
+        expected);
+}
+
+
+//
+// Write DATA through product I/O API.
+//
+
+static bool cpm18_hi_write(
+    uint8_t data) {
+
+    return cpm18_hi_io(
+        CPM18_CMD_WRITE_DATA,
+        data,
+        NULL);
+}
+
+
+//
+// Issue a TX grant.
+//
+
+static bool cpm18_hi_tx_grant(void) {
+
+    if (!cpm18_hi_check(
+            "TX grant: TXREADY",
+            IO_VOLATILE(PUTCH_TXREADY),
+            0u) ||
+
+        !cpm18_hi_check(
+            "TX grant: TRIGGER",
+            IO_VOLATILE(PUTCH_TRIGGER),
+            0u)) {
+
+        return false;
+    }
+
+    IO_VOLATILE(PUTCH_TXREADY) = 1u;
+
+    return true;
+}
+
+
+//
+// Complete a TX request.
+//
+
+static bool cpm18_hi_tx_complete(
+    uint8_t expected) {
+
+    __dmb();
+
+    if (!cpm18_hi_check_tx(
+            1u, 1u, expected)) {
+
+        return false;
+    }
+
+    IO_VOLATILE(PUTCH_TXREADY) = 0u;
+
+    __dmb();
+
+    IO_VOLATILE(PUTCH_TRIGGER) = 0u;
+
+    return true;
+}
+
+
+//
+// Check retained handshake state.
+//
+
+static bool cpm18_hi_check_hold_state(
+    cpm18_hold_type_t type,
+    uint8_t data) {
+
+    switch (type) {
+
+    case CPM18_HOLD_TX_GRANT:
+
+        return
+            cpm18_hi_check_tx(
+                1u, 0u, data) &&
+
+            cpm18_hi_check(
+                "Inactive RXREADY",
+                IO_VOLATILE(GETCH_RXREADY),
+                0u) &&
+
+            cpm18_hi_check(
+                "Inactive ACK",
+                IO_VOLATILE(GETCH_ACK),
+                0u);
+
+    case CPM18_HOLD_TX_PENDING:
+
+        return
+            cpm18_hi_check_tx(
+                1u, 1u, data) &&
+
+            cpm18_hi_check(
+                "Inactive RXREADY",
+                IO_VOLATILE(GETCH_RXREADY),
+                0u) &&
+
+            cpm18_hi_check(
+                "Inactive ACK",
+                IO_VOLATILE(GETCH_ACK),
+                0u);
+
+    case CPM18_HOLD_RX_READY:
+
+        return
+            cpm18_hi_check_rx(
+                1u, 0u, data) &&
+
+            cpm18_hi_check(
+                "Inactive TXREADY",
+                IO_VOLATILE(PUTCH_TXREADY),
+                0u) &&
+
+            cpm18_hi_check(
+                "Inactive TRIGGER",
+                IO_VOLATILE(PUTCH_TRIGGER),
+                0u);
+
+    case CPM18_HOLD_RX_ACK:
+
+        return
+            cpm18_hi_check_rx(
+                1u, 1u, data) &&
+
+            cpm18_hi_check(
+                "Inactive TXREADY",
+                IO_VOLATILE(PUTCH_TXREADY),
+                0u) &&
+
+            cpm18_hi_check(
+                "Inactive TRIGGER",
+                IO_VOLATILE(PUTCH_TRIGGER),
+                0u);
+
+    default:
+
+        return cpm18_hi_check(
+            "Invalid hold type",
+            1u,
+            0u);
+    }
+}
+
+//
+// Probe USART through Core1 during a hold.
+//
+
+static bool cpm18_hi_probe_hold(
+    cpm18_hold_type_t type) {
+
+    switch (type) {
+
+    case CPM18_HOLD_TX_GRANT:
+
+        return cpm18_hi_status(0x01u);
+
+    case CPM18_HOLD_TX_PENDING:
+
+        return cpm18_hi_status(0x00u);
+
+    case CPM18_HOLD_RX_READY:
+
+        return cpm18_hi_status(0x02u);
+
+    case CPM18_HOLD_RX_ACK:
+
+        return
+            cpm18_hi_status(0x00u) &&
+            cpm18_hi_read(0x00u);
+
+    default:
+
+        return cpm18_hi_check(
+            "Invalid hold probe",
+            1u,
+            0u);
+    }
+}
+
+
+//
+// Hold a specific handshake state.
+//
+// Core0 does not execute normal USART polls.
+// Core1 performs periodic status/data probes.
+//
+
+static bool cpm18_hi_hold(
+    cpm18_hold_type_t type,
+    uint8_t data,
+    uint32_t hold_us) {
+
+    uint32_t start_us = time_us_32();
+
+    uint32_t last_probe_us = start_us;
+
+    //
+    // Initial state verification.
+    //
+
+    if (!cpm18_hi_check_hold_state(
+            type, data)) {
+
+        return false;
+    }
+
+    //
+    // Initial Core1 probe.
+    //
+
+    if (!cpm18_hi_probe_hold(type)) {
+
+        return false;
+    }
+
+    last_probe_us = time_us_32();
+
+    //
+    // Hold and repeatedly verify state.
+    //
+
+    while ((uint32_t)(
+                time_us_32() - start_us)
+            < hold_us) {
+
+        if (cpm18_abort_requested()) {
+
+            return false;
+        }
+
+        if (!cpm18_hi_check_hold_state(
+                type, data)) {
+
+            return false;
+        }
+
+        ++cpm18_hi_stats.hold_samples;
+
+        uint32_t now_us = time_us_32();
+
+        //
+        // Periodic Core1-side probe.
+        //
+
+        if ((uint32_t)(
+                now_us - last_probe_us)
+            >= CPM18_HOLD_CHECK_US) {
+
+            if (!cpm18_hi_probe_hold(type)) {
+
+                return false;
+            }
+
+            last_probe_us = time_us_32();
+        }
+
+        tight_loop_contents();
+    }
+
+    //
+    // Final Core1 probe and state verification.
+    //
+
+    if (!cpm18_hi_probe_hold(type) ||
+
+        !cpm18_hi_check_hold_state(
+            type, data)) {
+
+        return false;
+    }
+
+    uint32_t elapsed_us =
+        (uint32_t)(
+            time_us_32() - start_us);
+
+    cpm18_hi_stats.total_hold_us +=
+        elapsed_us;
+
+    return cpm18_hi_check(
+        "Minimum hold duration",
+        elapsed_us >= hold_us ? 1u : 0u,
+        1u);
+}
+
+//
+// H-1: Irrevocable TX grant.
+//
+
+static bool cpm18_test_h1(
+    uint32_t hold_us,
+    uint8_t data) {
+
+    if (!cpm18_hi_check_idle()) {
+        return false;
+    }
+
+    uint8_t previous_data =
+        IO_VOLATILE(PUTCH_DATA);
+
+    //
+    // Grant and observe TXRDY.
+    //
+
+    if (!cpm18_hi_tx_grant() ||
+        !cpm18_hi_status(0x01u)) {
+
+        return false;
+    }
+
+    //
+    // Hold the granted state.
+    //
+
+    if (!cpm18_hi_hold(
+            CPM18_HOLD_TX_GRANT,
+            previous_data,
+            hold_us)) {
+
+        return false;
+    }
+
+    //
+    // Execute DATA OUT.
+    //
+
+    return
+        cpm18_hi_write(data) &&
+
+        cpm18_hi_check_tx(
+            1u, 1u, data) &&
+
+        cpm18_hi_tx_complete(data) &&
+
+        cpm18_hi_status(0x00u) &&
+
+        cpm18_hi_check_idle();
+}
+
+//
+// H-2: Pending TX data retention.
+//
+
+static bool cpm18_test_h2(
+    uint32_t hold_us,
+    uint8_t data) {
+
+    if (!cpm18_hi_check_idle() ||
+
+        !cpm18_hi_tx_grant() ||
+
+        !cpm18_hi_status(0x01u) ||
+
+        !cpm18_hi_write(data)) {
+
+        return false;
+    }
+
+    //
+    // Hold the published TX request.
+    //
+
+    if (!cpm18_hi_hold(
+            CPM18_HOLD_TX_PENDING,
+            data,
+            hold_us)) {
+
+        return false;
+    }
+
+    return
+        cpm18_hi_tx_complete(data) &&
+
+        cpm18_hi_status(0x00u) &&
+
+        cpm18_hi_check_idle();
+}
+
+//
+// H-3: Unread RX data retention.
+//
+
+static bool cpm18_test_h3(
+    uint32_t hold_us,
+    uint8_t data) {
+
+    if (!cpm18_hi_check_idle() ||
+
+        !cpm18_hi_rx_publish(data) ||
+
+        !cpm18_hi_status(0x02u)) {
+
+        return false;
+    }
+
+    //
+    // Hold unread RX data.
+    //
+
+    if (!cpm18_hi_hold(
+            CPM18_HOLD_RX_READY,
+            data,
+            hold_us)) {
+
+        return false;
+    }
+
+    return
+        cpm18_hi_read(data) &&
+
+        cpm18_hi_check_rx(
+            1u, 1u, data) &&
+
+        cpm18_hi_rx_complete(data) &&
+
+        cpm18_hi_status(0x00u) &&
+
+        cpm18_hi_check_idle();
+}
+
+//
+// H-4: Pending RX ACK retention.
+//
+
+static bool cpm18_test_h4(
+    uint32_t hold_us,
+    uint8_t data) {
+
+    if (!cpm18_hi_check_idle() ||
+
+        !cpm18_hi_rx_publish(data) ||
+
+        !cpm18_hi_status(0x02u) ||
+
+        !cpm18_hi_read(data)) {
+
+        return false;
+    }
+
+    //
+    // Hold ACK without releasing RXREADY.
+    //
+
+    if (!cpm18_hi_hold(
+            CPM18_HOLD_RX_ACK,
+            data,
+            hold_us)) {
+
+        return false;
+    }
+
+    //
+    // Complete the original RX request.
+    //
+
+    if (!cpm18_hi_rx_complete(data) ||
+
+        !cpm18_hi_status(0x00u) ||
+
+        !cpm18_hi_check_idle()) {
+
+        return false;
+    }
+
+    //
+    // Verify that the next byte is accepted.
+    //
+
+    uint8_t next_data =
+        (uint8_t)(data ^ 0xFFu);
+
+    return
+        cpm18_hi_rx_publish(next_data) &&
+
+        cpm18_hi_status(0x02u) &&
+
+        cpm18_hi_read(next_data) &&
+
+        cpm18_hi_rx_complete(next_data) &&
+
+        cpm18_hi_check_idle();
 }
 
 // ============================================================
@@ -7082,6 +7991,28 @@ static void cpm18_core1_entry(void) {
             cpm18_core1_transfer_delayed();
             break;
 
+        case CPM18_CMD_READ_STATUS:
+
+            cpm18_io_read_data =
+                cpm_io_read(USART_STATUS);
+
+            break;
+
+        case CPM18_CMD_READ_DATA:
+
+            cpm18_io_read_data =
+                cpm_io_read(USART_DATA);
+
+            break;
+
+        case CPM18_CMD_WRITE_DATA:
+
+            cpm_io_write(
+                USART_DATA,
+                cpm18_io_write_data);
+
+            break;
+
         default:
 
             cpm18_result.errors = 1u;
@@ -7171,65 +8102,6 @@ static bool cpm18_wait_state(
     }
 }
 
-//
-// Publish a new command.
-//
-// The caller must confirm completion
-// of the previous request before issuing
-// another command.
-//
-
-static unsigned int cpm18_issue_command(
-    cpm18_command_t command) {
-
-    unsigned int request =
-        atomic_load_explicit(
-            &cpm18_request,
-            memory_order_relaxed) +
-        1u;
-
-    atomic_store_explicit(
-        &cpm18_command,
-        (unsigned int)command,
-        memory_order_relaxed);
-
-    atomic_store_explicit(
-        &cpm18_request,
-        request,
-        memory_order_release);
-
-    return request;
-}
-
-//
-// Wait for command completion.
-//
-
-static bool cpm18_wait_ack(
-    unsigned int request,
-    uint32_t timeout_us) {
-
-    uint32_t start_us = time_us_32();
-
-    while (true) {
-
-        unsigned int ack =
-            atomic_load_explicit(
-                &cpm18_ack,
-                memory_order_acquire);
-
-        if (ack == request) {
-            return true;
-        }
-
-        if ((uint32_t)(time_us_32() - start_us) >= timeout_us) {
-
-            return false;
-        }
-
-        tight_loop_contents();
-    }
-}
 
 // ============================================================
 // Group A: Initial state test
@@ -7579,20 +8451,6 @@ static void cpm18_rx_poll(void) {
 
         ++s->rx_published;
     }
-}
-
-//
-// Check final USART handshake state.
-//
-// Call while Core1 is quiescent.
-//
-
-static bool cpm18_usart_is_idle(void) {
-
-    return IO_VOLATILE(PUTCH_TRIGGER) == 0u &&
-           IO_VOLATILE(PUTCH_TXREADY) == 0u &&
-           IO_VOLATILE(GETCH_ACK) == 0u &&
-           IO_VOLATILE(GETCH_RXREADY) == 0u;
 }
 
 static bool cpm18_core0_transfer_done(void) {
@@ -8329,6 +9187,676 @@ static bool cpm18_test_g(void) {
     return true;
 }
 
+
+//
+// Group H: Deterministic long-hold tests.
+//
+
+static bool cpm18_test_h(void) {
+
+    static const uint32_t hold_times[] = {
+        100u,
+        1000u,
+        10000u,
+        100000u
+    };
+
+    static const char *const names[] = {
+        "H-1: TX grant retention",
+        "H-2: TX pending retention",
+        "H-3: RX data retention",
+        "H-4: RX ACK retention"
+    };
+
+    typedef bool (*hold_test_fn_t)(
+        uint32_t hold_us,
+        uint8_t data);
+
+    static const hold_test_fn_t tests[] = {
+        cpm18_test_h1,
+        cpm18_test_h2,
+        cpm18_test_h3,
+        cpm18_test_h4
+    };
+
+    cpm18_hi_stats =
+        (cpm18_hi_stats_t){0};
+
+    printf("\nH: Long hold tests\n");
+
+    uint32_t start_us = time_us_32();
+
+    for (unsigned int test = 0u;
+         test < 4u;
+         ++test) {
+
+        printf("\n%s\n", names[test]);
+
+        for (unsigned int t = 0u;
+             t < 4u;
+             ++t) {
+
+            uint32_t hold_us =
+                hold_times[t];
+
+            uint32_t before_checks =
+                cpm18_hi_stats.checks;
+
+            uint32_t before_samples =
+                cpm18_hi_stats.hold_samples;
+
+            uint64_t before_hold_us =
+                cpm18_hi_stats.total_hold_us;
+
+            for (unsigned int repeat = 0u;
+                 repeat < CPM18_HOLD_REPEAT;
+                 ++repeat) {
+
+                uint32_t unused_random_state =
+                    CPM18_TX_RANDOM_SEED;
+
+                uint8_t data =
+                    cpm18_transfer_data(
+                        CPM18_PATTERN_FIXED,
+                        repeat,
+                        &unused_random_state);
+
+                //
+                // H-4 must use non-zero data.
+                //
+
+                if (test == 3u && data == 0u) {
+
+                    data = CPM18_TEST_DATA_1;
+                }
+
+                if (!tests[test](
+                        hold_us,
+                        data)) {
+
+                    cpm18_request_abort();
+
+                    printf(
+                        "   FAIL: hold=%" PRIu32
+                        " us repeat=%u\n",
+                        hold_us,
+                        repeat + 1u);
+
+                    return false;
+                }
+
+                ++cpm18_hi_stats.cases;
+            }
+
+            printf(
+                "   Hold=%" PRIu32
+                " us repeat=%u"
+                " checks=%" PRIu32
+                " samples=%" PRIu32
+                " actual=%" PRIu64
+                " us PASS\n",
+
+                hold_us,
+
+                (unsigned int)CPM18_HOLD_REPEAT,
+
+                cpm18_hi_stats.checks -
+                    before_checks,
+
+                cpm18_hi_stats.hold_samples -
+                    before_samples,
+
+                cpm18_hi_stats.total_hold_us -
+                    before_hold_us);
+        }
+    }
+
+    uint32_t elapsed_us =
+        (uint32_t)(
+            time_us_32() - start_us);
+
+    bool pass =
+        cpm18_hi_stats.cases == 160u &&
+        cpm18_hi_stats.errors == 0u &&
+        cpm18_hi_stats.total_hold_us >=
+            4444000ull &&
+        cpm18_hi_check_idle();
+
+    printf("\nH: Summary\n");
+
+    printf(
+        "   Cases=%" PRIu32 "\n",
+        cpm18_hi_stats.cases);
+
+    printf(
+        "   Checks=%" PRIu32 "\n",
+        cpm18_hi_stats.checks);
+
+    printf(
+        "   Hold samples=%" PRIu32 "\n",
+        cpm18_hi_stats.hold_samples);
+
+    printf(
+        "   Core1 I/O operations=%" PRIu32 "\n",
+        cpm18_hi_stats.io_operations);
+
+    printf(
+        "   Errors=%" PRIu32 "\n",
+        cpm18_hi_stats.errors);
+
+    printf(
+        "   Total hold=%" PRIu64 " us\n",
+        cpm18_hi_stats.total_hold_us);
+
+    printf(
+        "   Elapsed=%" PRIu32 " us\n",
+        elapsed_us);
+
+    printf(
+        "H: Long hold tests: %s\n",
+        pass ? "PASS" : "FAIL");
+
+    return pass;
+}
+
+//
+// I-1: OUT without TX grant.
+//
+
+static bool cpm18_test_i1(void) {
+
+    if (!cpm18_hi_check_idle()) {
+        return false;
+    }
+
+    uint8_t previous_data =
+        IO_VOLATILE(PUTCH_DATA);
+
+    uint8_t rejected_data =
+        (uint8_t)(previous_data ^ 0xFFu);
+
+    return
+        cpm18_hi_status(0x00u) &&
+
+        cpm18_hi_write(rejected_data) &&
+
+        cpm18_hi_check_tx(
+            0u, 0u, previous_data) &&
+
+        //
+        // Verify normal TX recovery.
+        //
+
+        cpm18_hi_tx_grant() &&
+
+        cpm18_hi_status(0x01u) &&
+
+        cpm18_hi_write(CPM18_TEST_DATA_1) &&
+
+        cpm18_hi_tx_complete(
+            CPM18_TEST_DATA_1) &&
+
+        cpm18_hi_check_idle();
+}
+
+//
+// I-2: Duplicate OUT while TX is pending.
+//
+
+static bool cpm18_test_i2(void) {
+
+    return
+        cpm18_hi_check_idle() &&
+
+        cpm18_hi_tx_grant() &&
+
+        cpm18_hi_status(0x01u) &&
+
+        cpm18_hi_write(
+            CPM18_TEST_DATA_1) &&
+
+        cpm18_hi_check_tx(
+            1u, 1u, CPM18_TEST_DATA_1) &&
+
+        cpm18_hi_status(0x00u) &&
+
+        //
+        // Invalid second OUT.
+        //
+
+        cpm18_hi_write(
+            CPM18_TEST_DATA_2) &&
+
+        cpm18_hi_check_tx(
+            1u, 1u, CPM18_TEST_DATA_1) &&
+
+        //
+        // Consume the original byte.
+        //
+
+        cpm18_hi_tx_complete(
+            CPM18_TEST_DATA_1) &&
+
+        //
+        // Verify next valid TX.
+        //
+
+        cpm18_hi_tx_grant() &&
+
+        cpm18_hi_status(0x01u) &&
+
+        cpm18_hi_write(
+            CPM18_TEST_DATA_3) &&
+
+        cpm18_hi_tx_complete(
+            CPM18_TEST_DATA_3) &&
+
+        cpm18_hi_check_idle();
+}
+
+//
+// I-3: IN without RX data.
+//
+
+static bool cpm18_test_i3(void) {
+
+    //
+    // Leave non-zero stale RX data.
+    //
+
+    if (!cpm18_hi_check_idle() ||
+
+        !cpm18_hi_rx_publish(
+            CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_read(
+            CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_rx_complete(
+            CPM18_TEST_DATA_1)) {
+
+        return false;
+    }
+
+    //
+    // DATA remains, but RXREADY is zero.
+    //
+
+    return
+        cpm18_hi_check_rx(
+            0u, 0u, CPM18_TEST_DATA_1) &&
+
+        cpm18_hi_status(0x00u) &&
+
+        cpm18_hi_read(0x00u) &&
+
+        cpm18_hi_check_rx(
+            0u, 0u, CPM18_TEST_DATA_1) &&
+
+        //
+        // Verify normal RX recovery.
+        //
+
+        cpm18_hi_rx_publish(
+            CPM18_TEST_DATA_2) &&
+
+        cpm18_hi_status(0x02u) &&
+
+        cpm18_hi_read(
+            CPM18_TEST_DATA_2) &&
+
+        cpm18_hi_rx_complete(
+            CPM18_TEST_DATA_2) &&
+
+        cpm18_hi_check_idle();
+}
+
+//
+// I-4: Duplicate IN while RX ACK is pending.
+//
+
+static bool cpm18_test_i4(void) {
+
+    return
+        cpm18_hi_check_idle() &&
+
+        cpm18_hi_rx_publish(
+            CPM18_TEST_DATA_1) &&
+
+        cpm18_hi_status(0x02u) &&
+
+        cpm18_hi_read(
+            CPM18_TEST_DATA_1) &&
+
+        cpm18_hi_check_rx(
+            1u, 1u, CPM18_TEST_DATA_1) &&
+
+        cpm18_hi_status(0x00u) &&
+
+        //
+        // Invalid duplicate reads.
+        //
+
+        cpm18_hi_read(0x00u) &&
+
+        cpm18_hi_read(0x00u) &&
+
+        cpm18_hi_check_rx(
+            1u, 1u, CPM18_TEST_DATA_1) &&
+
+        //
+        // Release the original request.
+        //
+
+        cpm18_hi_rx_complete(
+            CPM18_TEST_DATA_1) &&
+
+        //
+        // Verify next valid RX.
+        //
+
+        cpm18_hi_rx_publish(
+            CPM18_TEST_DATA_2) &&
+
+        cpm18_hi_status(0x02u) &&
+
+        cpm18_hi_read(
+            CPM18_TEST_DATA_2) &&
+
+        cpm18_hi_rx_complete(
+            CPM18_TEST_DATA_2) &&
+
+        cpm18_hi_check_idle();
+}
+
+
+//
+// I-5: Observe intermediate TX release state.
+//
+
+static bool cpm18_test_i5(void) {
+
+    if (!cpm18_hi_check_idle() ||
+
+        !cpm18_hi_tx_grant() ||
+
+        !cpm18_hi_status(0x01u) ||
+
+        !cpm18_hi_write(
+            CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_check_tx(
+            1u, 1u, CPM18_TEST_DATA_1)) {
+
+        return false;
+    }
+
+    //
+    // Release phase 1.
+    //
+    // Keep TRIGGER asserted.
+    //
+
+    IO_VOLATILE(PUTCH_TXREADY) = 0u;
+
+    __dmb();
+
+    //
+    // Force Core1 access while the
+    // intermediate state is retained.
+    //
+
+    if (!cpm18_hi_check_tx(
+            0u, 1u, CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_status(0x00u) ||
+
+        !cpm18_hi_write(
+            CPM18_TEST_DATA_2) ||
+
+        !cpm18_hi_check_tx(
+            0u, 1u, CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_status(0x00u)) {
+
+        return false;
+    }
+
+    //
+    // Release phase 2.
+    //
+
+    __dmb();
+
+    IO_VOLATILE(PUTCH_TRIGGER) = 0u;
+
+    if (!cpm18_hi_check_tx(
+            0u, 0u, CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_status(0x00u) ||
+
+        !cpm18_hi_check_idle()) {
+
+        return false;
+    }
+
+    //
+    // Verify next grant and transfer.
+    //
+
+    return
+        cpm18_hi_tx_grant() &&
+
+        cpm18_hi_status(0x01u) &&
+
+        cpm18_hi_write(
+            CPM18_TEST_DATA_3) &&
+
+        cpm18_hi_tx_complete(
+            CPM18_TEST_DATA_3) &&
+
+        cpm18_hi_check_idle();
+}
+
+
+//
+// I-6: Observe intermediate RX release state.
+//
+
+static bool cpm18_test_i6(void) {
+
+    if (!cpm18_hi_check_idle() ||
+
+        !cpm18_hi_rx_publish(
+            CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_status(0x02u) ||
+
+        !cpm18_hi_read(
+            CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_check_rx(
+            1u, 1u, CPM18_TEST_DATA_1)) {
+
+        return false;
+    }
+
+    //
+    // Release phase 1.
+    //
+    // Keep ACK asserted.
+    //
+
+    IO_VOLATILE(GETCH_RXREADY) = 0u;
+
+    __dmb();
+
+    //
+    // Force Core1 access while the
+    // intermediate state is retained.
+    //
+
+    if (!cpm18_hi_check_rx(
+            0u, 1u, CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_status(0x00u) ||
+
+        !cpm18_hi_read(0x00u) ||
+
+        !cpm18_hi_check_rx(
+            0u, 1u, CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_status(0x00u)) {
+
+        return false;
+    }
+
+    //
+    // Release phase 2.
+    //
+
+    __dmb();
+
+    IO_VOLATILE(GETCH_ACK) = 0u;
+
+    if (!cpm18_hi_check_rx(
+            0u, 0u, CPM18_TEST_DATA_1) ||
+
+        !cpm18_hi_status(0x00u) ||
+
+        !cpm18_hi_check_idle()) {
+
+        return false;
+    }
+
+    //
+    // Verify next RX publication.
+    //
+
+    return
+        cpm18_hi_rx_publish(
+            CPM18_TEST_DATA_3) &&
+
+        cpm18_hi_status(0x02u) &&
+
+        cpm18_hi_read(
+            CPM18_TEST_DATA_3) &&
+
+        cpm18_hi_rx_complete(
+            CPM18_TEST_DATA_3) &&
+
+        cpm18_hi_check_idle();
+}
+
+//
+// Group I: Deterministic invalid-access
+// and intermediate-state tests.
+//
+
+static bool cpm18_test_i(void) {
+
+    static const char *const names[] = {
+        "I-1: OUT without grant",
+        "I-2: Duplicate OUT",
+        "I-3: IN without RX data",
+        "I-4: Duplicate IN",
+        "I-5: Intermediate TX release",
+        "I-6: Intermediate RX release"
+    };
+
+    typedef bool (*invalid_test_fn_t)(void);
+
+    static const invalid_test_fn_t tests[] = {
+        cpm18_test_i1,
+        cpm18_test_i2,
+        cpm18_test_i3,
+        cpm18_test_i4,
+        cpm18_test_i5,
+        cpm18_test_i6
+    };
+
+    cpm18_hi_stats =
+        (cpm18_hi_stats_t){0};
+
+    printf("\nI: Invalid access tests\n");
+
+    uint32_t start_us = time_us_32();
+
+    for (unsigned int test = 0u;
+         test < 6u;
+         ++test) {
+
+        uint32_t before_checks =
+            cpm18_hi_stats.checks;
+
+        for (unsigned int repeat = 0u;
+             repeat < 10u;
+             ++repeat) {
+
+            if (!tests[test]()) {
+
+                cpm18_request_abort();
+
+                printf(
+                    "%s repeat=%u FAIL\n",
+                    names[test],
+                    repeat + 1u);
+
+                return false;
+            }
+
+            ++cpm18_hi_stats.cases;
+        }
+
+        printf(
+            "%s: repeat=10"
+            " checks=%" PRIu32
+            " PASS\n",
+
+            names[test],
+
+            cpm18_hi_stats.checks -
+                before_checks);
+    }
+
+    uint32_t elapsed_us =
+        (uint32_t)(
+            time_us_32() - start_us);
+
+    bool pass =
+        cpm18_hi_stats.cases == 60u &&
+        cpm18_hi_stats.errors == 0u &&
+        cpm18_hi_check_idle();
+
+    printf("\nI: Summary\n");
+
+    printf(
+        "   Cases=%" PRIu32 "\n",
+        cpm18_hi_stats.cases);
+
+    printf(
+        "   Checks=%" PRIu32 "\n",
+        cpm18_hi_stats.checks);
+
+    printf(
+        "   Core1 I/O operations=%" PRIu32 "\n",
+        cpm18_hi_stats.io_operations);
+
+    printf(
+        "   Errors=%" PRIu32 "\n",
+        cpm18_hi_stats.errors);
+
+    printf(
+        "   Elapsed=%" PRIu32 " us\n",
+        elapsed_us);
+
+    printf(
+        "I: Invalid access tests: %s\n",
+        pass ? "PASS" : "FAIL");
+
+    return pass;
+}
+
 // ============================================================
 // MODE 18 main
 // ============================================================
@@ -8349,7 +9877,7 @@ int z80_test_main(void) {
     printf("Test mode: %u\n",
            (unsigned int)Z80_TEST_8_3_MODE);
 
-    printf("Development stage: 3-6-4\n");
+    printf("Development stage: 3-6-5\n");
 
     //
     // Initialize before Core1 launch.
@@ -8360,7 +9888,7 @@ int z80_test_main(void) {
     if (!cpm18_control_init()) {
 
         printf("Atomic lock-free: FAIL\n");
-        printf("MODE 18 Stage 4: FAIL\n");
+        printf("MODE 18 Stage 5: FAIL\n");
 
         while (true) {
             tight_loop_contents();
@@ -8440,6 +9968,23 @@ int z80_test_main(void) {
     }
 
     //
+    // Group H: Long hold tests.
+    //
+
+    if (pass) {
+        pass = cpm18_test_h();
+    }
+
+    //
+    // Group I: Invalid access and
+    // intermediate-state tests.
+    //
+
+    if (pass) {
+        pass = cpm18_test_i();
+    }
+
+    //
     // Stop Core1 test processing.
     //
 
@@ -8501,7 +10046,7 @@ int z80_test_main(void) {
     pass = pass && stopped;
 
     printf(
-        "\nMODE 18 Stage 4: %s\n",
+        "\nMODE 18 Stage 5: %s\n",
         pass ? "PASS" : "FAIL");
 
     while (true) {
