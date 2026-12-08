@@ -15,7 +15,6 @@
 // 11: CP/M Step 2-5: 64KiB memory test
 // 12: CP/M Step 2-6: I/O address decode test
 // 13: CP/M Step 2-6: RESET recovery during WAIT
-// 13: CP/M Step 2-6: RESET recovery during WAIT
 // 14: CP/M Step 3-2: Basic I/O service test (Obsolete)
 //     Historical test for the initial stub implementation.
 //     Excluded from final regression tests.
@@ -26,6 +25,8 @@
 
 #define Z80_TEST_8_3_MODE 18
 #define TEST_8_8_SUBTEST 1
+
+#define CPM18_FAULT_CASE 0
 
 #if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 18
 #error "Invalid Z80_TEST_8_3_MODE"
@@ -42,8 +43,6 @@
 // 6: K-6 Overall group timeout
 // 7: K-7 Core1 stop timeout
 //
-
-#define CPM18_FAULT_CASE 0
 
 //
 // Select virtual I/O service.

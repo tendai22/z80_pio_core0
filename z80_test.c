@@ -6252,6 +6252,10 @@ int z80_test_main(void) {
 #error "Invalid CPM18_FAULT_CASE"
 #endif
 
+#if CPM18_FAULT_CASE >= 4
+#error "Selected Group K case is not implemented yet"
+#endif
+
 //
 // CP/M Step 3-6:
 // Dual-core virtual USART test.
@@ -8568,6 +8572,14 @@ typedef enum {
     CPM18_FAILURE_ABORT
 } cpm18_failure_t;
 
+//
+// Group K-1 through K-3 configuration.
+//
+
+#define CPM18_K_TRANSFER_SIZE 256u
+#define CPM18_K_STALL_COUNT 64u
+#define CPM18_K_TIMEOUT_MARGIN_US 10000u
+
 #if CPM18_FAULT_CASE != 0
 
 //
@@ -8664,6 +8676,104 @@ static void cpm18_k_result_init(
 
 #endif
 
+#if CPM18_FAULT_CASE >= 1 && CPM18_FAULT_CASE <= 3
+
+//
+// Group K-1 through K-3:
+// Inject a progress stall.
+//
+// Called by Core0 only.
+//
+// Do not modify shared USART registers directly.
+//
+
+static void cpm18_k_poll(uint32_t start_us) {
+
+    cpm18_k_result_t *r =
+        &cpm18_k_result;
+
+    const cpm18_core0_transfer_t *s =
+        &cpm18_core0_transfer;
+
+    //
+    // Execute TX service unless TX is stalled.
+    //
+
+#if CPM18_FAULT_CASE == 1 || CPM18_FAULT_CASE == 3
+
+    if (s->tx_consumed < CPM18_K_STALL_COUNT) {
+        cpm18_tx_poll();
+    }
+
+#else
+
+    cpm18_tx_poll();
+
+#endif
+
+    //
+    // Execute RX service unless RX is stalled.
+    //
+
+#if CPM18_FAULT_CASE == 2
+
+    if (s->rx_acked < CPM18_K_STALL_COUNT) {
+        cpm18_rx_poll();
+    }
+
+#elif CPM18_FAULT_CASE == 3
+
+    //
+    // Limit RX progress before TX fault injection.
+    // Release this limit after injection.
+    //
+
+    if (r->injected ||
+        s->rx_acked < CPM18_K_STALL_COUNT) {
+
+        cpm18_rx_poll();
+    }
+
+#else
+
+    cpm18_rx_poll();
+
+#endif
+
+    //
+    // Record the injection point exactly once.
+    //
+
+    if (!r->injected) {
+
+#if CPM18_FAULT_CASE == 2
+
+        bool reached =
+            s->rx_acked == CPM18_K_STALL_COUNT;
+
+#else
+
+        bool reached =
+            s->tx_consumed == CPM18_K_STALL_COUNT;
+
+#endif
+
+        if (reached) {
+
+            r->tx_at_injection = s->tx_consumed;
+            r->rx_at_injection = s->rx_acked;
+
+            r->injection_elapsed_us =
+                (uint32_t)(
+                    time_us_32() - start_us);
+
+            r->injected = true;
+        }
+    }
+}
+
+#endif
+
 //
 // Execute Core0 services while waiting
 // for Core1 transfer completion.
@@ -8712,8 +8822,12 @@ static cpm18_failure_t cpm18_run_transfer(
         // Non-blocking mock CDC services.
         //
 
+#if CPM18_FAULT_CASE >= 1 && CPM18_FAULT_CASE <= 3
+        cpm18_k_poll(start_us);
+#else
         cpm18_tx_poll();
         cpm18_rx_poll();
+#endif
 
         //
         // Check Core1 command completion.
@@ -8874,6 +8988,24 @@ static cpm18_failure_t cpm18_run_transfer(
         (uint32_t)(time_us_32() - start_us);
 
     cpm18_request_abort();
+
+#if CPM18_FAULT_CASE != 0
+
+    cpm18_k_result.actual_failure = failure;
+
+    cpm18_k_result.transfer_elapsed_us =
+        *elapsed_us;
+
+    cpm18_k_result.tx_at_failure =
+        cpm18_core0_transfer.tx_consumed;
+
+    cpm18_k_result.rx_at_failure =
+        cpm18_core0_transfer.rx_acked;
+
+    cpm18_k_result.abort_observed =
+        cpm18_abort_requested();
+
+#endif
 
     printf(
         "ERROR: %s\n",
@@ -10974,6 +11106,283 @@ static bool cpm18_k_check_result(void) {
 
 #endif
 
+#if CPM18_FAULT_CASE >= 1 && CPM18_FAULT_CASE <= 3
+
+//
+// Execute Group K-1 through K-3.
+//
+// Called by Core0 only.
+//
+
+static bool cpm18_test_k_progress(void) {
+
+#if CPM18_FAULT_CASE == 1
+
+    const char *name =
+        "K-1: TX progress timeout";
+
+    const cpm18_command_t command =
+        CPM18_CMD_TEST_B;
+
+    const uint32_t tx_target =
+        CPM18_K_TRANSFER_SIZE;
+
+    const uint32_t rx_target = 0u;
+
+    const cpm18_failure_t expected_failure =
+        CPM18_FAILURE_TX_TIMEOUT;
+
+#elif CPM18_FAULT_CASE == 2
+
+    const char *name =
+        "K-2: RX progress timeout";
+
+    const cpm18_command_t command =
+        CPM18_CMD_TEST_C;
+
+    const uint32_t tx_target = 0u;
+
+    const uint32_t rx_target =
+        CPM18_K_TRANSFER_SIZE;
+
+    const cpm18_failure_t expected_failure =
+        CPM18_FAILURE_RX_TIMEOUT;
+
+#else
+
+    const char *name =
+        "K-3: Full-duplex partial stall";
+
+    const cpm18_command_t command =
+        CPM18_CMD_TEST_F;
+
+    const uint32_t tx_target =
+        CPM18_K_TRANSFER_SIZE;
+
+    const uint32_t rx_target =
+        CPM18_K_TRANSFER_SIZE;
+
+    const cpm18_failure_t expected_failure =
+        CPM18_FAILURE_TX_TIMEOUT;
+
+#endif
+
+    cpm18_k_result_init(
+        expected_failure,
+        true);
+
+    //printf("\n%s\n", name);
+
+    //
+    // Reuse the normal transfer implementation.
+    //
+
+    bool completed =
+        cpm18_test_transfer(
+            name,
+            command,
+            tx_target,
+            rx_target,
+            CPM18_PATTERN_SEQUENTIAL,
+            CPM18_PATTERN_SEQUENTIAL,
+            0u);
+
+    //
+    // Normal completion is unexpected.
+    //
+
+    if (completed) {
+
+        printf(
+            "ERROR: Unexpected transfer completion\n");
+
+        return false;
+    }
+
+    //
+    // A failed transfer alone is not sufficient.
+    // Verify the recorded failure reason.
+    //
+
+    return
+        cpm18_k_result.injected &&
+        cpm18_k_result.actual_failure ==
+            expected_failure &&
+        cpm18_k_result.abort_observed;
+}
+
+
+//
+// Verify K-1 through K-3 specific conditions.
+//
+// Core1-owned results may be inspected only
+// after STOPPED has been confirmed.
+//
+
+static bool cpm18_k_check_progress(void) {
+
+    const cpm18_k_result_t *r =
+        &cpm18_k_result;
+
+    const cpm18_core0_transfer_t *s =
+        &cpm18_core0_transfer;
+
+    bool injection_ok;
+    bool counts_ok;
+    bool continuation_ok = true;
+
+#if CPM18_FAULT_CASE == 1
+
+    injection_ok =
+        r->tx_at_injection == CPM18_K_STALL_COUNT &&
+        r->rx_at_injection == 0u;
+
+    counts_ok =
+        s->tx_granted == CPM18_K_STALL_COUNT &&
+        r->tx_at_failure == CPM18_K_STALL_COUNT &&
+        s->rx_published == 0u &&
+        r->rx_at_failure == 0u;
+
+#elif CPM18_FAULT_CASE == 2
+
+    injection_ok =
+        r->tx_at_injection == 0u &&
+        r->rx_at_injection == CPM18_K_STALL_COUNT;
+
+    counts_ok =
+        s->tx_granted == 0u &&
+        r->tx_at_failure == 0u &&
+        s->rx_published == CPM18_K_STALL_COUNT &&
+        r->rx_at_failure == CPM18_K_STALL_COUNT;
+
+#else
+
+    injection_ok =
+        r->tx_at_injection == CPM18_K_STALL_COUNT &&
+        r->rx_at_injection <= CPM18_K_STALL_COUNT;
+
+    counts_ok =
+        s->tx_granted == CPM18_K_STALL_COUNT &&
+        r->tx_at_failure == CPM18_K_STALL_COUNT &&
+        s->rx_published == CPM18_K_TRANSFER_SIZE &&
+        r->rx_at_failure == CPM18_K_TRANSFER_SIZE;
+
+    continuation_ok =
+        r->rx_at_failure > r->rx_at_injection;
+
+#endif
+
+    //
+    // Verify actual stall duration.
+    //
+
+    uint32_t stall_us =
+        r->transfer_elapsed_us -
+        r->injection_elapsed_us;
+
+    bool timing_ok =
+        r->injected &&
+        r->transfer_elapsed_us >=
+            r->injection_elapsed_us &&
+        stall_us >= CPM18_PROGRESS_TIMEOUT_US &&
+        stall_us <= CPM18_PROGRESS_TIMEOUT_US +
+                    CPM18_K_TIMEOUT_MARGIN_US;
+
+    //
+    // Core0-owned error counters.
+    //
+
+    bool protocol_ok =
+        s->protocol_errors == 0u;
+
+    bool data_ok = false;
+    bool core1_counts_ok = false;
+
+    //
+    // Never read Core1-owned results
+    // without confirmed STOPPED.
+    //
+
+    if (r->actual_stopped) {
+
+        data_ok =
+            s->tx_errors == 0u &&
+            cpm18_result.tx_errors == 0u &&
+            cpm18_result.rx_errors == 0u;
+
+        core1_counts_ok =
+            cpm18_result.tx_count ==
+                r->tx_at_failure &&
+            cpm18_result.rx_count ==
+                r->rx_at_failure;
+    }
+
+    printf("\nK: Progress verification\n");
+
+    printf(
+        "   At injection: TX=%" PRIu32
+        " RX=%" PRIu32 "\n",
+        r->tx_at_injection,
+        r->rx_at_injection);
+
+    printf(
+        "   At failure:   TX=%" PRIu32
+        " RX=%" PRIu32 "\n",
+        r->tx_at_failure,
+        r->rx_at_failure);
+
+    printf(
+        "   Injection elapsed=%" PRIu32 " us\n",
+        r->injection_elapsed_us);
+
+    printf(
+        "   Stall duration=%" PRIu32 " us\n",
+        stall_us);
+
+    printf(
+        "   Injection point: %s\n",
+        injection_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Transfer counts: %s\n",
+        counts_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Timeout timing: %s\n",
+        timing_ok ? "PASS" : "FAIL");
+
+#if CPM18_FAULT_CASE == 3
+
+    printf(
+        "   RX continuation: %s\n",
+        continuation_ok ? "PASS" : "FAIL");
+
+#endif
+
+    printf(
+        "   Protocol errors: %s\n",
+        protocol_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Data integrity: %s\n",
+        data_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Core1 transfer counts: %s\n",
+        core1_counts_ok ? "PASS" : "FAIL");
+
+    return
+        injection_ok &&
+        counts_ok &&
+        continuation_ok &&
+        timing_ok &&
+        protocol_ok &&
+        data_ok &&
+        core1_counts_ok;
+}
+
+#endif
+
 // ============================================================
 // MODE 18 main
 // ============================================================
@@ -10994,7 +11403,19 @@ int z80_test_main(void) {
     printf("Test mode: %u\n",
            (unsigned int)Z80_TEST_8_3_MODE);
 
+#if CPM18_FAULT_CASE == 0
+
     printf("Development stage: 3-6-6\n");
+
+#else
+
+    printf("Development stage: 3-6-7-2\n");
+
+    printf(
+        "Fault case: K-%u\n",
+        (unsigned int)CPM18_FAULT_CASE);
+
+#endif
 
     //
     // Initialize before Core1 launch.
@@ -11035,6 +11456,8 @@ int z80_test_main(void) {
     if (pass) {
         pass = cpm18_test_a();
     }
+
+#if CPM18_FAULT_CASE == 0
 
     //
     // Group J preparation:
@@ -11120,70 +11543,64 @@ int z80_test_main(void) {
         pass = cpm18_test_j();
     }
 
+
     //
-    // Stop Core1 test processing.
+    // Normal tests A-J:
+    // Stop Core1 and perform finalization.
     //
 
     bool stopped =
-         cpm18_finish_core1(pass);
-
-    //printf(
-    //    "\nCore1 stop: %s\n",
-    //    stopped ? "PASS" : "FAIL");
-
-    if (stopped) {
-
-        //
-        // Core1 is now quiescent.
-        //
-
-        if (!pass) {
-
-            printf(
-                "Final Core1 TX=%" PRIu32
-                " RX=%" PRIu32 "\n",
-                cpm18_result.tx_count,
-                cpm18_result.rx_count);
-
-            printf(
-                "Final PUTCH: "
-                "TRIGGER=%u TXREADY=%u DATA=%02X\n",
-                (unsigned int)
-                    IO_VOLATILE(PUTCH_TRIGGER),
-                (unsigned int)
-                    IO_VOLATILE(PUTCH_TXREADY),
-                (unsigned int)
-                    IO_VOLATILE(PUTCH_DATA));
-
-            printf(
-                "Final GETCH: "
-                "ACK=%u RXREADY=%u DATA=%02X\n",
-                (unsigned int)
-                    IO_VOLATILE(GETCH_ACK),
-                (unsigned int)
-                    IO_VOLATILE(GETCH_RXREADY),
-                (unsigned int)
-                    IO_VOLATILE(GETCH_DATA));
-        }
-
-        io_shared_init();
-
-    } else {
-
-        printf(
-            "ERROR: Core1 quiescence "
-            "not confirmed\n");
-
-        printf(
-            "Shared registers "
-            "not reinitialized\n");
-    }
+        cpm18_finish_core1(pass);
 
     pass = pass && stopped;
 
-    //printf(
-    //    "\nMODE 18 Stage 6: %s\n",
-    //    pass ? "PASS" : "FAIL");
+    printf(
+        "\nMODE 18 Stage 6: %s\n",
+        pass ? "PASS" : "FAIL");
+
+#else
+
+    //
+    // Group K-1 through K-3:
+    // Execute one fault injection test per boot.
+    //
+
+    if (pass) {
+
+        pass = cpm18_test_k_progress();
+    }
+
+    //
+    // Always use the abort stop path,
+    // regardless of the fault test result.
+    //
+
+    bool stopped =
+        cpm18_finish_core1(false);
+
+    //
+    // Evaluate both result groups.
+    // Do not skip diagnostics on failure.
+    //
+
+    bool common_ok =
+        cpm18_k_check_result();
+
+    bool progress_ok =
+        cpm18_k_check_progress();
+
+    pass =
+        pass &&
+        stopped &&
+        common_ok &&
+        progress_ok;
+
+    printf(
+        "\nMODE 18 K-%u: %s\n",
+        (unsigned int)CPM18_FAULT_CASE,
+        pass ? "PASS" : "FAIL");
+
+#endif
 
     while (true) {
         tight_loop_contents();
