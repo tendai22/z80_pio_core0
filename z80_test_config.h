@@ -16,10 +16,13 @@
 // 12: CP/M Step 2-6: I/O address decode test
 // 13: CP/M Step 2-6: RESET recovery during WAIT
 // 13: CP/M Step 2-6: RESET recovery during WAIT
-// 14: CP/M Step 3-2: Basic I/O service test. (Obsolate)
+// 14: CP/M Step 3-2: Basic I/O service test (Obsolete)
 //     Historical test for the initial stub implementation.
 //     Excluded from final regression tests.
+// 15: CP/M Step 3-3: Virtual USART unit test
 // 16: CP/M Step 3-4: Virtual FDC unit test
+// 17: CP/M Step 3-5: Integrated I/O unit test
+// 18: CP/M Step 3-6: Dual-core virtual USART test
 
 #define Z80_TEST_8_3_MODE 18
 #define TEST_8_8_SUBTEST 1

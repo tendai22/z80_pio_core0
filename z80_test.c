@@ -6769,12 +6769,13 @@ static bool cpm18_wait_ack(
 //
 // Execute one direct I/O operation on Core1.
 //
+
+
 //
-// Publish a new command.
+// Publish a command from Core0 to Core1.
 //
-// The caller must confirm completion
-// of the previous request before issuing
-// another command.
+// Command parameters must be prepared before
+// publishing REQUEST with release semantics.
 //
 
 static unsigned int cpm18_issue_command(
@@ -6798,6 +6799,13 @@ static unsigned int cpm18_issue_command(
 
     return request;
 }
+
+//
+// Execute a single Core1 I/O operation.
+//
+// Used by long-hold and invalid-access tests.
+// Wait for command ACK before accessing the result.
+//
 
 static bool cpm18_hi_io(
     cpm18_command_t command,
@@ -7662,9 +7670,6 @@ static inline bool cpm18_delay_ready(
 // Access virtual USART through product I/O APIs.
 // Never access io_shared[] directly.
 //
-
-bool tx_pending = false;
-bool rx_pending = false;
 
 static void cpm18_core1_transfer(void) {
 
@@ -8537,13 +8542,70 @@ static bool cpm18_core0_transfer_done(void) {
 }
 
 //
+// Transfer failure reasons.
+//
+// Used by normal transfer tests and
+// fault injection tests.
+//
+
+typedef enum {
+    CPM18_FAILURE_NONE = 0,
+    CPM18_FAILURE_PROTOCOL,
+    CPM18_FAILURE_TX_TIMEOUT,
+    CPM18_FAILURE_RX_TIMEOUT,
+    CPM18_FAILURE_COMPLETION_TIMEOUT,
+    CPM18_FAILURE_GROUP_TIMEOUT,
+    CPM18_FAILURE_ABORT
+} cpm18_failure_t;
+
+
+//
+// Convert failure reason to diagnostic text.
+//
+
+static const char *cpm18_failure_name(
+    cpm18_failure_t failure) {
+
+    switch (failure) {
+
+    case CPM18_FAILURE_NONE:
+        return "None";
+
+    case CPM18_FAILURE_PROTOCOL:
+        return "Protocol violation";
+
+    case CPM18_FAILURE_TX_TIMEOUT:
+        return "TX progress timeout";
+
+    case CPM18_FAILURE_RX_TIMEOUT:
+        return "RX progress timeout";
+
+    case CPM18_FAILURE_COMPLETION_TIMEOUT:
+        return "Core1 completion timeout";
+
+    case CPM18_FAILURE_GROUP_TIMEOUT:
+        return "Transfer group timeout";
+
+    case CPM18_FAILURE_ABORT:
+        return "Abort requested";
+
+    default:
+        return "Unknown failure";
+    }
+}
+
+
+//
 // Execute Core0 services while waiting
 // for Core1 transfer completion.
 //
 // Independent TX/RX progress monitoring.
 //
+// Return CPM18_FAILURE_NONE on success,
+// otherwise return the detected failure reason.
+//
 
-static bool cpm18_run_transfer(
+static cpm18_failure_t cpm18_run_transfer(
     unsigned int request,
     uint32_t *elapsed_us) {
 
@@ -8557,9 +8619,25 @@ static bool cpm18_run_transfer(
 
     bool core1_done = false;
 
-    const char *failure = NULL;
+    //
+    // R8-02: Structured failure reason.
+    //
+
+    cpm18_failure_t failure =
+        CPM18_FAILURE_NONE;
 
     while (true) {
+
+        //
+        // R8-01: Detect an abort request
+        // before executing mock CDC services.
+        //
+
+        if (cpm18_abort_requested()) {
+
+            failure = CPM18_FAILURE_ABORT;
+            break;
+        }
 
         //
         // Non-blocking mock CDC services.
@@ -8599,7 +8677,18 @@ static bool cpm18_run_transfer(
 
         if (cpm18_core0_transfer.protocol_errors != 0u) {
 
-            failure = "Protocol violation";
+            failure = CPM18_FAILURE_PROTOCOL;
+            break;
+        }
+
+        //
+        // Check abort again before accepting
+        // normal transfer completion.
+        //
+
+        if (cpm18_abort_requested()) {
+
+            failure = CPM18_FAILURE_ABORT;
             break;
         }
 
@@ -8613,7 +8702,7 @@ static bool cpm18_run_transfer(
             *elapsed_us =
                 (uint32_t)(now_us - start_us);
 
-            return true;
+            return CPM18_FAILURE_NONE;
         }
 
         //
@@ -8647,9 +8736,10 @@ static bool cpm18_run_transfer(
         //
 
         if (tx_progress < cpm18_config.tx_target &&
-            (uint32_t)(now_us - last_tx_progress_us) >= CPM18_PROGRESS_TIMEOUT_US) {
+            (uint32_t)(now_us - last_tx_progress_us) >=
+                CPM18_PROGRESS_TIMEOUT_US) {
 
-            failure = "TX progress timeout";
+            failure = CPM18_FAILURE_TX_TIMEOUT;
             break;
         }
 
@@ -8658,9 +8748,10 @@ static bool cpm18_run_transfer(
         //
 
         if (rx_progress < cpm18_config.rx_target &&
-            (uint32_t)(now_us - last_rx_progress_us) >= CPM18_PROGRESS_TIMEOUT_US) {
+            (uint32_t)(now_us - last_rx_progress_us) >=
+                CPM18_PROGRESS_TIMEOUT_US) {
 
-            failure = "RX progress timeout";
+            failure = CPM18_FAILURE_RX_TIMEOUT;
             break;
         }
 
@@ -8683,7 +8774,9 @@ static bool cpm18_run_transfer(
             if (tx_elapsed >= CPM18_PROGRESS_TIMEOUT_US &&
                 rx_elapsed >= CPM18_PROGRESS_TIMEOUT_US) {
 
-                failure = "Core1 completion timeout";
+                failure =
+                    CPM18_FAILURE_COMPLETION_TIMEOUT;
+
                 break;
             }
         }
@@ -8692,9 +8785,10 @@ static bool cpm18_run_transfer(
         // Overall group timeout.
         //
 
-        if ((uint32_t)(now_us - start_us) >= CPM18_GROUP_TIMEOUT_US) {
+        if ((uint32_t)(now_us - start_us) >=
+                CPM18_GROUP_TIMEOUT_US) {
 
-            failure = "Transfer group timeout";
+            failure = CPM18_FAILURE_GROUP_TIMEOUT;
             break;
         }
 
@@ -8712,10 +8806,13 @@ static bool cpm18_run_transfer(
 
     cpm18_request_abort();
 
-    printf("ERROR: %s\n", failure);
+    printf(
+        "ERROR: %s\n",
+        cpm18_failure_name(failure));
 
-    return false;
+    return failure;
 }
+
 
 //
 // Print selected delay statistics.
@@ -8874,8 +8971,8 @@ static bool cpm18_check_delay_stats(void) {
 //
 // Common transfer test.
 //
-// Used by groups B and C.
-// Extended later for groups D, E and F.
+// Used by groups B through G.
+// Also reused by group J for restart verification.
 //
 
 static bool cpm18_test_transfer(
@@ -8963,10 +9060,13 @@ static bool cpm18_test_transfer(
 
     uint32_t elapsed_us = 0u;
 
-    bool completed =
+    cpm18_failure_t failure =
         cpm18_run_transfer(
             request,
             &elapsed_us);
+
+    bool completed =
+        failure == CPM18_FAILURE_NONE;
 
     //
     // Core0-local diagnostic information.
