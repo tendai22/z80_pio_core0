@@ -6252,7 +6252,7 @@ int z80_test_main(void) {
 #error "Invalid CPM18_FAULT_CASE"
 #endif
 
-#if CPM18_FAULT_CASE >= 4
+#if CPM18_FAULT_CASE >= 7
 #error "Selected Group K case is not implemented yet"
 #endif
 
@@ -6392,6 +6392,17 @@ static atomic_uint cpm18_abort;
 
 static atomic_uint cpm18_state;
 static atomic_uint cpm18_ack;
+
+#if CPM18_FAULT_CASE == 4
+
+//
+// Core1 -> Core0:
+// Core1 completion notification is intentionally withheld.
+//
+
+static atomic_uint cpm18_k4_injected;
+
+#endif
 
 //
 // Direct I/O command parameters.
@@ -6784,7 +6795,6 @@ static bool cpm18_wait_ack(
 //
 // Execute one direct I/O operation on Core1.
 //
-
 
 //
 // Publish a command from Core0 to Core1.
@@ -8112,6 +8122,46 @@ static void cpm18_core1_entry(void) {
             break;
         }
 
+#if CPM18_FAULT_CASE == 4
+
+        //
+        // K-4:
+        // Withhold normal command completion.
+        //
+        // TEST_A must complete normally.
+        //
+
+        if (command == CPM18_CMD_TEST_B &&
+            !cpm18_abort_requested() &&
+            cpm18_result.tx_count ==
+                cpm18_config.tx_target &&
+            cpm18_result.rx_count ==
+                cpm18_config.rx_target) {
+
+            atomic_store_explicit(
+                &cpm18_k4_injected,
+                1u,
+                memory_order_release);
+
+            //
+            // Remain RUNNING.
+            // Do not publish DONE or ACK.
+            //
+
+            while (!cpm18_abort_requested()) {
+                tight_loop_contents();
+            }
+
+            //
+            // Exit the command processing loop.
+            // Publish STOPPED through the normal path.
+            //
+
+            break;
+        }
+
+#endif
+
         last_request = request;
 
         cpm18_set_state(CPM18_STATE_DONE);
@@ -8154,10 +8204,18 @@ static bool cpm18_control_init(void) {
         &cpm18_state, CPM18_STATE_BOOTING);
 
     atomic_init(&cpm18_ack, 0u);
+#if CPM18_FAULT_CASE == 4
+    atomic_init(&cpm18_k4_injected, 0u);
+#endif
 
     cpm18_result.checks = 0u;
     cpm18_result.errors = 0u;
 
+#if CPM18_FAULT_CASE == 4
+    if (!atomic_is_lock_free(&cpm18_k4_injected)) {
+        return false;
+    }
+#endif
     //
     // Test management must not introduce
     // hidden lock-based synchronization.
@@ -8580,6 +8638,11 @@ typedef enum {
 #define CPM18_K_STALL_COUNT 64u
 #define CPM18_K_TIMEOUT_MARGIN_US 10000u
 
+#define CPM18_K5_ABORT_MARGIN_US 100u
+
+#define CPM18_K6_TX_INTERVAL_US 500000u
+#define CPM18_K6_MIN_COUNT 119u
+#define CPM18_K6_MAX_COUNT 121u
 #if CPM18_FAULT_CASE != 0
 
 //
@@ -8612,9 +8675,38 @@ typedef struct {
     bool core1_result_accessed;
     bool shared_reinitialized;
 
+    //
+    // K-4 completion notification verification.
+    //
+
+    bool completion_withheld;
+
+    //
+    // K-6 TX pacing and progress statistics.
+    //
+
+    uint32_t last_tx_grant_elapsed_us;
+    uint32_t last_tx_progress_elapsed_us;
+    uint32_t max_tx_progress_gap_us;
+
+
 } cpm18_k_result_t;
 
 static cpm18_k_result_t cpm18_k_result;
+
+//
+// K-4 completion notification verification.
+//
+
+bool completion_withheld;
+
+//
+// K-6 TX pacing and progress statistics.
+//
+
+uint32_t last_tx_grant_elapsed_us;
+uint32_t last_tx_progress_elapsed_us;
+uint32_t max_tx_progress_gap_us;
 
 #endif
 
@@ -8670,8 +8762,7 @@ static void cpm18_k_result_init(
                 expected_failure,
 
             .expected_stopped =
-                expected_stopped
-        };
+                expected_stopped};
 }
 
 #endif
@@ -8764,12 +8855,145 @@ static void cpm18_k_poll(uint32_t start_us) {
             r->rx_at_injection = s->rx_acked;
 
             r->injection_elapsed_us =
-                (uint32_t)(
-                    time_us_32() - start_us);
+                (uint32_t)(time_us_32() - start_us);
 
             r->injected = true;
         }
     }
+}
+
+#endif
+
+#if CPM18_FAULT_CASE >= 4 && CPM18_FAULT_CASE <= 6
+
+//
+// Group K-4 through K-6:
+// Completion timeout, abort and group timeout.
+//
+// Called by Core0 only.
+//
+
+static void cpm18_k_poll_extended(uint32_t start_us) {
+
+    cpm18_k_result_t *r =
+        &cpm18_k_result;
+
+    const cpm18_core0_transfer_t *s =
+        &cpm18_core0_transfer;
+
+#if CPM18_FAULT_CASE == 4
+
+    //
+    // Continue normal TX/RX services.
+    //
+
+    cpm18_tx_poll();
+    cpm18_rx_poll();
+
+    //
+    // Both the Core1 injection notification
+    // and Core0 transfer completion are required.
+    //
+
+    if (!r->injected &&
+        atomic_load_explicit(
+            &cpm18_k4_injected,
+            memory_order_acquire) != 0u &&
+        cpm18_core0_transfer_done()) {
+
+        r->completion_withheld = true;
+
+        r->tx_at_injection = s->tx_consumed;
+        r->rx_at_injection = s->rx_acked;
+
+        r->injection_elapsed_us =
+            (uint32_t)(time_us_32() - start_us);
+
+        r->injected = true;
+    }
+
+#elif CPM18_FAULT_CASE == 5
+
+    //
+    // Request abort at a completed
+    // TX handshake boundary.
+    //
+
+    if (!r->injected) {
+
+        cpm18_tx_poll();
+        cpm18_rx_poll();
+
+        if (s->tx_consumed ==
+            CPM18_K_STALL_COUNT) {
+
+            r->tx_at_injection = s->tx_consumed;
+            r->rx_at_injection = s->rx_acked;
+
+            r->injection_elapsed_us =
+                (uint32_t)(time_us_32() - start_us);
+
+            r->injected = true;
+
+            cpm18_request_abort();
+        }
+    }
+
+#elif CPM18_FAULT_CASE == 6
+
+    uint32_t elapsed_us =
+        (uint32_t)(time_us_32() - start_us);
+
+    //
+    // Activate deterministic TX pacing.
+    //
+
+    if (!r->injected) {
+
+        r->tx_at_injection = s->tx_consumed;
+        r->rx_at_injection = s->rx_acked;
+        r->injection_elapsed_us = elapsed_us;
+
+        r->injected = true;
+    }
+
+    uint32_t granted_before = s->tx_granted;
+
+    //
+    // Always service an outstanding grant.
+    //
+    // Issue a new grant only when its interval
+    // has elapsed.
+    //
+    // Do not issue a grant near the group
+    // timeout boundary.
+    //
+
+    if (s->tx_granted != s->tx_consumed) {
+
+        cpm18_tx_poll();
+
+    } else if (
+        elapsed_us <
+            CPM18_GROUP_TIMEOUT_US -
+                CPM18_K_TIMEOUT_MARGIN_US &&
+        (s->tx_granted == 0u ||
+         (uint32_t)(elapsed_us -
+                    r->last_tx_grant_elapsed_us) >=
+             CPM18_K6_TX_INTERVAL_US)) {
+
+        cpm18_tx_poll();
+    }
+
+    if (s->tx_granted != granted_before) {
+
+        r->last_tx_grant_elapsed_us =
+            (uint32_t)(time_us_32() - start_us);
+    }
+
+    cpm18_rx_poll();
+
+#endif
 }
 
 #endif
@@ -8823,10 +9047,18 @@ static cpm18_failure_t cpm18_run_transfer(
         //
 
 #if CPM18_FAULT_CASE >= 1 && CPM18_FAULT_CASE <= 3
+
         cpm18_k_poll(start_us);
+
+#elif CPM18_FAULT_CASE >= 4 && CPM18_FAULT_CASE <= 6
+
+        cpm18_k_poll_extended(start_us);
+
 #else
+
         cpm18_tx_poll();
         cpm18_rx_poll();
+
 #endif
 
         //
@@ -8896,7 +9128,22 @@ static cpm18_failure_t cpm18_run_transfer(
             cpm18_core0_transfer.tx_consumed;
 
         if (tx_progress != last_tx_progress) {
+#if CPM18_FAULT_CASE == 6
 
+            uint32_t gap_us =
+                (uint32_t)(now_us - last_tx_progress_us);
+
+            if (gap_us >
+                cpm18_k_result.max_tx_progress_gap_us) {
+
+                cpm18_k_result.max_tx_progress_gap_us =
+                    gap_us;
+            }
+
+            cpm18_k_result.last_tx_progress_elapsed_us =
+                (uint32_t)(now_us - start_us);
+
+#endif
             last_tx_progress = tx_progress;
             last_tx_progress_us = now_us;
         }
@@ -8969,7 +9216,7 @@ static cpm18_failure_t cpm18_run_transfer(
         //
 
         if ((uint32_t)(now_us - start_us) >=
-                CPM18_GROUP_TIMEOUT_US) {
+            CPM18_GROUP_TIMEOUT_US) {
 
             failure = CPM18_FAILURE_GROUP_TIMEOUT;
             break;
@@ -9013,7 +9260,6 @@ static cpm18_failure_t cpm18_run_transfer(
 
     return failure;
 }
-
 
 //
 // Print selected delay statistics.
@@ -10225,7 +10471,6 @@ typedef struct {
 
 static cpm18_j_stats_t cpm18_j_stats;
 
-
 //
 // Check one expected value.
 //
@@ -10263,12 +10508,10 @@ static bool cpm18_j_check(
 static inline uint8_t cpm18_j_mem_data(
     uint32_t address) {
 
-    return (uint8_t)(
-        (address >> 8) ^
-        address ^
-        CPM18_J_MEM_XOR);
+    return (uint8_t)((address >> 8) ^
+                     address ^
+                     CPM18_J_MEM_XOR);
 }
-
 
 //
 // Expected test I/O pattern.
@@ -10277,10 +10520,8 @@ static inline uint8_t cpm18_j_mem_data(
 static inline uint8_t cpm18_j_io_data(
     uint32_t port) {
 
-    return (uint8_t)(
-        port ^ CPM18_J_IO_XOR);
+    return (uint8_t)(port ^ CPM18_J_IO_XOR);
 }
-
 
 //
 // Expected non-USART shared-register pattern.
@@ -10289,8 +10530,7 @@ static inline uint8_t cpm18_j_io_data(
 static inline uint8_t cpm18_j_shared_data(
     uint32_t offset) {
 
-    return (uint8_t)(
-        CPM18_J_SHARED_BASE + offset);
+    return (uint8_t)(CPM18_J_SHARED_BASE + offset);
 }
 
 //
@@ -10316,26 +10556,24 @@ static bool cpm18_j_check_quiescent(void) {
         state == CPM18_STATE_IDLE ||
         state == CPM18_STATE_DONE;
 
-    return
-        cpm18_j_check(
-            "Core1 quiescent",
-            0u,
-            state_ok ? 1u : 0u,
-            1u) &&
+    return cpm18_j_check(
+               "Core1 quiescent",
+               0u,
+               state_ok ? 1u : 0u,
+               1u) &&
 
-        cpm18_j_check(
-            "Request/ACK",
-            0u,
-            ack,
-            request) &&
+           cpm18_j_check(
+               "Request/ACK",
+               0u,
+               ack,
+               request) &&
 
-        cpm18_j_check(
-            "Abort requested",
-            0u,
-            cpm18_abort_requested() ? 1u : 0u,
-            0u);
+           cpm18_j_check(
+               "Abort requested",
+               0u,
+               cpm18_abort_requested() ? 1u : 0u,
+               0u);
 }
-
 
 //
 // Verify USART idle state.
@@ -10343,30 +10581,29 @@ static bool cpm18_j_check_quiescent(void) {
 
 static bool cpm18_j_check_idle(void) {
 
-    return
-        cpm18_j_check(
-            "PUTCH_TXREADY",
-            PUTCH_TXREADY,
-            IO_VOLATILE(PUTCH_TXREADY),
-            0u) &&
+    return cpm18_j_check(
+               "PUTCH_TXREADY",
+               PUTCH_TXREADY,
+               IO_VOLATILE(PUTCH_TXREADY),
+               0u) &&
 
-        cpm18_j_check(
-            "PUTCH_TRIGGER",
-            PUTCH_TRIGGER,
-            IO_VOLATILE(PUTCH_TRIGGER),
-            0u) &&
+           cpm18_j_check(
+               "PUTCH_TRIGGER",
+               PUTCH_TRIGGER,
+               IO_VOLATILE(PUTCH_TRIGGER),
+               0u) &&
 
-        cpm18_j_check(
-            "GETCH_RXREADY",
-            GETCH_RXREADY,
-            IO_VOLATILE(GETCH_RXREADY),
-            0u) &&
+           cpm18_j_check(
+               "GETCH_RXREADY",
+               GETCH_RXREADY,
+               IO_VOLATILE(GETCH_RXREADY),
+               0u) &&
 
-        cpm18_j_check(
-            "GETCH_ACK",
-            GETCH_ACK,
-            IO_VOLATILE(GETCH_ACK),
-            0u);
+           cpm18_j_check(
+               "GETCH_ACK",
+               GETCH_ACK,
+               IO_VOLATILE(GETCH_ACK),
+               0u);
 }
 
 //
@@ -10455,7 +10692,6 @@ static bool cpm18_j_check_mem(void) {
     return true;
 }
 
-
 //
 // Verify all 256 test I/O registers.
 //
@@ -10478,7 +10714,6 @@ static bool cpm18_j_check_io(void) {
 
     return true;
 }
-
 
 //
 // Verify non-USART shared registers.
@@ -10517,7 +10752,6 @@ static bool cpm18_j_check_shared(
 
     return true;
 }
-
 
 //
 // Prepare retention sentinels before groups B-I.
@@ -10618,8 +10852,7 @@ static bool cpm18_j_prepare(void) {
     }
 
     uint32_t elapsed_us =
-        (uint32_t)(
-            time_us_32() - start_us);
+        (uint32_t)(time_us_32() - start_us);
 
     printf("   MEM: 65536 bytes PASS\n");
     printf("   IO_TEST: 256 bytes PASS\n");
@@ -10694,7 +10927,6 @@ static bool cpm18_j_check_retention(void) {
 
     return true;
 }
-
 
 //
 // J-6: Reinitialize shared registers.
@@ -10897,8 +11129,7 @@ static bool cpm18_test_j(void) {
     }
 
     uint32_t elapsed_us =
-        (uint32_t)(
-            time_us_32() - start_us);
+        (uint32_t)(time_us_32() - start_us);
 
     printf("\nJ: Summary\n");
 
@@ -10926,7 +11157,6 @@ static bool cpm18_test_j(void) {
     return pass;
 }
 
-
 //
 // Stop Core1 and perform safe finalization.
 //
@@ -10948,8 +11178,7 @@ static bool cpm18_finish_core1(bool normal) {
 #if CPM18_FAULT_CASE != 0
 
     cpm18_k_result.stop_elapsed_us =
-        (uint32_t)(
-            time_us_32() - stop_start_us);
+        (uint32_t)(time_us_32() - stop_start_us);
 
     cpm18_k_result.actual_stopped = stopped;
 
@@ -11096,12 +11325,11 @@ static bool cpm18_k_check_result(void) {
         "   Stop elapsed=%" PRIu32 " us\n",
         r->stop_elapsed_us);
 
-    return
-        r->injected &&
-        failure_ok &&
-        r->abort_observed &&
-        stop_ok &&
-        cleanup_ok;
+    return r->injected &&
+           failure_ok &&
+           r->abort_observed &&
+           stop_ok &&
+           cleanup_ok;
 }
 
 #endif
@@ -11171,7 +11399,7 @@ static bool cpm18_test_k_progress(void) {
         expected_failure,
         true);
 
-    //printf("\n%s\n", name);
+    // printf("\n%s\n", name);
 
     //
     // Reuse the normal transfer implementation.
@@ -11204,13 +11432,11 @@ static bool cpm18_test_k_progress(void) {
     // Verify the recorded failure reason.
     //
 
-    return
-        cpm18_k_result.injected &&
-        cpm18_k_result.actual_failure ==
-            expected_failure &&
-        cpm18_k_result.abort_observed;
+    return cpm18_k_result.injected &&
+           cpm18_k_result.actual_failure ==
+               expected_failure &&
+           cpm18_k_result.abort_observed;
 }
-
 
 //
 // Verify K-1 through K-3 specific conditions.
@@ -11286,7 +11512,7 @@ static bool cpm18_k_check_progress(void) {
             r->injection_elapsed_us &&
         stall_us >= CPM18_PROGRESS_TIMEOUT_US &&
         stall_us <= CPM18_PROGRESS_TIMEOUT_US +
-                    CPM18_K_TIMEOUT_MARGIN_US;
+                        CPM18_K_TIMEOUT_MARGIN_US;
 
     //
     // Core0-owned error counters.
@@ -11371,14 +11597,328 @@ static bool cpm18_k_check_progress(void) {
         "   Core1 transfer counts: %s\n",
         core1_counts_ok ? "PASS" : "FAIL");
 
-    return
-        injection_ok &&
+    return injection_ok &&
+           counts_ok &&
+           continuation_ok &&
+           timing_ok &&
+           protocol_ok &&
+           data_ok &&
+           core1_counts_ok;
+}
+
+#endif
+
+#if CPM18_FAULT_CASE >= 4 && CPM18_FAULT_CASE <= 6
+
+static bool cpm18_test_k_extended(void) {
+
+#if CPM18_FAULT_CASE == 4
+
+    const char *name =
+        "K-4: Core1 completion timeout";
+
+    const cpm18_failure_t expected_failure =
+        CPM18_FAILURE_COMPLETION_TIMEOUT;
+
+#elif CPM18_FAULT_CASE == 5
+
+    const char *name =
+        "K-5: Abort request";
+
+    const cpm18_failure_t expected_failure =
+        CPM18_FAILURE_ABORT;
+
+#else
+
+    const char *name =
+        "K-6: Overall group timeout";
+
+    const cpm18_failure_t expected_failure =
+        CPM18_FAILURE_GROUP_TIMEOUT;
+
+#endif
+
+    cpm18_k_result_init(
+        expected_failure,
+        true);
+
+    bool completed =
+        cpm18_test_transfer(
+            name,
+            CPM18_CMD_TEST_B,
+            CPM18_K_TRANSFER_SIZE,
+            0u,
+            CPM18_PATTERN_SEQUENTIAL,
+            CPM18_PATTERN_SEQUENTIAL,
+            0u);
+
+    if (completed) {
+
+        printf(
+            "ERROR: Unexpected transfer completion\n");
+
+        return false;
+    }
+
+    return cpm18_k_result.injected &&
+           cpm18_k_result.actual_failure ==
+               expected_failure &&
+           cpm18_k_result.abort_observed;
+}
+
+#endif
+
+#if CPM18_FAULT_CASE >= 4 && CPM18_FAULT_CASE <= 6
+
+//
+// Verify K-4 through K-6 specific conditions.
+//
+// Core1-owned results may be inspected only
+// after STOPPED has been confirmed.
+//
+
+static bool cpm18_k_check_extended(void) {
+
+    const cpm18_k_result_t *r =
+        &cpm18_k_result;
+
+    const cpm18_core0_transfer_t *s =
+        &cpm18_core0_transfer;
+
+    bool injection_ok = false;
+    bool counts_ok = false;
+    bool timing_ok = false;
+    bool specific_ok = false;
+
+    bool protocol_ok =
+        s->protocol_errors == 0u;
+
+    bool data_ok = false;
+    bool core1_counts_ok = false;
+
+    uint32_t duration_us = 0u;
+
+    bool duration_valid =
+        r->injected &&
+        r->transfer_elapsed_us >=
+            r->injection_elapsed_us;
+
+    if (duration_valid) {
+
+        duration_us =
+            r->transfer_elapsed_us -
+            r->injection_elapsed_us;
+    }
+
+    printf("\nK: Extended verification\n");
+
+    printf(
+        "   At injection: TX=%" PRIu32
+        " RX=%" PRIu32 "\n",
+        r->tx_at_injection,
+        r->rx_at_injection);
+
+    printf(
+        "   At failure:   TX=%" PRIu32
+        " RX=%" PRIu32 "\n",
+        r->tx_at_failure,
+        r->rx_at_failure);
+
+    printf(
+        "   Injection elapsed=%" PRIu32 " us\n",
+        r->injection_elapsed_us);
+
+#if CPM18_FAULT_CASE == 4
+
+    injection_ok =
+        r->injected &&
+        r->tx_at_injection ==
+            CPM18_K_TRANSFER_SIZE &&
+        r->rx_at_injection == 0u;
+
+    counts_ok =
+        r->tx_at_failure ==
+        CPM18_K_TRANSFER_SIZE;
+
+    //
+    // The injection observation may be slightly
+    // later than the last TX progress timestamp.
+    //
+
+    timing_ok =
+        duration_valid &&
+        duration_us >=
+            CPM18_PROGRESS_TIMEOUT_US -
+                CPM18_K_TIMEOUT_MARGIN_US &&
+        duration_us <=
+            CPM18_PROGRESS_TIMEOUT_US +
+                CPM18_K_TIMEOUT_MARGIN_US;
+
+    //
+    // Confirm that the current command was
+    // never acknowledged.
+    //
+
+    specific_ok =
+        r->completion_withheld &&
+        atomic_load_explicit(
+            &cpm18_ack,
+            memory_order_acquire) !=
+            atomic_load_explicit(
+                &cpm18_request,
+                memory_order_relaxed);
+
+    printf(
+        "   Completion wait=%" PRIu32 " us\n",
+        duration_us);
+
+    printf(
+        "   Completion withheld: %s\n",
+        specific_ok ? "PASS" : "FAIL");
+
+#elif CPM18_FAULT_CASE == 5
+
+    injection_ok =
+        r->injected &&
+        r->tx_at_injection ==
+            CPM18_K_STALL_COUNT &&
+        r->rx_at_injection == 0u;
+
+    counts_ok =
+        r->tx_at_failure ==
+        CPM18_K_STALL_COUNT;
+
+    timing_ok =
+        duration_valid &&
+        duration_us <=
+            CPM18_K5_ABORT_MARGIN_US;
+
+    specific_ok =
+        r->tx_at_failure ==
+            r->tx_at_injection &&
+        r->rx_at_failure ==
+            r->rx_at_injection;
+
+    printf(
+        "   Abort detection=%" PRIu32 " us\n",
+        duration_us);
+
+    printf(
+        "   No additional transfer: %s\n",
+        specific_ok ? "PASS" : "FAIL");
+
+#else
+
+    injection_ok =
+        r->injected &&
+        r->tx_at_injection == 0u &&
+        r->rx_at_injection == 0u;
+
+    counts_ok =
+        r->tx_at_failure >= CPM18_K6_MIN_COUNT &&
+        r->tx_at_failure <= CPM18_K6_MAX_COUNT;
+
+    timing_ok =
+        r->transfer_elapsed_us >=
+            CPM18_GROUP_TIMEOUT_US &&
+        r->transfer_elapsed_us <=
+            CPM18_GROUP_TIMEOUT_US +
+                CPM18_K_TIMEOUT_MARGIN_US;
+
+    uint32_t final_gap_us =
+        r->transfer_elapsed_us -
+        r->last_tx_progress_elapsed_us;
+
+    specific_ok =
+        r->tx_at_failure != 0u &&
+        r->max_tx_progress_gap_us != 0u &&
+        r->max_tx_progress_gap_us <
+            CPM18_PROGRESS_TIMEOUT_US &&
+        final_gap_us <
+            CPM18_PROGRESS_TIMEOUT_US;
+
+    printf(
+        "   Group elapsed=%" PRIu32 " us\n",
+        r->transfer_elapsed_us);
+
+    printf(
+        "   Maximum TX progress gap=%" PRIu32
+        " us\n",
+        r->max_tx_progress_gap_us);
+
+    printf(
+        "   Final TX progress gap=%" PRIu32
+        " us\n",
+        final_gap_us);
+
+    printf(
+        "   Continuous TX progress: %s\n",
+        specific_ok ? "PASS" : "FAIL");
+
+#endif
+
+    //
+    // Common transfer count conditions.
+    //
+
+    counts_ok =
         counts_ok &&
-        continuation_ok &&
-        timing_ok &&
-        protocol_ok &&
-        data_ok &&
-        core1_counts_ok;
+        s->tx_granted == r->tx_at_failure &&
+        s->tx_consumed == r->tx_at_failure &&
+        s->rx_published == 0u &&
+        s->rx_acked == 0u &&
+        r->rx_at_failure == 0u;
+
+    //
+    // Never inspect Core1-owned results
+    // without confirmed STOPPED.
+    //
+
+    if (r->actual_stopped) {
+
+        data_ok =
+            s->tx_errors == 0u &&
+            cpm18_result.tx_errors == 0u &&
+            cpm18_result.rx_errors == 0u;
+
+        core1_counts_ok =
+            cpm18_result.tx_count ==
+                r->tx_at_failure &&
+            cpm18_result.rx_count ==
+                r->rx_at_failure;
+    }
+
+    printf(
+        "   Injection point: %s\n",
+        injection_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Transfer counts: %s\n",
+        counts_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Detection timing: %s\n",
+        timing_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Protocol errors: %s\n",
+        protocol_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Data integrity: %s\n",
+        data_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Core1 transfer counts: %s\n",
+        core1_counts_ok ? "PASS" : "FAIL");
+
+    return injection_ok &&
+           counts_ok &&
+           timing_ok &&
+           specific_ok &&
+           protocol_ok &&
+           data_ok &&
+           core1_counts_ok;
 }
 
 #endif
@@ -11543,7 +12083,6 @@ int z80_test_main(void) {
         pass = cpm18_test_j();
     }
 
-
     //
     // Normal tests A-J:
     // Stop Core1 and perform finalization.
@@ -11567,7 +12106,15 @@ int z80_test_main(void) {
 
     if (pass) {
 
+#if CPM18_FAULT_CASE >= 1 && CPM18_FAULT_CASE <= 3
+
         pass = cpm18_test_k_progress();
+
+#elif CPM18_FAULT_CASE >= 4 && CPM18_FAULT_CASE <= 6
+
+        pass = cpm18_test_k_extended();
+
+#endif
     }
 
     //
@@ -11586,8 +12133,17 @@ int z80_test_main(void) {
     bool common_ok =
         cpm18_k_check_result();
 
+#if CPM18_FAULT_CASE >= 1 && CPM18_FAULT_CASE <= 3
+
     bool progress_ok =
         cpm18_k_check_progress();
+
+#elif CPM18_FAULT_CASE >= 4 && CPM18_FAULT_CASE <= 6
+
+    bool progress_ok =
+        cpm18_k_check_extended();
+
+#endif
 
     pass =
         pass &&
