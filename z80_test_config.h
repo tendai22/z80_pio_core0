@@ -30,6 +30,20 @@
 #if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 18
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
+//
+// MODE 18 fault injection test selection.
+//
+// 0: Normal tests A-J
+// 1: K-1 TX progress timeout
+// 2: K-2 RX progress timeout
+// 3: K-3 Full-duplex partial stall
+// 4: K-4 Core1 completion timeout
+// 5: K-5 Abort request
+// 6: K-6 Overall group timeout
+// 7: K-7 Core1 stop timeout
+//
+
+#define CPM18_FAULT_CASE 0
 
 //
 // Select virtual I/O service.

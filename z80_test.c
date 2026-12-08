@@ -6240,6 +6240,17 @@ int z80_test_main(void) {
 }
 
 #elif Z80_TEST_8_3_MODE == 18
+//
+// Group K: Fault injection configuration.
+//
+
+#ifndef CPM18_FAULT_CASE
+#error "CPM18_FAULT_CASE is not defined"
+#endif
+
+#if CPM18_FAULT_CASE < 0 || CPM18_FAULT_CASE > 7
+#error "Invalid CPM18_FAULT_CASE"
+#endif
 
 //
 // CP/M Step 3-6:
@@ -8284,7 +8295,6 @@ static bool cpm18_test_a(void) {
 // ============================================================
 
 static bool cpm18_stop_core1(bool normal) {
-
     if (normal) {
 
         cpm18_issue_command(CPM18_CMD_STOP);
@@ -8558,6 +8568,43 @@ typedef enum {
     CPM18_FAILURE_ABORT
 } cpm18_failure_t;
 
+#if CPM18_FAULT_CASE != 0
+
+//
+// Group K test result.
+//
+// Owned exclusively by Core0.
+//
+
+typedef struct {
+    bool injected;
+
+    cpm18_failure_t expected_failure;
+    cpm18_failure_t actual_failure;
+
+    uint32_t injection_elapsed_us;
+    uint32_t transfer_elapsed_us;
+    uint32_t stop_elapsed_us;
+
+    uint32_t tx_at_injection;
+    uint32_t rx_at_injection;
+
+    uint32_t tx_at_failure;
+    uint32_t rx_at_failure;
+
+    bool abort_observed;
+
+    bool expected_stopped;
+    bool actual_stopped;
+
+    bool core1_result_accessed;
+    bool shared_reinitialized;
+
+} cpm18_k_result_t;
+
+static cpm18_k_result_t cpm18_k_result;
+
+#endif
 
 //
 // Convert failure reason to diagnostic text.
@@ -8594,6 +8641,28 @@ static const char *cpm18_failure_name(
     }
 }
 
+#if CPM18_FAULT_CASE != 0
+
+//
+// Initialize Group K result.
+//
+
+static void cpm18_k_result_init(
+    cpm18_failure_t expected_failure,
+    bool expected_stopped) {
+
+    cpm18_k_result =
+        (cpm18_k_result_t){
+
+            .expected_failure =
+                expected_failure,
+
+            .expected_stopped =
+                expected_stopped
+        };
+}
+
+#endif
 
 //
 // Execute Core0 services while waiting
@@ -10726,8 +10795,184 @@ static bool cpm18_test_j(void) {
 }
 
 
+//
+// Stop Core1 and perform safe finalization.
+//
+// Do not access Core1-owned results or
+// shared registers unless STOPPED is confirmed.
+//
 
+static bool cpm18_finish_core1(bool normal) {
 
+#if CPM18_FAULT_CASE != 0
+
+    uint32_t stop_start_us = time_us_32();
+
+#endif
+
+    bool stopped =
+        cpm18_stop_core1(normal);
+
+#if CPM18_FAULT_CASE != 0
+
+    cpm18_k_result.stop_elapsed_us =
+        (uint32_t)(
+            time_us_32() - stop_start_us);
+
+    cpm18_k_result.actual_stopped = stopped;
+
+#endif
+
+    printf(
+        "\nCore1 stop: %s\n",
+        stopped ? "PASS" : "FAIL");
+
+    if (!stopped) {
+
+        printf(
+            "ERROR: Core1 quiescence "
+            "not confirmed\n");
+
+        printf(
+            "Shared registers "
+            "not reinitialized\n");
+
+        return false;
+    }
+
+    //
+    // Core1 is now quiescent.
+    //
+
+    if (!normal) {
+
+        printf(
+            "Final Core1 TX=%" PRIu32
+            " RX=%" PRIu32 "\n",
+            cpm18_result.tx_count,
+            cpm18_result.rx_count);
+
+#if CPM18_FAULT_CASE != 0
+
+        cpm18_k_result.core1_result_accessed = true;
+
+#endif
+
+        printf(
+            "Final PUTCH: "
+            "TRIGGER=%u TXREADY=%u DATA=%02X\n",
+            (unsigned int)
+                IO_VOLATILE(PUTCH_TRIGGER),
+            (unsigned int)
+                IO_VOLATILE(PUTCH_TXREADY),
+            (unsigned int)
+                IO_VOLATILE(PUTCH_DATA));
+
+        printf(
+            "Final GETCH: "
+            "ACK=%u RXREADY=%u DATA=%02X\n",
+            (unsigned int)
+                IO_VOLATILE(GETCH_ACK),
+            (unsigned int)
+                IO_VOLATILE(GETCH_RXREADY),
+            (unsigned int)
+                IO_VOLATILE(GETCH_DATA));
+    }
+
+    io_shared_init();
+
+#if CPM18_FAULT_CASE != 0
+
+    cpm18_k_result.shared_reinitialized = true;
+
+#endif
+
+    return true;
+}
+
+#if CPM18_FAULT_CASE != 0
+
+//
+// Common Group K result verification.
+//
+
+static bool cpm18_k_check_result(void) {
+
+    const cpm18_k_result_t *r =
+        &cpm18_k_result;
+
+    bool failure_ok =
+        r->actual_failure ==
+        r->expected_failure;
+
+    bool stop_ok =
+        r->actual_stopped ==
+        r->expected_stopped;
+
+    bool cleanup_ok;
+
+    if (r->expected_stopped) {
+
+        cleanup_ok =
+            r->core1_result_accessed &&
+            r->shared_reinitialized;
+
+    } else {
+
+        cleanup_ok =
+            !r->core1_result_accessed &&
+            !r->shared_reinitialized;
+    }
+
+    printf("\nK: Common result verification\n");
+
+    printf(
+        "   Fault injected: %s\n",
+        r->injected ? "PASS" : "FAIL");
+
+    printf(
+        "   Expected failure: %s\n",
+        cpm18_failure_name(
+            r->expected_failure));
+
+    printf(
+        "   Actual failure: %s\n",
+        cpm18_failure_name(
+            r->actual_failure));
+
+    printf(
+        "   Failure reason: %s\n",
+        failure_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   ABORT observed: %s\n",
+        r->abort_observed ? "PASS" : "FAIL");
+
+    printf(
+        "   Stop result: %s\n",
+        stop_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Safe finalization: %s\n",
+        cleanup_ok ? "PASS" : "FAIL");
+
+    printf(
+        "   Transfer elapsed=%" PRIu32 " us\n",
+        r->transfer_elapsed_us);
+
+    printf(
+        "   Stop elapsed=%" PRIu32 " us\n",
+        r->stop_elapsed_us);
+
+    return
+        r->injected &&
+        failure_ok &&
+        r->abort_observed &&
+        stop_ok &&
+        cleanup_ok;
+}
+
+#endif
 
 // ============================================================
 // MODE 18 main
@@ -10880,11 +11125,11 @@ int z80_test_main(void) {
     //
 
     bool stopped =
-        cpm18_stop_core1(pass);
+         cpm18_finish_core1(pass);
 
-    printf(
-        "\nCore1 stop: %s\n",
-        stopped ? "PASS" : "FAIL");
+    //printf(
+    //    "\nCore1 stop: %s\n",
+    //    stopped ? "PASS" : "FAIL");
 
     if (stopped) {
 
@@ -10936,9 +11181,9 @@ int z80_test_main(void) {
 
     pass = pass && stopped;
 
-    printf(
-        "\nMODE 18 Stage 6: %s\n",
-        pass ? "PASS" : "FAIL");
+    //printf(
+    //    "\nMODE 18 Stage 6: %s\n",
+    //    pass ? "PASS" : "FAIL");
 
     while (true) {
         tight_loop_contents();
