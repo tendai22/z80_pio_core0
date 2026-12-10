@@ -21,7 +21,7 @@
 // Z80 clock and reset configuration
 //
 
-#define Z80_INITIAL_CLK_HZ 100000u
+#define Z80_INITIAL_CLK_HZ 2500000u
 #define Z80_RESET_HOLD_US 1000u
 
 //

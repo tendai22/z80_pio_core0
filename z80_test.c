@@ -24,6 +24,7 @@
 #include "vuart.h"
 #include "z80_test.h"
 
+#if Z80_TEST_8_3_MODE <= 18
 //
 // Shared test control
 //
@@ -13167,3 +13168,5 @@ fail:
 }
 
 #endif
+
+#endif // Z80_TEST_8_3_MODE <= 18

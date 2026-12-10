@@ -626,6 +626,66 @@ void z80_test_code(void) {
            0xCC, 256u);
 
     mem[TEST_CPM_IO_RESULT_ADDR] = 0x00u;
+#endif
+#if Z80_TEST_8_3_MODE == 19
+
+//
+// CP/M Step 4-4:
+// Z80 USB CDC console echo test.
+//
+
+static const uint8_t test_cpm_cdc_program[] = {
+
+    // 0000: DI
+    0xF3,
+
+    //
+    // RX_WAIT
+    //
+
+    // 0001: IN A,(00h)
+    0xDB, 0x00,
+
+    // 0003: AND 02h
+    0xE6, 0x02,
+
+    // 0005: JR Z,0001h
+    0x28, 0xFA,
+
+    // 0007: IN A,(01h)
+    0xDB, 0x01,
+
+    // 0009: LD B,A
+    0x47,
+
+    //
+    // TX_WAIT
+    //
+
+    // 000A: IN A,(00h)
+    0xDB, 0x00,
+
+    // 000C: AND 01h
+    0xE6, 0x01,
+
+    // 000E: JR Z,000Ah
+    0x28, 0xFA,
+
+    // 0010: LD A,B
+    0x78,
+
+    // 0011: OUT (01h),A
+    0xD3, 0x01,
+
+    // 0013: JR 0001h
+    0x18, 0xEC
+};
+
+_Static_assert(
+    sizeof(test_cpm_cdc_program) == 0x15u,
+    "Unexpected CDC echo program size");
+    LOAD_TEST_CODE(test_cpm_cdc_program);
+
 #else
     LOAD_TEST_CODE(test5_program);
 #endif

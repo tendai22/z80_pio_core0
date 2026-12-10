@@ -25,6 +25,11 @@ endif()
 # ====================================================================================
 set(PICO_BOARD waveshare_rp2350_zero CACHE STRING "Board type")
 
+# Disable USB background task.
+# USB hardware interrupts remain enabled.
+set(PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK 0 CACHE BOOL
+    "Disable stdio USB background task")
+
 # Pull in Raspberry Pi Pico SDK (must be before project)
 include(pico_sdk_import.cmake)
 
@@ -53,6 +58,7 @@ target_sources(z80_pio_core0 PRIVATE
 #
 target_sources(z80_pio_core0 PRIVATE
     z80_test.c
+    z80_test2.c
     z80_test_code.c
 )
 
@@ -69,6 +75,11 @@ target_sources(z80_pio_core0 PRIVATE
 target_sources(z80_pio_core0 PRIVATE
     cpm_io.c
     vuart.c
+    cdc_console.c
+)
+
+target_compile_definitions(z80_pio_core0 PRIVATE
+    PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
 )
 
 pico_set_program_name(z80_pio_core0 "z80_pio_core0")
