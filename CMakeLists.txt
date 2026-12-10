@@ -76,7 +76,29 @@ target_sources(z80_pio_core0 PRIVATE
     cpm_io.c
     vuart.c
     cdc_console.c
+    flp_service.c
 )
+
+#
+# QMI FLASH / Virtual floppy
+#
+target_sources(z80_pio_core0 PRIVATE
+    qmi_flash.c
+    pt_qmi_flash.c
+    pt_qmi_floppy.c
+    memprt.c
+)
+
+#
+# Generate protothread tables
+#
+include(cmake/generate_pt_tables.cmake)
+
+generate_pt_tables(z80_pio_core0
+    pt_qmi_flash.c
+    pt_qmi_floppy.c
+)
+
 
 target_compile_definitions(z80_pio_core0 PRIVATE
     PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
