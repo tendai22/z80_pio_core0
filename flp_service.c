@@ -350,3 +350,46 @@ void flp_service_poll(void) {
         break;
     }
 }
+
+//
+// Recover an outstanding request after Z80 stop.
+//
+// Core0 only.
+//
+// Preconditions:
+//   - Core1 has completed the Z80 stop sequence.
+//   - Z80 restart is not permitted during recovery.
+//   - Core0 continues polling all lower layers.
+//
+// Return:
+//   true  : Recovery completed.
+//   false : Recovery still in progress.
+//
+bool flp_service_recover_poll(void) {
+
+    if (z80_get_state() != Z80_STATE_STOPPED)
+        return false;
+
+    if (!initialized)
+        return false;
+
+    //
+    // Consume a completed result on behalf of Core1.
+    //
+    if (IO_VOLATILE(FLP_RESULT) != 0u) {
+
+        __dmb();
+
+        //
+        // Discard the result of the interrupted
+        // Z80 operation.
+        //
+        IO_VOLATILE(FLP_RESULT) = 0u;
+    }
+
+    //
+    // The normal service state machine will
+    // release ACK and TRIGGER.
+    //
+    return flp_service_is_idle();
+}

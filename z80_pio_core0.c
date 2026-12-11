@@ -658,6 +658,15 @@ static z80_bus_exit_t __time_critical_func(z80_bus_loop)(void) {
             // Execute I/O service.
             //
             z80_io_write(port, data);
+
+            //
+            // Abort before releasing WAIT#.
+            //
+            if (z80_reset_requested()) {
+                TEST_CLR();
+                return Z80_BUS_EXIT_RESET_REQUEST;
+            }
+
             //
             // Release WAIT#.
             //

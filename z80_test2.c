@@ -742,4 +742,251 @@ int z80_test_main(void) {
 
 #endif // MODE 21
 
-#endif
+#if Z80_TEST_8_3_MODE == 22
+
+#define CPM22_SECTOR_SIZE   128u
+#define CPM22_MEMORY_SIZE   65536u
+#define CPM22_TIMEOUT_US    1000000u
+
+#define CPM22_FDC_READ      0u
+
+//
+// Test request.
+//
+// Core0 writes before publishing request.
+// Core1 reads after acquiring request.
+//
+typedef struct {
+
+    uint8_t command;
+    uint8_t drive;
+    uint8_t track;
+    uint8_t sector;
+    uint16_t dma;
+
+} cpm22_request_t;
+
+//
+// Test result.
+//
+// Core1 writes before publishing done.
+// Core0 reads after acquiring done.
+//
+typedef struct {
+
+    uint8_t status;
+    uint8_t status_again;
+    uint8_t error;
+    uint32_t elapsed_us;
+
+} cpm22_result_t;
+
+static cpm22_request_t cpm22_request;
+static cpm22_result_t cpm22_result;
+
+static atomic_bool cpm22_ready;
+static atomic_bool cpm22_start;
+static atomic_bool cpm22_done;
+
+static uint8_t cpm22_expected[CPM22_SECTOR_SIZE];
+
+//
+// Core0 polling services.
+//
+static void cpm22_poll(void) {
+
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+
+    tight_loop_contents();
+}
+
+//
+// Wait for terminal key.
+//
+static void cpm22_wait_key(void) {
+
+    while (true) {
+
+        tud_task();
+
+        if (tud_cdc_n_available(0)) {
+
+            uint8_t ch;
+
+            tud_cdc_n_read(0, &ch, 1);
+
+            return;
+        }
+
+        tight_loop_contents();
+    }
+}
+
+static bool cpm22_timeout(uint32_t start) {
+
+    return (uint32_t)(time_us_32() - start)
+           >= CPM22_TIMEOUT_US;
+}
+
+// Core1: emulate Z80 I/O instructions.
+static void cpm22_core1_entry(void) {
+    (void)save_and_disable_interrupts();
+    cpm_io_init();
+    atomic_store_explicit(&cpm22_ready, true, memory_order_release);
+    while (true) {
+        while (!atomic_load_explicit(&cpm22_start, memory_order_acquire))
+            tight_loop_contents();
+        cpm22_request_t req = cpm22_request;
+        atomic_store_explicit(&cpm22_start, false, memory_order_release);
+        cpm_io_write(FDCD, req.drive);
+        cpm_io_write(FDCT, req.track);
+        cpm_io_write(FDCS, req.sector);
+        cpm_io_write(DMAL, (uint8_t)req.dma);
+        cpm_io_write(DMAH, (uint8_t)(req.dma >> 8));
+        uint32_t start = time_us_32();
+        cpm_io_write(FDCOP, req.command);
+        cpm22_result.elapsed_us = time_us_32() - start;
+        cpm22_result.status = cpm_io_read(FDCST);
+        cpm22_result.status_again = cpm_io_read(FDCST);
+        cpm22_result.error = cpm_io_get_last_error();
+        atomic_store_explicit(&cpm22_done, true, memory_order_release);
+    }
+}
+
+static bool cpm22_read_reference(uint8_t drive, uint32_t lba) {
+    if (!flp_service_is_idle()) return false;
+    if (!pt_issue_floppy_read(drive, lba, cpm22_expected)) return false;
+    uint32_t start = time_us_32();
+    while (!pt_floppy_is_done() || !pt_floppy_issue_ready()) {
+        cpm22_poll();
+        if (cpm22_timeout(start)) return false;
+    }
+    return pt_floppy_error_code() == PT_FLOPPY_RESULT_OK;
+}
+
+static bool cpm22_execute(uint8_t command, uint8_t drive,
+                          uint8_t track, uint8_t sector, uint16_t dma) {
+    if (!flp_service_is_idle()) return false;
+    if (atomic_load_explicit(&cpm22_start, memory_order_acquire)) return false;
+    cpm22_request = (cpm22_request_t){command, drive, track, sector, dma};
+    atomic_store_explicit(&cpm22_done, false, memory_order_relaxed);
+    atomic_store_explicit(&cpm22_start, true, memory_order_release);
+    uint32_t start = time_us_32();
+    while (!atomic_load_explicit(&cpm22_done, memory_order_acquire)) {
+        cpm22_poll();
+        if (cpm22_timeout(start)) {
+            // No further requests after timeout. Recovery is a separate test.
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool cpm22_check(const char *name, bool ok) {
+    printf("   %s: %s\n", name, ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+static bool cpm22_test_read(char name, uint8_t drive, uint8_t track,
+                            uint8_t sector, uint16_t dma) {
+    uint32_t lba = (uint32_t)track * 26u + sector - 1u;
+    uint32_t end = (uint32_t)dma + CPM22_SECTOR_SIZE;
+    printf("\n%c: Drive %c T=%u S=%u LBA=%lu DMA=%04X\n",
+           name, 'A'+drive, track, sector, (unsigned long)lba, dma);
+    if (end > CPM22_MEMORY_SIZE) return false;
+    if (!cpm22_read_reference(drive, lba)) return false;
+    printf("   Reference READ: PASS\n");
+    memset(mem, 0xA5, CPM22_MEMORY_SIZE);
+    for (uint32_t i=0; i<CPM22_SECTOR_SIZE; ++i)
+        mem[(uint32_t)dma+i] = (uint8_t)~cpm22_expected[i];
+    if (!cpm22_execute(CPM22_FDC_READ, drive, track, sector, dma)) return false;
+    bool ok = true;
+    ok &= cpm22_check("Core1 completion", true);
+    ok &= cpm22_check("FDCST=00", cpm22_result.status == 0u);
+    ok &= cpm22_check("FDCST retention", cpm22_result.status_again == cpm22_result.status);
+    ok &= cpm22_check("ERROR=0", cpm22_result.error == FLP_ERR_OK);
+    ok &= cpm22_check("DMA data", memcmp(&mem[dma], cpm22_expected, CPM22_SECTOR_SIZE)==0);
+    uint32_t errors=0;
+    for (uint32_t i=0; i<CPM22_MEMORY_SIZE; ++i)
+        if ((i<dma || i>=end) && mem[i]!=0xA5u) ++errors;
+    printf("   Memory retention: %s (errors=%lu)\n", errors ? "FAIL":"PASS", (unsigned long)errors);
+    ok &= errors==0;
+    ok &= cpm22_check("RELEASE", IO_VOLATILE(FLP_TRIGGER)==0u && IO_VOLATILE(FLP_ACK)==0u && IO_VOLATILE(FLP_RESULT)==0u);
+    ok &= cpm22_check("Service idle", flp_service_is_idle());
+    printf("   FDCOP elapsed=%lu us\n   %s\n", (unsigned long)cpm22_result.elapsed_us, ok?"PASS":"FAIL");
+    return ok;
+}
+
+static bool cpm22_test_invalid(char name, uint8_t command, uint8_t drive,
+                               uint8_t track, uint8_t sector, uint16_t dma,
+                               uint8_t expected_error) {
+    printf("\n%c: Invalid parameter test\n   CMD=%02X D=%u T=%u S=%u DMA=%04X\n", name, command, drive, track, sector, dma);
+    memset(mem, 0xA5, CPM22_MEMORY_SIZE);
+    uint8_t before[11];
+    for (uint32_t i=0; i<11u; ++i) before[i]=IO_VOLATILE(FLP_TRIGGER+i);
+    if (!cpm22_execute(command, drive, track, sector, dma)) return false;
+    bool ok = cpm22_check("FDCST=01 (both reads)", cpm22_result.status==1u && cpm22_result.status_again==1u);
+    bool error_ok=cpm22_result.error==expected_error;
+    printf("   ERROR=%u expected=%u: %s\n", cpm22_result.error, expected_error, error_ok?"PASS":"FAIL");
+    ok &= error_ok;
+    bool shared_ok=true;
+    for (uint32_t i=0; i<11u; ++i) if (before[i]!=IO_VOLATILE(FLP_TRIGGER+i)) shared_ok=false;
+    ok &= cpm22_check("FDC shared retention", shared_ok);
+    uint32_t errors=0;
+    for (uint32_t i=0; i<CPM22_MEMORY_SIZE; ++i) if (mem[i]!=0xA5u) ++errors;
+    printf("   Memory retention: %s (errors=%lu)\n", errors?"FAIL":"PASS", (unsigned long)errors);
+    ok &= errors==0;
+    ok &= cpm22_check("Service idle", flp_service_is_idle());
+    printf("   FDCOP elapsed=%lu us\n   %s\n", (unsigned long)cpm22_result.elapsed_us, ok?"PASS":"FAIL");
+    return ok;
+}
+
+int z80_test_main(void) {
+    z80_gpio_init();
+    stdio_init_all();
+    cpm22_wait_key();
+    printf("\n------ rp2350 start ------\nCP/M Step 6-5: Dual-core FDC service test\nTest mode: 22\n");
+    atomic_init(&cpm22_ready, false);
+    atomic_init(&cpm22_start, false);
+    atomic_init(&cpm22_done, false);
+    z80_mem_init();
+    io_shared_init();
+    qmi_init();
+    bool ok = cpm22_check("Floppy service initialization", flp_service_init());
+    if (ok) {
+        multicore_launch_core1(cpm22_core1_entry);
+        uint32_t start=time_us_32();
+        while (!atomic_load_explicit(&cpm22_ready, memory_order_acquire)) {
+            cpm22_poll();
+            if (cpm22_timeout(start)) { ok=false; break; }
+        }
+        cpm22_check("Core1 startup", ok);
+    }
+    if (ok) ok=cpm22_test_read('A',0,0,1,0x0080u);
+    if (ok) ok=cpm22_test_read('B',1,0,1,0x4000u);
+    if (ok) ok=cpm22_test_read('C',0,1,1,0xE000u);
+    if (ok) ok=cpm22_test_read('D',1,76,26,0xFF80u);
+    if (ok) ok=cpm22_test_read('E',0,0,1,0x0080u);
+    if (ok) ok=cpm22_test_invalid('F',2,0,0,1,0x0080u,FLP_ERR_COMMAND);
+    if (ok) ok=cpm22_test_invalid('G',0,2,0,1,0x0080u,FLP_ERR_DRIVE);
+    if (ok) ok=cpm22_test_invalid('H',0,0,77,1,0x0080u,FLP_ERR_CHS);
+    if (ok) ok=cpm22_test_invalid('I',0,0,0,0,0x0080u,FLP_ERR_CHS);
+    if (ok) ok=cpm22_test_invalid('J',0,0,0,27,0x0080u,FLP_ERR_CHS);
+    if (ok) ok=cpm22_test_invalid('K',0,0,0,1,0xFF81u,FLP_ERR_BUFFER);
+    if (ok) ok=cpm22_test_read('L',0,0,1,0x0080u);
+    if (pt_floppy_issue_ready()) printf("\nStep 6-5-2: %s\n", ok?"PASS":"FAIL");
+    while (true) cpm22_poll();
+    return 0;
+}
+
+#endif // MODE 22
+
+#endif // MODE >= 19

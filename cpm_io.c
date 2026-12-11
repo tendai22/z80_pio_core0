@@ -3,10 +3,16 @@
 //
 #include <stdint.h>
 
+#include "hardware/sync.h"
+#include "io_shared.h"
+
 #include "cpm_io.h"
 #include "flp_protocol.h"
 #include "pico.h"
 #include "vuart.h"
+
+#include "z80_pio_internal.h"
+#include "z80_test_config.h"
 
 //
 // Virtual FDC definitions.
@@ -129,6 +135,9 @@ static uint8_t __time_critical_func(fdc_validate)(
 static void __time_critical_func(fdc_execute)(
     uint8_t command) {
 
+    //
+    // 1. Validate command and parameters.
+    //
     uint8_t error = fdc_validate(command);
 
     if (error != FLP_ERR_OK) {
@@ -137,17 +146,124 @@ static void __time_critical_func(fdc_execute)(
         return;
     }
 
-    //
-    // Step 3-4: Dummy FDC operation.
-    //
-    // No memory transfer.
-    // No shared register access.
-    // No actual floppy operation.
-    //
-    // Replace this section in Step 6.
-    //
+#if Z80_USE_REAL_FDC
 
+    //
+    // 2. Wait for release of the previous request.
+    //
+    while (IO_VOLATILE(FLP_TRIGGER) != 0u) {
+
+        if (z80_reset_requested())
+            return;
+
+        tight_loop_contents();
+    }
+
+    __dmb();
+
+    if (z80_reset_requested())
+        return;
+
+    //
+    // 3. Prepare request parameters.
+    //
+    IO_VOLATILE(FLP_COMMAND) =
+        (command == FDC_CMD_READ)
+            ? FLP_CMD_READ
+            : FLP_CMD_WRITE;
+
+    IO_VOLATILE(FLP_DRIVE_NO)  = fdc.drive;
+    IO_VOLATILE(FLP_HEAD_NO)   = 0u;
+    IO_VOLATILE(FLP_TRACK_NO)  = fdc.track;
+    IO_VOLATILE(FLP_SECTOR_NO) = fdc.sector;
+
+    IO_VOLATILE(FLP_BUFFER_L) = fdc.dma_low;
+    IO_VOLATILE(FLP_BUFFER_H) = fdc.dma_high;
+
+    //
+    // Abort before publishing a new request.
+    //
+    if (z80_reset_requested())
+        return;
+
+    //
+    // 4. Publish request.
+    //
+    // Publish parameters and Z80 memory contents
+    // before setting TRIGGER.
+    //
+    __dmb();
+
+    IO_VOLATILE(FLP_TRIGGER) = 1u;
+
+    //
+    // 5. Wait for acceptance.
+    //
+    while (IO_VOLATILE(FLP_ACK) == 0u) {
+
+        if (z80_reset_requested())
+            return;
+
+        tight_loop_contents();
+    }
+
+    __dmb();
+
+    //
+    // 6. Wait for operation completion.
+    //
+    while (IO_VOLATILE(FLP_RESULT) == 0u) {
+
+        if (z80_reset_requested())
+            return;
+
+        tight_loop_contents();
+    }
+
+    //
+    // Acquire DMA data and error information.
+    //
+    __dmb();
+
+    //
+    // 7. Update Core1-owned FDC status.
+    //
+    error = IO_VOLATILE(FLP_ERROR);
+
+    fdc_set_error(error);
+
+    //
+    // 8. Acknowledge completion.
+    //
+    __dmb();
+
+    IO_VOLATILE(FLP_RESULT) = 0u;
+
+    //
+    // 9. Wait for release of the request.
+    //
+    while (IO_VOLATILE(FLP_TRIGGER) != 0u) {
+
+        if (z80_reset_requested())
+            return;
+
+        tight_loop_contents();
+    }
+
+    //
+    // 10. Acquire final released state.
+    //
+    __dmb();
+
+#else
+
+    //
+    // Legacy dummy FDC operation.
+    // Retained for existing regression tests.
+    //
     fdc_set_error(FLP_ERR_OK);
+
+#endif
 }
 
 //
