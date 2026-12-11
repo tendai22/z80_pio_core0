@@ -840,12 +840,19 @@ static bool cpm22_timeout(uint32_t start) {
 static void cpm22_core1_entry(void) {
     (void)save_and_disable_interrupts();
     cpm_io_init();
+    bool restart_pending = false;
     atomic_store_explicit(&cpm22_ready, true, memory_order_release);
     while (true) {
         while (!atomic_load_explicit(&cpm22_start, memory_order_acquire))
             tight_loop_contents();
         cpm22_request_t req = cpm22_request;
+        // Test-only model of the real Core1 run state.
+        atomic_store_explicit(&z80_state, Z80_STATE_RUNNING, memory_order_release);
         atomic_store_explicit(&cpm22_start, false, memory_order_release);
+        if (restart_pending) {
+            cpm_io_init();
+            restart_pending = false;
+        }
         cpm_io_write(FDCD, req.drive);
         cpm_io_write(FDCT, req.track);
         cpm_io_write(FDCS, req.sector);
@@ -857,6 +864,11 @@ static void cpm22_core1_entry(void) {
         cpm22_result.status = cpm_io_read(FDCST);
         cpm22_result.status_again = cpm_io_read(FDCST);
         cpm22_result.error = cpm_io_get_last_error();
+        if (z80_reset_requested()) {
+            restart_pending = true;
+            // Mock stop: no further FDC access until next test request.
+            atomic_store_explicit(&z80_state, Z80_STATE_STOPPED, memory_order_release);
+        }
         atomic_store_explicit(&cpm22_done, true, memory_order_release);
     }
 }
@@ -949,6 +961,71 @@ static bool cpm22_test_invalid(char name, uint8_t command, uint8_t drive,
     return ok;
 }
 
+// M: deterministic interruption after ACK, before lower-layer polling resumes.
+static bool cpm22_test_abort(void) {
+    const uint16_t dma = 0x4000u;
+    printf("\nM: Emergency exit and outstanding READ recovery\n");
+    if (!cpm22_read_reference(0, 0)) return false;
+    memset(mem, 0xA5, CPM22_MEMORY_SIZE);
+    for (uint32_t i = 0; i < CPM22_SECTOR_SIZE; ++i)
+        mem[dma+i] = (uint8_t)~cpm22_expected[i];
+    if (!flp_service_is_idle()) return false;
+    cpm22_request = (cpm22_request_t){CPM22_FDC_READ, 0, 0, 1, dma};
+    atomic_store_explicit(&cpm22_done, false, memory_order_relaxed);
+    atomic_store_explicit(&cpm22_start, true, memory_order_release);
+    uint32_t start = time_us_32();
+    while (IO_VOLATILE(FLP_ACK) == 0u) {
+        cpm22_poll();
+        if (cpm22_timeout(start)) return false;
+    }
+    __dmb();
+    bool accepted = IO_VOLATILE(FLP_TRIGGER) == 1u &&
+                    IO_VOLATILE(FLP_RESULT) == 0u &&
+                    !pt_floppy_issue_ready();
+    // Freeze service polling at this boundary; do not abort FLASH.
+    atomic_store_explicit(&z80_reset_request, true, memory_order_release);
+    start = time_us_32();
+    while (!atomic_load_explicit(&cpm22_done, memory_order_acquire)) {
+        if (cpm22_timeout(start)) return false;
+        tight_loop_contents();
+    }
+    bool stopped = z80_get_state() == Z80_STATE_STOPPED;
+    bool pending = IO_VOLATILE(FLP_TRIGGER) == 1u &&
+                   IO_VOLATILE(FLP_ACK) == 1u &&
+                   IO_VOLATILE(FLP_RESULT) == 0u;
+    if (!stopped) return false;
+    // Resume lower layers, observe the outstanding RESULT before recovery.
+    start = time_us_32();
+    while (IO_VOLATILE(FLP_RESULT) == 0u) {
+        cpm22_poll();
+        if (cpm22_timeout(start)) return false;
+    }
+    __dmb();
+    bool result_ok = IO_VOLATILE(FLP_ERROR) == FLP_ERR_OK;
+    bool data_ok = memcmp(&mem[dma], cpm22_expected, CPM22_SECTOR_SIZE) == 0;
+    uint32_t errors = 0;
+    for (uint32_t i = 0; i < CPM22_MEMORY_SIZE; ++i)
+        if ((i < dma || i >= (uint32_t)dma + CPM22_SECTOR_SIZE) && mem[i] != 0xA5u)
+            ++errors;
+    start = time_us_32();
+    while (!flp_service_recover_poll()) {
+        cpm22_poll();
+        if (cpm22_timeout(start)) return false;
+    }
+    bool idle = flp_service_is_idle();
+    bool ok = true;
+    ok &= cpm22_check("Accepted READ before reset", accepted);
+    ok &= cpm22_check("Core1 mock stop", stopped);
+    ok &= cpm22_check("Outstanding request retained", pending);
+    ok &= cpm22_check("Outstanding READ completed", result_ok);
+    ok &= cpm22_check("DMA data", data_ok);
+    ok &= cpm22_check("Memory retention", errors == 0u);
+    ok &= cpm22_check("Recovery / service idle", idle);
+    if (ok) atomic_store_explicit(&z80_reset_request, false, memory_order_release);
+    printf("   %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int z80_test_main(void) {
     z80_gpio_init();
     stdio_init_all();
@@ -957,6 +1034,7 @@ int z80_test_main(void) {
     atomic_init(&cpm22_ready, false);
     atomic_init(&cpm22_start, false);
     atomic_init(&cpm22_done, false);
+    atomic_store_explicit(&z80_reset_request, false, memory_order_relaxed);
     z80_mem_init();
     io_shared_init();
     qmi_init();
@@ -983,6 +1061,9 @@ int z80_test_main(void) {
     if (ok) ok=cpm22_test_invalid('K',0,0,0,1,0xFF81u,FLP_ERR_BUFFER);
     if (ok) ok=cpm22_test_read('L',0,0,1,0x0080u);
     if (pt_floppy_issue_ready()) printf("\nStep 6-5-2: %s\n", ok?"PASS":"FAIL");
+    if (ok) ok = cpm22_test_abort();
+    if (ok) ok = cpm22_test_read('N',0,0,1,0x0080u);
+    if (pt_floppy_issue_ready()) printf("\nStep 6-5-3: %s\n", ok?"PASS":"FAIL");
     while (true) cpm22_poll();
     return 0;
 }
