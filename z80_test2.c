@@ -1070,4 +1070,267 @@ int z80_test_main(void) {
 
 #endif // MODE 22
 
+#if Z80_TEST_8_3_MODE == 23
+
+#define CPM23_TIMEOUT_US 5000000u
+#define CPM23_RESULT 0x3000u
+#define CPM23_PROGRESS 0x3001u
+#define CPM23_REFERENCE 0x2000u
+#define CPM23_SIZE 128u
+
+static const struct { uint8_t drive, track, sector; uint16_t dma; } cpm23_cases[] = {
+    {0, 0, 1, 0x4000u},
+    {1, 0, 1, 0x4080u},
+    {0, 1, 1, 0xE000u},
+    {1, 76, 26, 0xFF80u},
+    {0, 0, 1, 0x4100u},
+ };
+#define CPM23_COUNT (sizeof(cpm23_cases)/sizeof(cpm23_cases[0]))
+static uint8_t cpm23_expected[CPM23_COUNT][CPM23_SIZE];
+static const uint8_t cpm23_program[] = {
+    0xF3, // 0000: DI
+    0x3E, 0x00, // 0001: LD A,00h
+    0xD3, 0x0A, // 0003: OUT (0Ah),A
+    0x3E, 0x00, // 0005: LD A,00h
+    0xD3, 0x0B, // 0007: OUT (0Bh),A
+    0x3E, 0x01, // 0009: LD A,01h
+    0xD3, 0x0C, // 000B: OUT (0Ch),A
+    0x3E, 0x00, // 000D: LD A,00h
+    0xD3, 0x0F, // 000F: OUT (0Fh),A
+    0x3E, 0x40, // 0011: LD A,40h
+    0xD3, 0x10, // 0013: OUT (10h),A
+    0x3E, 0x00, // 0015: LD A,00h
+    0xD3, 0x0D, // 0017: OUT (0Dh),A
+    0xDB, 0x0E, // 0019: IN A,(0Eh)
+    0xB7, // 001B: OR A
+    0xC2, 0x0D, 0x01, // 001C: JP NZ, status_fail
+    0x21, 0x00, 0x40, // 001F: LD HL,4000h
+    0x11, 0x00, 0x20, // 0022: LD DE,2000h
+    0x06, 0x80, // 0025: LD B,80h
+    0x1A, // 0027: LD A,(DE)
+    0xBE, // 0028: CP (HL)
+    0xC2, 0x15, 0x01, // 0029: JP NZ, data_fail
+    0x13, // 002C: INC DE
+    0x23, // 002D: INC HL
+    0x10, 0xF7, // 002E: DJNZ compare
+    0x3E, 0x01, // 0030: LD A,01h
+    0x32, 0x01, 0x30, // 0032: LD (3001h),A
+    0x3E, 0x01, // 0035: LD A,01h
+    0xD3, 0x0A, // 0037: OUT (0Ah),A
+    0x3E, 0x00, // 0039: LD A,00h
+    0xD3, 0x0B, // 003B: OUT (0Bh),A
+    0x3E, 0x01, // 003D: LD A,01h
+    0xD3, 0x0C, // 003F: OUT (0Ch),A
+    0x3E, 0x80, // 0041: LD A,80h
+    0xD3, 0x0F, // 0043: OUT (0Fh),A
+    0x3E, 0x40, // 0045: LD A,40h
+    0xD3, 0x10, // 0047: OUT (10h),A
+    0x3E, 0x00, // 0049: LD A,00h
+    0xD3, 0x0D, // 004B: OUT (0Dh),A
+    0xDB, 0x0E, // 004D: IN A,(0Eh)
+    0xB7, // 004F: OR A
+    0xC2, 0x0D, 0x01, // 0050: JP NZ, status_fail
+    0x21, 0x80, 0x40, // 0053: LD HL,4080h
+    0x11, 0x80, 0x20, // 0056: LD DE,2080h
+    0x06, 0x80, // 0059: LD B,80h
+    0x1A, // 005B: LD A,(DE)
+    0xBE, // 005C: CP (HL)
+    0xC2, 0x15, 0x01, // 005D: JP NZ, data_fail
+    0x13, // 0060: INC DE
+    0x23, // 0061: INC HL
+    0x10, 0xF7, // 0062: DJNZ compare
+    0x3E, 0x02, // 0064: LD A,02h
+    0x32, 0x01, 0x30, // 0066: LD (3001h),A
+    0x3E, 0x00, // 0069: LD A,00h
+    0xD3, 0x0A, // 006B: OUT (0Ah),A
+    0x3E, 0x01, // 006D: LD A,01h
+    0xD3, 0x0B, // 006F: OUT (0Bh),A
+    0x3E, 0x01, // 0071: LD A,01h
+    0xD3, 0x0C, // 0073: OUT (0Ch),A
+    0x3E, 0x00, // 0075: LD A,00h
+    0xD3, 0x0F, // 0077: OUT (0Fh),A
+    0x3E, 0xE0, // 0079: LD A,E0h
+    0xD3, 0x10, // 007B: OUT (10h),A
+    0x3E, 0x00, // 007D: LD A,00h
+    0xD3, 0x0D, // 007F: OUT (0Dh),A
+    0xDB, 0x0E, // 0081: IN A,(0Eh)
+    0xB7, // 0083: OR A
+    0xC2, 0x0D, 0x01, // 0084: JP NZ, status_fail
+    0x21, 0x00, 0xE0, // 0087: LD HL,E000h
+    0x11, 0x00, 0x21, // 008A: LD DE,2100h
+    0x06, 0x80, // 008D: LD B,80h
+    0x1A, // 008F: LD A,(DE)
+    0xBE, // 0090: CP (HL)
+    0xC2, 0x15, 0x01, // 0091: JP NZ, data_fail
+    0x13, // 0094: INC DE
+    0x23, // 0095: INC HL
+    0x10, 0xF7, // 0096: DJNZ compare
+    0x3E, 0x03, // 0098: LD A,03h
+    0x32, 0x01, 0x30, // 009A: LD (3001h),A
+    0x3E, 0x01, // 009D: LD A,01h
+    0xD3, 0x0A, // 009F: OUT (0Ah),A
+    0x3E, 0x4C, // 00A1: LD A,4Ch
+    0xD3, 0x0B, // 00A3: OUT (0Bh),A
+    0x3E, 0x1A, // 00A5: LD A,1Ah
+    0xD3, 0x0C, // 00A7: OUT (0Ch),A
+    0x3E, 0x80, // 00A9: LD A,80h
+    0xD3, 0x0F, // 00AB: OUT (0Fh),A
+    0x3E, 0xFF, // 00AD: LD A,FFh
+    0xD3, 0x10, // 00AF: OUT (10h),A
+    0x3E, 0x00, // 00B1: LD A,00h
+    0xD3, 0x0D, // 00B3: OUT (0Dh),A
+    0xDB, 0x0E, // 00B5: IN A,(0Eh)
+    0xB7, // 00B7: OR A
+    0xC2, 0x0D, 0x01, // 00B8: JP NZ, status_fail
+    0x21, 0x80, 0xFF, // 00BB: LD HL,FF80h
+    0x11, 0x80, 0x21, // 00BE: LD DE,2180h
+    0x06, 0x80, // 00C1: LD B,80h
+    0x1A, // 00C3: LD A,(DE)
+    0xBE, // 00C4: CP (HL)
+    0xC2, 0x15, 0x01, // 00C5: JP NZ, data_fail
+    0x13, // 00C8: INC DE
+    0x23, // 00C9: INC HL
+    0x10, 0xF7, // 00CA: DJNZ compare
+    0x3E, 0x04, // 00CC: LD A,04h
+    0x32, 0x01, 0x30, // 00CE: LD (3001h),A
+    0x3E, 0x00, // 00D1: LD A,00h
+    0xD3, 0x0A, // 00D3: OUT (0Ah),A
+    0x3E, 0x00, // 00D5: LD A,00h
+    0xD3, 0x0B, // 00D7: OUT (0Bh),A
+    0x3E, 0x01, // 00D9: LD A,01h
+    0xD3, 0x0C, // 00DB: OUT (0Ch),A
+    0x3E, 0x00, // 00DD: LD A,00h
+    0xD3, 0x0F, // 00DF: OUT (0Fh),A
+    0x3E, 0x41, // 00E1: LD A,41h
+    0xD3, 0x10, // 00E3: OUT (10h),A
+    0x3E, 0x00, // 00E5: LD A,00h
+    0xD3, 0x0D, // 00E7: OUT (0Dh),A
+    0xDB, 0x0E, // 00E9: IN A,(0Eh)
+    0xB7, // 00EB: OR A
+    0xC2, 0x0D, 0x01, // 00EC: JP NZ, status_fail
+    0x21, 0x00, 0x41, // 00EF: LD HL,4100h
+    0x11, 0x00, 0x22, // 00F2: LD DE,2200h
+    0x06, 0x80, // 00F5: LD B,80h
+    0x1A, // 00F7: LD A,(DE)
+    0xBE, // 00F8: CP (HL)
+    0xC2, 0x15, 0x01, // 00F9: JP NZ, data_fail
+    0x13, // 00FC: INC DE
+    0x23, // 00FD: INC HL
+    0x10, 0xF7, // 00FE: DJNZ compare
+    0x3E, 0x05, // 0100: LD A,05h
+    0x32, 0x01, 0x30, // 0102: LD (3001h),A
+    0x3E, 0xA5, // 0105: LD A,A5h
+    0x32, 0x00, 0x30, // 0107: LD (3000h),A
+    0xC3, 0x0A, 0x01, // 010A: JP $
+    0x3E, 0xE1, // 010D: LD A,E1h
+    0x32, 0x00, 0x30, // 010F: LD (3000h),A
+    0xC3, 0x12, 0x01, // 0112: JP $
+    0x3E, 0xE2, // 0115: LD A,E2h
+    0x32, 0x00, 0x30, // 0117: LD (3000h),A
+    0xC3, 0x1A, 0x01, // 011A: JP $
+};
+_Static_assert(sizeof(cpm23_program) < CPM23_REFERENCE, "Program overlap");
+
+static void cpm23_poll(void) {
+    tud_task();
+    cdc_send_poll();
+    cdc_receive_poll();
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+    flp_service_poll();
+    tight_loop_contents();
+}
+
+static bool cpm23_prepare(void) {
+    memset(mem, 0xA5, sizeof(mem));
+    memcpy(mem, cpm23_program, sizeof(cpm23_program));
+    mem[CPM23_RESULT] = 0;
+    mem[CPM23_PROGRESS] = 0;
+    for (unsigned i=0; i<CPM23_COUNT; ++i) {
+        uint32_t lba = (uint32_t)cpm23_cases[i].track*26u + cpm23_cases[i].sector-1u;
+        if (!flp_service_is_idle() || !pt_issue_floppy_read(cpm23_cases[i].drive,lba,cpm23_expected[i])) return false;
+        uint32_t start=time_us_32();
+        while (!pt_floppy_is_done() || !pt_floppy_issue_ready()) {
+            cpm23_poll();
+            if ((uint32_t)(time_us_32()-start)>=CPM23_TIMEOUT_US) return false;
+        }
+        if (pt_floppy_error_code()!=PT_FLOPPY_RESULT_OK) return false;
+        memcpy(&mem[CPM23_REFERENCE+i*CPM23_SIZE],cpm23_expected[i],CPM23_SIZE);
+        for (unsigned j=0;j<CPM23_SIZE;++j) mem[(uint32_t)cpm23_cases[i].dma+j]=(uint8_t)~cpm23_expected[i][j];
+    }
+    return true;
+}
+
+int z80_test_main(void) {
+    z80_gpio_init();
+    stdio_init_all();
+    while (!tud_cdc_n_available(0)) { tud_task(); tight_loop_contents(); }
+    uint8_t ch;
+    tud_cdc_n_read(0,&ch,1);
+    printf("\n------ rp2350 start ------\nCP/M Step 6-6: Real Z80 FDC READ test\nTest mode: 23\n");
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+    qmi_init();
+    bool ok=flp_service_init();
+    if (ok) ok=cpm23_prepare();
+    if (pt_floppy_issue_ready()) printf("Preparation: %s\n",ok?"PASS":"FAIL");
+    if (!ok) { while (true) cpm23_poll(); }
+    printf("Starting Z80; no printf until stopped.\n");
+    multicore_launch_core1(z80_core1_entry);
+    uint32_t start=time_us_32();
+    bool running=false;
+    uint8_t result=0;
+    while ((uint32_t)(time_us_32()-start)<CPM23_TIMEOUT_US) {
+        cpm23_poll();
+        z80_state_t state=z80_get_state();
+        if (state==Z80_STATE_RUNNING) running=true;
+        if (state==Z80_STATE_ERROR || (running && state==Z80_STATE_STOPPED)) break;
+        result=*(volatile uint8_t *)&mem[CPM23_RESULT];
+        if (result!=0u) break;
+    }
+    uint32_t elapsed=time_us_32()-start;
+    // Stop without reinitializing shared memory. Continue servicing Core0.
+    atomic_store_explicit(&z80_reset_request,true,memory_order_release);
+    start=time_us_32();
+    while (z80_get_state()!=Z80_STATE_STOPPED && z80_get_state()!=Z80_STATE_ERROR &&
+           (uint32_t)(time_us_32()-start)<CPM23_TIMEOUT_US) cpm23_poll();
+    bool stopped=z80_get_state()==Z80_STATE_STOPPED;
+    bool idle=false;
+    if (stopped) {
+        start=time_us_32();
+        do {
+            cpm23_poll();
+            idle=flp_service_recover_poll();
+        } while (!idle && (uint32_t)(time_us_32()-start)<CPM23_TIMEOUT_US);
+    }
+    // Do not inspect memory or print while Core1 or FLASH may still be active.
+    if (!stopped || !idle) { while (true) cpm23_poll(); }
+    printf("Core1 running: %s\n",running?"PASS":"FAIL");
+    printf("Z80 result=%02X progress=%u elapsed=%lu us\n",result,mem[CPM23_PROGRESS],(unsigned long)elapsed);
+    ok=running && result==0xA5u && mem[CPM23_PROGRESS]==CPM23_COUNT;
+    for (unsigned i=0;i<CPM23_COUNT;++i) {
+        bool data=memcmp(&mem[cpm23_cases[i].dma],cpm23_expected[i],CPM23_SIZE)==0;
+        printf("%c: DMA=%04X data: %s\n",'A'+i,cpm23_cases[i].dma,data?"PASS":"FAIL");
+        ok &= data;
+    }
+    uint32_t errors=0;
+    for (uint32_t a=0;a<sizeof(mem);++a) {
+        if (a==CPM23_RESULT || a==CPM23_PROGRESS) continue;
+        uint8_t expected=0xA5;
+        if (a<sizeof(cpm23_program)) expected=cpm23_program[a];
+        if (a>=CPM23_REFERENCE && a<CPM23_REFERENCE+CPM23_COUNT*CPM23_SIZE)
+            expected=cpm23_expected[(a-CPM23_REFERENCE)/CPM23_SIZE][(a-CPM23_REFERENCE)%CPM23_SIZE];
+        bool dma=false;
+        for (unsigned i=0;i<CPM23_COUNT;++i) if (a>=cpm23_cases[i].dma && a<(uint32_t)cpm23_cases[i].dma+CPM23_SIZE) dma=true;
+        if (!dma && mem[a]!=expected) ++errors;
+    }
+    printf("Memory retention: %s (errors=%lu)\n",errors?"FAIL":"PASS",(unsigned long)errors);
+    printf("Z80 stopped / service idle: PASS\n");
+    printf("Step 6-6: %s\n",ok && !errors?"PASS":"FAIL");
+    while (true) cpm23_poll();
+    return 0;
+}
+#endif // MODE 23
+
 #endif // MODE >= 19
