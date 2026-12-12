@@ -1,21 +1,21 @@
 // Core1 boot monitor and Intel HEX disk image loader.
 #include <stdbool.h>
-#include <stdint.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
-#include "pico/stdlib.h"
-#include "hardware/sync.h"
 #include "boot_monitor.h"
-#include "vuart.h"
-#include "io_shared.h"
 #include "flp_protocol.h"
+#include "hardware/sync.h"
+#include "io_shared.h"
+#include "pico/stdlib.h"
+#include "vuart.h"
 #include "z80_pio_internal.h"
 
-#define BM_DRIVE          0u
-#define BM_TRACK_COUNT   77u
-#define BM_SECTOR_COUNT  26u
-#define BM_SECTOR_SIZE  128u
+#define BM_DRIVE 0u
+#define BM_TRACK_COUNT 77u
+#define BM_SECTOR_COUNT 26u
+#define BM_SECTOR_SIZE 128u
 #define BM_DISK_SIZE (BM_TRACK_COUNT * BM_SECTOR_COUNT * BM_SECTOR_SIZE)
 #define BM_DMA_ADDRESS 0x0000u
 #define BM_RECORD_MAX (255u + 5u)
@@ -139,9 +139,14 @@ static bool bm_getline(void) {
         if (ch < 0x20u ||
             ch > 0x7eu ||
             length >= BM_LINE_MAX) {
-
+            if (!invalid) {
+                vuprintf(
+                    "\r\n[DEBUG] Invalid input:"
+                    " ch=%02X length=%u\r\n",
+                    (unsigned int)ch,
+                    (unsigned int)length);
+            }
             invalid = true;
-
             continue;
         }
 
@@ -160,8 +165,10 @@ static bool bm_getline(void) {
 
 // No handshake timeout: a stopped Core0 is a fatal system error.
 static bool bm_floppy_transfer(uint8_t command, uint32_t lba) {
-    if (lba >= BM_TRACK_COUNT * BM_SECTOR_COUNT) return false;
-    while (IO_VOLATILE(FLP_TRIGGER) != 0u) tight_loop_contents();
+    if (lba >= BM_TRACK_COUNT * BM_SECTOR_COUNT)
+        return false;
+    while (IO_VOLATILE(FLP_TRIGGER) != 0u)
+        tight_loop_contents();
     __dmb();
     IO_VOLATILE(FLP_COMMAND) = command;
     IO_VOLATILE(FLP_DRIVE_NO) = BM_DRIVE;
@@ -172,14 +179,17 @@ static bool bm_floppy_transfer(uint8_t command, uint32_t lba) {
     IO_VOLATILE(FLP_BUFFER_H) = (uint8_t)(BM_DMA_ADDRESS >> 8);
     __dmb();
     IO_VOLATILE(FLP_TRIGGER) = 1u;
-    while (IO_VOLATILE(FLP_ACK) == 0u) tight_loop_contents();
+    while (IO_VOLATILE(FLP_ACK) == 0u)
+        tight_loop_contents();
     __dmb();
-    while (IO_VOLATILE(FLP_RESULT) == 0u) tight_loop_contents();
+    while (IO_VOLATILE(FLP_RESULT) == 0u)
+        tight_loop_contents();
     __dmb();
     uint8_t error = IO_VOLATILE(FLP_ERROR);
     __dmb();
     IO_VOLATILE(FLP_RESULT) = 0u;
-    while (IO_VOLATILE(FLP_TRIGGER) != 0u) tight_loop_contents();
+    while (IO_VOLATILE(FLP_TRIGGER) != 0u)
+        tight_loop_contents();
     __dmb();
     if (error != FLP_ERR_OK) {
         vuprintf("ERROR: FDC=%02X LBA=%04lX\r\n", (unsigned)error, (unsigned long)lba);
@@ -189,10 +199,13 @@ static bool bm_floppy_transfer(uint8_t command, uint32_t lba) {
 }
 
 static bool bm_cache_flush(void) {
-    if (!cache.valid || !cache.dirty) return true;
+    if (!cache.valid || !cache.dirty)
+        return true;
     memcpy(&mem[BM_DMA_ADDRESS], cache.data, BM_SECTOR_SIZE);
-    if (!bm_floppy_transfer(FLP_CMD_WRITE, cache.lba)) return false;
-    if (!bm_floppy_transfer(FLP_CMD_READ, cache.lba)) return false;
+    if (!bm_floppy_transfer(FLP_CMD_WRITE, cache.lba))
+        return false;
+    if (!bm_floppy_transfer(FLP_CMD_READ, cache.lba))
+        return false;
     if (memcmp(&mem[BM_DMA_ADDRESS], cache.data, BM_SECTOR_SIZE) != 0) {
         vuprintf("ERROR: Verify LBA=%04lX\r\n", (unsigned long)cache.lba);
         return false;
@@ -203,10 +216,13 @@ static bool bm_cache_flush(void) {
 }
 
 static bool bm_cache_select(uint32_t lba) {
-    if (cache.valid && cache.lba == lba) return true;
-    if (!bm_cache_flush()) return false;
+    if (cache.valid && cache.lba == lba)
+        return true;
+    if (!bm_cache_flush())
+        return false;
     cache.valid = false;
-    if (!bm_floppy_transfer(FLP_CMD_READ, lba)) return false;
+    if (!bm_floppy_transfer(FLP_CMD_READ, lba))
+        return false;
     memcpy(cache.data, &mem[BM_DMA_ADDRESS], BM_SECTOR_SIZE);
     cache.lba = lba;
     cache.valid = true;
@@ -215,13 +231,16 @@ static bool bm_cache_select(uint32_t lba) {
 }
 
 static bool bm_disk_write(uint32_t address, const uint8_t *data, uint32_t length) {
-    if (address >= BM_DISK_SIZE || length > BM_DISK_SIZE - address) return false;
+    if (address >= BM_DISK_SIZE || length > BM_DISK_SIZE - address)
+        return false;
     while (length) {
         uint32_t lba = address / BM_SECTOR_SIZE;
         uint32_t offset = address % BM_SECTOR_SIZE;
         uint32_t count = BM_SECTOR_SIZE - offset;
-        if (count > length) count = length;
-        if (!bm_cache_select(lba)) return false;
+        if (count > length)
+            count = length;
+        if (!bm_cache_select(lba))
+            return false;
         if (memcmp(&cache.data[offset], data, count) != 0) {
             memcpy(&cache.data[offset], data, count);
             cache.dirty = true;
@@ -234,22 +253,28 @@ static bool bm_disk_write(uint32_t address, const uint8_t *data, uint32_t length
 }
 
 static int bm_hex_digit(char ch) {
-    if (ch >= '0' && ch <= '9') return ch - '0';
-    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
-    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= '0' && ch <= '9')
+        return ch - '0';
+    if (ch >= 'A' && ch <= 'F')
+        return ch - 'A' + 10;
+    if (ch >= 'a' && ch <= 'f')
+        return ch - 'a' + 10;
     return -1;
 }
 
 static bool bm_hex_decode(void) {
     size_t length = strlen(line);
-    if (length < 11u || line[0] != ':' || ((length - 1u) & 1u)) return false;
+    if (length < 11u || line[0] != ':' || ((length - 1u) & 1u))
+        return false;
     size_t count = (length - 1u) / 2u;
-    if (count > sizeof(record)) return false;
+    if (count > sizeof(record))
+        return false;
     uint8_t sum = 0u;
     for (size_t i = 0; i < count; ++i) {
-        int hi = bm_hex_digit(line[1u + 2u*i]);
-        int lo = bm_hex_digit(line[2u + 2u*i]);
-        if (hi < 0 || lo < 0) return false;
+        int hi = bm_hex_digit(line[1u + 2u * i]);
+        int lo = bm_hex_digit(line[2u + 2u * i]);
+        if (hi < 0 || lo < 0)
+            return false;
         record[i] = (uint8_t)((hi << 4) | lo);
         sum = (uint8_t)(sum + record[i]);
     }
@@ -280,7 +305,8 @@ static bool bm_hex_execute(void) {
             vuprintf("ERROR: Address range\r\n");
             return false;
         }
-        if (!bm_disk_write(hex_base + offset, data, count)) return false;
+        if (!bm_disk_write(hex_base + offset, data, count))
+            return false;
         ++record_count;
         byte_count += count;
         return true;
@@ -289,7 +315,8 @@ static bool bm_hex_execute(void) {
             vuprintf("ERROR: Invalid or empty recovery EOF\r\n");
             return false;
         }
-        if (!bm_cache_flush()) return false;
+        if (!bm_cache_flush())
+            return false;
         vuprintf("EOF: OK\r\nRecords : %lu\r\nBytes   : %lu\r\nWritten : %lu sectors\r\nVerify  : PASS\r\n",
                  (unsigned long)record_count, (unsigned long)byte_count, (unsigned long)sector_count);
         cache.valid = false;
@@ -328,7 +355,8 @@ void boot_monitor_run(void) {
             hex_failed = recovery_required = true;
             continue;
         }
-        if (line[0] == '\0') continue;
+        if (line[0] == '\0')
+            continue;
         if (strcmp(line, "r") == 0) {
             bm_hex_reset();
             hex_active = recovery_required = true;
@@ -340,7 +368,8 @@ void boot_monitor_run(void) {
                 vuprintf("ERROR: HEX transfer incomplete\r\n");
                 continue;
             }
-            if (!bm_floppy_transfer(FLP_CMD_READ, 0u)) continue;
+            if (!bm_floppy_transfer(FLP_CMD_READ, 0u))
+                continue;
             vuprintf("Boot sector READ: PASS\r\nStarting Z80...\r\n");
             return;
         }
@@ -353,10 +382,12 @@ void boot_monitor_run(void) {
                 bm_hex_reset();
                 hex_active = true;
             }
-            if (!bm_hex_execute()) hex_failed = recovery_required = true;
+            if (!bm_hex_execute())
+                hex_failed = recovery_required = true;
             continue;
         }
         vuprintf("ERROR: Unknown command\r\n");
-        if (hex_active) hex_failed = recovery_required = true;
+        if (hex_active)
+            hex_failed = recovery_required = true;
     }
 }
