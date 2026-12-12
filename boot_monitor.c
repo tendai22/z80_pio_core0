@@ -210,6 +210,7 @@ static bool bm_cache_flush(void) {
         vuprintf("ERROR: Verify LBA=%04lX\r\n", (unsigned long)cache.lba);
         return false;
     }
+    vuprintf("[CACHE] WRITE LBA=%04lX\r\n", (unsigned long)cache.lba);
     cache.dirty = false;
     ++sector_count;
     return true;
