@@ -27,5 +27,6 @@
 #define FLP_ERR_WRITE      6u
 #define FLP_ERR_TIMEOUT    7u
 #define FLP_ERR_INTERNAL   8u
+#define FLP_ERR_BUSY       9u
 
 #endif // FLP_PROTOCOL_H

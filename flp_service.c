@@ -15,6 +15,7 @@
 #include "io_shared.h"
 #include "pt_qmi_floppy.h"
 #include "z80_pio_internal.h"
+#include "flash_owner.h"
 
 //
 // CP/M IBM 3740 geometry.
@@ -257,6 +258,14 @@ void flp_service_poll(void) {
         __dmb();
 
         IO_VOLATILE(FLP_ACK) = 1u;
+
+        //
+        // Reject floppy requests during RAW sessions.
+        //
+        if (flash_owner_get() == FLASH_OWNER_RAW) {
+            flp_publish_result(FLP_ERR_BUSY);
+            break;
+        }
 
         flp.error = flp_validate_request();
 

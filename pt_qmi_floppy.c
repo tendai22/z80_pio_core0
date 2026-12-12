@@ -1,16 +1,24 @@
-#include "pt_qmi_floppy.h"
-#include "conf.h"
-#include "memprt.h"
-#include "pico/stdlib.h"
-#include "pico/time.h"
-#include "protothread.h"
-#include "pt_qmi.h"
-#include "pt_qmi_floppy_table.h"
-#include "qmi_flash.h"
+//
+// pt_qmi_floppy.c
+//
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+#include "pico/stdlib.h"
+#include "pico/time.h"
+
+#include "protothread.h"
+
+#include "qmi_flash.h"
+#include "flash_owner.h"
+#include "pt_qmi_floppy.h"
+#include "conf.h"
+#include "memprt.h"
+#include "pt_qmi.h"
+#include "pt_qmi_floppy_table.h"
 
 #include "z80_test_config.h"
 
@@ -111,6 +119,13 @@ static bool issue(int command, int drive, uint32_t lba, uint8_t *buffer) {
         return false;
     if (load_command() != FLOPPY_CMD_NONE)
         return false;
+
+    //
+    // Acquire exclusive floppy ownership.
+    //
+    if (!flash_owner_try_acquire(FLASH_OWNER_FLOPPY))
+        return false;
+
     pt->drive = drive;
     pt->lba = lba;
     pt->buffer = buffer;
@@ -264,6 +279,17 @@ static void pt_qmi_floppy_func_poll(pt_body_func_t body_func) {
     // The producer must not reuse pt_context until the entire body and
     // bookkeeping have finished.  The command release is the final step.
     if (__atomic_load_n(&pt->done, __ATOMIC_ACQUIRE)) {
+        //
+        // Release ownership only after all PT
+        // processing and bookkeeping have completed.
+        //
+        if (!flash_owner_release(FLASH_OWNER_FLOPPY)) {
+            panic("Floppy owner release failed");
+        }
+
+        //
+        // Publish command retirement last.
+        //
         store_command(FLOPPY_CMD_NONE);
     }
 }

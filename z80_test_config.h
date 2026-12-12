@@ -29,7 +29,7 @@
 
 #define CPM18_FAULT_CASE 0
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 26
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 27
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 //

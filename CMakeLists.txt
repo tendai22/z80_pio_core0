@@ -87,6 +87,7 @@ target_sources(z80_pio_core0 PRIVATE
     qmi_flash.c
     pt_qmi_flash.c
     pt_qmi_floppy.c
+    flash_owner.c
     memprt.c
 )
 
