@@ -40,7 +40,7 @@
 // 2: Non-destructive fault injection
 // 3: Destructive fault injection
 //
-#define RAW31_SUBTEST 1
+#define RAW31_SUBTEST 2
 
 #define CPM18_FAULT_CASE 0
 

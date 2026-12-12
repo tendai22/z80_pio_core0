@@ -171,8 +171,19 @@ static bool lower_read(uint32_t address) {
     pt->lower_issued = 0;
     return true;
 }
+
 static bool lower_erase(uint32_t address) {
     if (!pt->lower_issued) {
+
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
+        //
+        // MODE31 SUBTEST 1 / 2:
+        // Never issue physical ERASE.
+        //
+        pt->error = PT_FLOPPY_RESULT_ISSUE;
+        return true;
+#endif
+
         if (!pt_issue_ready())
             return false;
         if (!pt_issue_erase(address)) {
@@ -189,8 +200,19 @@ static bool lower_erase(uint32_t address) {
     pt->lower_issued = 0;
     return true;
 }
+
 static bool lower_program(uint32_t address, uint32_t offset) {
     if (!pt->lower_issued) {
+
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
+        //
+        // MODE31 SUBTEST 1 / 2:
+        // Never issue physical PROGRAM.
+        //
+        pt->error = PT_FLOPPY_RESULT_ISSUE;
+        return true;
+#endif
+
         if (!pt_issue_ready())
             return false;
         if (!pt_issue_program(address + offset, &work_buffer[offset], PAGE_SIZE)) {

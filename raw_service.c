@@ -8,6 +8,7 @@
 //   WRITE is not supported yet.
 //
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -17,6 +18,7 @@
 #include "conf.h"
 #include "raw_protocol.h"
 #include "raw_service.h"
+#include "raw_test.h"
 
 #include "crc32.h"
 #include "flash_owner.h"
@@ -59,40 +61,7 @@ _Static_assert(PAGE_SIZE == 256u,
 _Static_assert(RAW_BLOCK_SIZE % PAGE_SIZE == 0u,
                "Invalid RAW page geometry");
 
-//
-// MODE 29 destructive test guard.
-//
-#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30 || Z80_TEST_8_3_MODE == 31
-
-#define RAW_M29_TEST_DRIVE 1u
-#define RAW_M29_TEST_OFFSET 0x0003F000u
-#define RAW_M29_TEST_ADDRESS 0x003FF000u
-
-_Static_assert(FLASH_SIZE == 0x00400000u,
-               "MODE29 requires 4 MiB Flash");
-
-_Static_assert(DRIVE_B_SIZE == 0x00040000u,
-               "MODE29 requires 256 KiB Drive B");
-
-_Static_assert(
-    RAW_M29_TEST_OFFSET ==
-        DRIVE_B_SIZE - RAW_BLOCK_SIZE,
-    "Invalid MODE29 test offset");
-
-_Static_assert(
-    FLASH_SIZE - DRIVE_B_SIZE +
-            RAW_M29_TEST_OFFSET ==
-        RAW_M29_TEST_ADDRESS,
-    "Invalid MODE29 physical address");
-
-#endif
-//
-// Shared SRAM.
-//
-raw_shared_t raw_shared;
-
-_Alignas(4)
-    uint8_t raw_buffer[RAW_BLOCK_SIZE];
+//static raw_context_t raw;
 
 //
 // Service states.
@@ -162,6 +131,227 @@ typedef struct {
 } raw_context_t;
 
 static raw_context_t raw;
+
+
+
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2
+
+//
+// Fault selection:
+//   Core1 arms.
+//   Core0 consumes.
+//
+// Statistics:
+//   Core0 writes.
+//   Core1 reads between RAW requests.
+//
+static atomic_uint raw_test_fault =
+    ATOMIC_VAR_INIT(RAW_TEST_FAULT_NONE);
+
+static atomic_uint raw_test_fault_hits;
+
+static atomic_uint raw_test_read_issues;
+static atomic_uint raw_test_tail_read_issues;
+
+static atomic_uint raw_test_erase_enters;
+static atomic_uint raw_test_erase_issues;
+
+static atomic_uint raw_test_program_issues;
+static atomic_uint raw_test_verify_read_issues;
+
+#define RAW_TEST_COUNT(counter)       \
+    ((void)atomic_fetch_add_explicit( \
+        &(counter), 1u, memory_order_relaxed))
+
+//
+// Arm one-shot fault.
+//
+// Core1 only.
+// No outstanding RAW request is allowed.
+//
+bool raw_test_arm(raw_test_fault_t fault) {
+    //
+    // SUBTEST 2 supports non-destructive
+    // injection points only.
+    //
+    if (fault != RAW_TEST_FAULT_READ &&
+        fault != RAW_TEST_FAULT_TAIL_READ) {
+
+        return false;
+    }
+
+    if (raw_flag_load(&raw_shared.trigger) != 0u ||
+        raw_flag_load(&raw_shared.ack) != 0u ||
+        raw_flag_load(&raw_shared.result) != 0u) {
+
+        return false;
+    }
+
+    unsigned int expected =
+        RAW_TEST_FAULT_NONE;
+
+    return atomic_compare_exchange_strong_explicit(
+        &raw_test_fault,
+        &expected,
+        (unsigned int)fault,
+        memory_order_acq_rel,
+        memory_order_acquire);
+}
+
+//
+// Snapshot statistics.
+//
+// Core1 calls this after a synchronous RAW
+// request has returned.
+//
+void raw_test_get_stats(raw_test_stats_t *stats) {
+    stats->fault_pending =
+        atomic_load_explicit(
+            &raw_test_fault,
+            memory_order_acquire);
+
+    stats->fault_hit_count =
+        atomic_load_explicit(
+            &raw_test_fault_hits,
+            memory_order_relaxed);
+
+    stats->read_issue_count =
+        atomic_load_explicit(
+            &raw_test_read_issues,
+            memory_order_relaxed);
+
+    stats->tail_read_issue_count =
+        atomic_load_explicit(
+            &raw_test_tail_read_issues,
+            memory_order_relaxed);
+
+    stats->erase_enter_count =
+        atomic_load_explicit(
+            &raw_test_erase_enters,
+            memory_order_relaxed);
+
+    stats->erase_issue_count =
+        atomic_load_explicit(
+            &raw_test_erase_issues,
+            memory_order_relaxed);
+
+    stats->program_issue_count =
+        atomic_load_explicit(
+            &raw_test_program_issues,
+            memory_order_relaxed);
+
+    stats->verify_read_issue_count =
+        atomic_load_explicit(
+            &raw_test_verify_read_issues,
+            memory_order_relaxed);
+}
+
+//
+// Consume one-shot fault.
+//
+// Core0 only.
+//
+static bool raw_test_take_fault(
+    raw_test_fault_t fault) {
+    unsigned int expected =
+        (unsigned int)fault;
+
+    if (!atomic_compare_exchange_strong_explicit(
+            &raw_test_fault,
+            &expected,
+            RAW_TEST_FAULT_NONE,
+            memory_order_acq_rel,
+            memory_order_acquire)) {
+
+        return false;
+    }
+
+    RAW_TEST_COUNT(raw_test_fault_hits);
+
+    return true;
+}
+
+//
+// Inject a lower-layer completion error.
+//
+static void raw_test_inject_error(
+    uint32_t *detail) {
+    //
+    // Never overwrite an actual lower error.
+    //
+    if (*detail != 0u)
+        return;
+
+    raw_test_fault_t fault;
+
+    switch (raw.exec_state) {
+
+    case RAW_EXEC_READ_WAIT:
+
+        fault = RAW_TEST_FAULT_READ;
+        break;
+
+    case RAW_EXEC_TAIL_READ_WAIT:
+
+        fault = RAW_TEST_FAULT_TAIL_READ;
+        break;
+
+    default:
+
+        return;
+    }
+
+    if (raw_test_take_fault(fault)) {
+
+        //
+        // Simulated lower-layer TIMEOUT.
+        //
+        *detail = 2u;
+    }
+}
+
+#else
+#define RAW_TEST_COUNT(counter) ((void)0)
+#endif
+
+//
+// MODE 29 destructive test guard.
+//
+#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30 || Z80_TEST_8_3_MODE == 31
+
+#define RAW_M29_TEST_DRIVE 1u
+#define RAW_M29_TEST_OFFSET 0x0003F000u
+#define RAW_M29_TEST_ADDRESS 0x003FF000u
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "MODE29 requires 4 MiB Flash");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "MODE29 requires 256 KiB Drive B");
+
+_Static_assert(
+    RAW_M29_TEST_OFFSET ==
+        DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+    "Invalid MODE29 test offset");
+
+_Static_assert(
+    FLASH_SIZE - DRIVE_B_SIZE +
+            RAW_M29_TEST_OFFSET ==
+        RAW_M29_TEST_ADDRESS,
+    "Invalid MODE29 physical address");
+
+#endif
+//
+// Shared SRAM.
+//
+raw_shared_t raw_shared;
+
+_Alignas(4)
+    uint8_t raw_buffer[RAW_BLOCK_SIZE];
+
+
+
+
 
 //
 // Partition geometry.
@@ -423,6 +613,8 @@ static void raw_execute_read(void) {
         return;
     }
 
+    RAW_TEST_COUNT(raw_test_read_issues);
+
     raw.exec_state = RAW_EXEC_READ_WAIT;
     raw.state = RAW_STATE_EXECUTE;
 }
@@ -446,7 +638,11 @@ static bool raw_lower_completed(
         return false;
 
     *detail = (uint32_t)pt_error_code();
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2
 
+    raw_test_inject_error(detail);
+
+#endif
     return true;
 }
 
@@ -567,6 +763,8 @@ static void raw_execute_write(void) {
 
         return;
     }
+
+    RAW_TEST_COUNT(raw_test_tail_read_issues);
 
     raw.exec_state = RAW_EXEC_TAIL_READ_WAIT;
     raw.state = RAW_STATE_EXECUTE;
@@ -700,6 +898,8 @@ static void raw_execute_poll(void) {
         if (!pt_issue_ready())
             return;
 
+        RAW_TEST_COUNT(raw_test_erase_enters);
+
         //
         // Recheck ownership and test guard
         // immediately before destructive access.
@@ -720,7 +920,7 @@ static void raw_execute_poll(void) {
 
             break;
         }
-#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 1
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
 
         //
         // SUBTEST 1 must never erase Flash.
@@ -739,6 +939,8 @@ static void raw_execute_poll(void) {
 
             break;
         }
+
+        RAW_TEST_COUNT(raw_test_erase_issues);
 
         raw.exec_state =
             RAW_EXEC_ERASE_WAIT;
@@ -802,7 +1004,17 @@ static void raw_execute_poll(void) {
 
             break;
         }
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
 
+        //
+        // Independent PROGRAM safety guard.
+        //
+        raw_publish_result(
+            RAW_ERR_INTERNAL, 0u);
+
+        break;
+
+#endif
         if (!pt_issue_program(
                 raw.address + raw.page_offset,
                 &raw_buffer[raw.page_offset],
@@ -813,6 +1025,8 @@ static void raw_execute_poll(void) {
 
             break;
         }
+
+        RAW_TEST_COUNT(raw_test_program_issues);
 
         raw.exec_state =
             RAW_EXEC_PROGRAM_WAIT;
@@ -871,6 +1085,8 @@ static void raw_execute_poll(void) {
 
             break;
         }
+
+        RAW_TEST_COUNT(raw_test_verify_read_issues);
 
         raw.exec_state =
             RAW_EXEC_VERIFY_WAIT;

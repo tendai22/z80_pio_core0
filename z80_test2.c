@@ -39,6 +39,7 @@
 #include "vuart.h"
 #include "z80_test.h"
 #include "raw_client.h"
+#include "raw_test.h"
 
 #if Z80_TEST_8_3_MODE >= 19
 
@@ -7210,5 +7211,797 @@ int z80_test_main(void)
 }
 
 #endif // MODE 31 SUBTEST 1
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 2
+
+#define M312_TIMEOUT_US  30000000u
+#define M312_LOG_MAX     256u
+
+#define M312_DRIVE       1u
+#define M312_OFFSET      0x0003F000u
+#define M312_ADDRESS     0x003FF000u
+#define M312_LENGTH      2304u
+
+_Static_assert(
+    FLASH_SIZE == 0x00400000u,
+    "MODE31 requires 4 MiB Flash");
+
+_Static_assert(
+    DRIVE_B_SIZE == 0x00040000u,
+    "MODE31 requires 256 KiB Drive B");
+
+_Static_assert(
+    M312_OFFSET == DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+    "Invalid test offset");
+
+_Static_assert(
+    FLASH_SIZE - DRIVE_B_SIZE + M312_OFFSET
+        == M312_ADDRESS,
+    "Invalid test address");
+
+static uint8_t m312_original[RAW_BLOCK_SIZE];
+
+typedef struct {
+    const char *label;
+    bool pass;
+    uint32_t actual;
+    uint32_t expected;
+} m312_log_t;
+
+static m312_log_t m312_log[M312_LOG_MAX];
+
+static uint32_t m312_checks;
+static uint32_t m312_errors;
+
+static atomic_bool m312_done;
+
+static uint32_t m312_original_crc;
+static uint32_t m312_final_crc;
+
+static raw_test_stats_t m312_final_stats;
+
+//
+// Logging: Core1 during test,
+// Core0 after completion.
+//
+static bool m312_check_value(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected)
+{
+    bool pass = actual == expected;
+
+    if (m312_checks >= M312_LOG_MAX) {
+
+        ++m312_errors;
+        return false;
+    }
+
+    m312_log_t *p =
+        &m312_log[m312_checks++];
+
+    p->label = label;
+    p->pass = pass;
+    p->actual = actual;
+    p->expected = expected;
+
+    if (!pass)
+        ++m312_errors;
+
+    return pass;
+}
+
+static bool m312_check(
+    const char *label,
+    bool pass)
+{
+    return m312_check_value(
+        label, pass ? 1u : 0u, 1u);
+}
+
+static bool m312_flags_idle(void)
+{
+    return
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+}
+
+static bool m312_result(
+    const char *label,
+    uint32_t error,
+    uint32_t expected_error,
+    uint32_t expected_detail)
+{
+    bool ok = m312_check_value(
+        label,
+        error,
+        expected_error);
+
+    ok = m312_check_value(
+        "RAW detail",
+        raw_get_detail(),
+        expected_detail) && ok;
+
+    ok = m312_check(
+        "RAW handshake idle",
+        m312_flags_idle()) && ok;
+
+    return ok;
+}
+
+static bool m312_owner_raw(void)
+{
+    return m312_check(
+        "RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+}
+
+static bool m312_compare_original(void)
+{
+    return memcmp(
+        raw_buffer,
+        m312_original,
+        RAW_BLOCK_SIZE) == 0;
+}
+
+//
+// Compare counter deltas.
+//
+// Each call records eight checks.
+//
+static bool m312_check_delta(
+    const raw_test_stats_t *before,
+    const raw_test_stats_t *after,
+    uint32_t expected_hits,
+    uint32_t expected_reads,
+    uint32_t expected_tail_reads)
+{
+    bool ok = m312_check_value(
+        "Fault pending",
+        after->fault_pending,
+        RAW_TEST_FAULT_NONE);
+
+    ok = m312_check_value(
+        "Fault hit delta",
+        after->fault_hit_count -
+            before->fault_hit_count,
+        expected_hits) && ok;
+
+    ok = m312_check_value(
+        "READ issue delta",
+        after->read_issue_count -
+            before->read_issue_count,
+        expected_reads) && ok;
+
+    ok = m312_check_value(
+        "Tail READ issue delta",
+        after->tail_read_issue_count -
+            before->tail_read_issue_count,
+        expected_tail_reads) && ok;
+
+    ok = m312_check_value(
+        "ERASE state entry delta",
+        after->erase_enter_count -
+            before->erase_enter_count,
+        0u) && ok;
+
+    ok = m312_check_value(
+        "ERASE issue delta",
+        after->erase_issue_count -
+            before->erase_issue_count,
+        0u) && ok;
+
+    ok = m312_check_value(
+        "PROGRAM issue delta",
+        after->program_issue_count -
+            before->program_issue_count,
+        0u) && ok;
+
+    ok = m312_check_value(
+        "Verify READ issue delta",
+        after->verify_read_issue_count -
+            before->verify_read_issue_count,
+        0u) && ok;
+
+    return ok;
+}
+
+//
+// Initial reference.
+//
+static bool m312_prepare(void)
+{
+    if (!m312_result(
+            "A: ACQUIRE Drive B",
+            raw_acquire(M312_DRIVE),
+            RAW_ERR_OK, 0u))
+        return false;
+
+    if (!m312_result(
+            "A: Original block READ",
+            raw_read(
+                M312_OFFSET,
+                RAW_BLOCK_SIZE),
+            RAW_ERR_OK, 0u))
+        return false;
+
+    memcpy(
+        m312_original,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m312_original_crc =
+        crc32_compute(
+            m312_original,
+            RAW_BLOCK_SIZE);
+
+    memset(
+        raw_buffer, 0xA5,
+        RAW_BLOCK_SIZE);
+
+    if (!m312_result(
+            "A: Reference confirmation READ",
+            raw_read(
+                M312_OFFSET,
+                RAW_BLOCK_SIZE),
+            RAW_ERR_OK, 0u))
+        return false;
+
+    return m312_check(
+        "A: Original block comparison",
+        m312_compare_original());
+}
+
+//
+// F1: Inject normal READ error.
+//
+static bool m312_test_f1(void)
+{
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    memset(
+        raw_buffer, 0x5A,
+        RAW_BLOCK_SIZE);
+
+    if (!m312_check(
+            "F1: Arm READ fault",
+            raw_test_arm(
+                RAW_TEST_FAULT_READ)))
+        return false;
+
+    //
+    // A pending fault cannot be overwritten.
+    //
+    if (!m312_check(
+            "F1: Duplicate arm rejected",
+            !raw_test_arm(
+                RAW_TEST_FAULT_TAIL_READ)))
+        return false;
+
+    bool ok = m312_result(
+        "F1: Injected READ error",
+        raw_read(
+            M312_OFFSET,
+            RAW_BLOCK_SIZE),
+        RAW_ERR_READ,
+        2u);
+
+    raw_test_get_stats(&after);
+
+    ok = m312_check_delta(
+        &before, &after,
+        1u, 1u, 0u) && ok;
+
+    ok = m312_owner_raw() && ok;
+
+    return ok;
+}
+
+//
+// F2: Inject partial WRITE tail READ error.
+//
+static bool m312_test_f2(void)
+{
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    //
+    // Deliberately different data.
+    //
+    for (uint32_t i = 0;
+         i < RAW_BLOCK_SIZE;
+         ++i) {
+
+        raw_buffer[i] =
+            m312_original[i] ^ 0xA5u;
+    }
+
+    raw_test_get_stats(&before);
+
+    if (!m312_check(
+            "F2: Arm tail READ fault",
+            raw_test_arm(
+                RAW_TEST_FAULT_TAIL_READ)))
+        return false;
+
+    bool ok = m312_result(
+        "F2: Injected tail READ error",
+        raw_write(
+            M312_OFFSET,
+            M312_LENGTH),
+        RAW_ERR_READ,
+        2u);
+
+    raw_test_get_stats(&after);
+
+    ok = m312_check_delta(
+        &before, &after,
+        1u, 0u, 1u) && ok;
+
+    ok = m312_owner_raw() && ok;
+
+    return ok;
+}
+
+//
+// F3: Recovery READ.
+//
+// Confirm one-shot disarm and unchanged Flash.
+//
+static bool m312_test_f3(void)
+{
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    memset(
+        raw_buffer, 0x69,
+        RAW_BLOCK_SIZE);
+
+    bool ok = m312_result(
+        "F3: Recovery READ",
+        raw_read(
+            M312_OFFSET,
+            RAW_BLOCK_SIZE),
+        RAW_ERR_OK,
+        0u);
+
+    raw_test_get_stats(&after);
+
+    ok = m312_check_delta(
+        &before, &after,
+        0u, 1u, 0u) && ok;
+
+    ok = m312_check(
+        "F3: Flash original data retained",
+        m312_compare_original()) && ok;
+
+    ok = m312_owner_raw() && ok;
+
+    return ok;
+}
+
+//
+// F4: Release immediately after an injected
+// READ error, without a recovery READ.
+//
+static bool m312_test_f4(void)
+{
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    if (!m312_check(
+            "F4: Arm READ fault",
+            raw_test_arm(
+                RAW_TEST_FAULT_READ)))
+        return false;
+
+    bool ok = m312_result(
+        "F4: Injected READ error",
+        raw_read(
+            M312_OFFSET,
+            128u),
+        RAW_ERR_READ,
+        2u);
+
+    raw_test_get_stats(&after);
+
+    ok = m312_check_delta(
+        &before, &after,
+        1u, 1u, 0u) && ok;
+
+    ok = m312_owner_raw() && ok;
+
+    if (!ok)
+        return false;
+
+    if (!m312_result(
+            "F4: RELEASE after error",
+            raw_release(),
+            RAW_ERR_OK, 0u))
+        return false;
+
+    return m312_check(
+        "F4: Owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+}
+
+//
+// F5: Reacquire and verify original data.
+//
+static bool m312_test_f5(void)
+{
+    if (!m312_result(
+            "F5: Re-ACQUIRE Drive B",
+            raw_acquire(M312_DRIVE),
+            RAW_ERR_OK, 0u))
+        return false;
+
+    memset(
+        raw_buffer, 0x3C,
+        RAW_BLOCK_SIZE);
+
+    if (!m312_result(
+            "F5: Final READ",
+            raw_read(
+                M312_OFFSET,
+                RAW_BLOCK_SIZE),
+            RAW_ERR_OK, 0u))
+        return false;
+
+    if (!m312_check(
+            "F5: Original block retained",
+            m312_compare_original()))
+        return false;
+
+    m312_final_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    if (!m312_check_value(
+            "F5: Original CRC32 retained",
+            m312_final_crc,
+            m312_original_crc))
+        return false;
+
+    return m312_result(
+        "F5: Final RELEASE",
+        raw_release(),
+        RAW_ERR_OK, 0u);
+}
+
+//
+// Core1 test entry.
+//
+static void m312_core1_entry(void)
+{
+    bool ok =
+        m312_prepare() &&
+        m312_test_f1() &&
+        m312_test_f2() &&
+        m312_test_f3() &&
+        m312_test_f4() &&
+        m312_test_f5();
+
+    raw_test_get_stats(
+        &m312_final_stats);
+
+    m312_check(
+        "Core1 test completion",
+        ok);
+
+    atomic_store_explicit(
+        &m312_done,
+        true,
+        memory_order_release);
+
+    while (true)
+        tight_loop_contents();
+}
+
+//
+// Core0 service polling.
+//
+static void m312_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static bool m312_all_idle(void)
+{
+    return
+        raw_service_is_idle() &&
+        !raw_service_has_session() &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        pt_issue_ready() &&
+        pt_floppy_issue_ready() &&
+        flp_service_is_idle();
+}
+
+static uint8_t m312_memory_pattern(
+    uint32_t i)
+{
+    return (uint8_t)(
+        i ^ (i >> 8) ^ 0x96u);
+}
+
+static void m312_prepare_memory(void)
+{
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        mem[i] =
+            m312_memory_pattern(i);
+    }
+}
+
+static bool m312_memory_retained(void)
+{
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        if (mem[i] !=
+                m312_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+//
+// Core0 final checks.
+//
+static void m312_final_checks(void)
+{
+    const raw_test_stats_t *p =
+        &m312_final_stats;
+
+    m312_check_value(
+        "G: Total fault hits",
+        p->fault_hit_count, 3u);
+
+    m312_check_value(
+        "G: Total normal READ issues",
+        p->read_issue_count, 6u);
+
+    m312_check_value(
+        "G: Total tail READ issues",
+        p->tail_read_issue_count, 1u);
+
+    m312_check_value(
+        "G: Total ERASE state entries",
+        p->erase_enter_count, 0u);
+
+    m312_check_value(
+        "G: Total ERASE issues",
+        p->erase_issue_count, 0u);
+
+    m312_check_value(
+        "G: Total PROGRAM issues",
+        p->program_issue_count, 0u);
+
+    m312_check_value(
+        "G: Total Verify READ issues",
+        p->verify_read_issue_count, 0u);
+
+    m312_check_value(
+        "G: Final fault pending",
+        p->fault_pending,
+        RAW_TEST_FAULT_NONE);
+
+    m312_check(
+        "G: 64 KiB main memory retention",
+        m312_memory_retained());
+
+    m312_check(
+        "G: Final all idle",
+        m312_all_idle());
+}
+
+static void m312_print_results(void)
+{
+    for (uint32_t i = 0;
+         i < m312_checks;
+         ++i) {
+
+        const m312_log_t *p =
+            &m312_log[i];
+
+        printf(
+            "   %s: %s"
+            " (actual=%lu expected=%lu)\n",
+            p->label,
+            p->pass ? "PASS" : "FAIL",
+            (unsigned long)p->actual,
+            (unsigned long)p->expected);
+    }
+
+    const raw_test_stats_t *s =
+        &m312_final_stats;
+
+    printf(
+        "\nFault injection statistics:\n"
+        "   Fault hits=%lu\n"
+        "   Fault pending=%lu\n"
+        "   Normal READ issues=%lu\n"
+        "   Tail READ issues=%lu\n"
+        "   ERASE state entries=%lu\n"
+        "   ERASE issues=%lu\n"
+        "   PROGRAM issues=%lu\n"
+        "   Verify READ issues=%lu\n",
+        (unsigned long)s->fault_hit_count,
+        (unsigned long)s->fault_pending,
+        (unsigned long)s->read_issue_count,
+        (unsigned long)s->tail_read_issue_count,
+        (unsigned long)s->erase_enter_count,
+        (unsigned long)s->erase_issue_count,
+        (unsigned long)s->program_issue_count,
+        (unsigned long)s->verify_read_issue_count);
+
+    printf(
+        "\nOriginal CRC32=%08lX\n"
+        "Final CRC32=%08lX\n",
+        (unsigned long)m312_original_crc,
+        (unsigned long)m312_final_crc);
+
+    printf(
+        "\nChecks=%lu errors=%lu\n",
+        (unsigned long)m312_checks,
+        (unsigned long)m312_errors);
+
+    printf(
+        "MODE 31 SUBTEST 2: %s\n",
+        m312_errors == 0u
+            ? "ALL PASS"
+            : "FAIL");
+}
+
+//
+// Core0 main.
+//
+int z80_test_main(void)
+{
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-3-5-2:\n"
+        "RAW non-destructive fault injection\n"
+        "Test mode: 31\n"
+        "Subtest: 2\n"
+        "Test address: %08lX\n",
+        (unsigned long)M312_ADDRESS);
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        flp_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok || !m312_all_idle()) {
+
+        printf("MODE 31: Initialization FAIL\n");
+
+        while (true) {
+
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m312_prepare_memory();
+
+    atomic_store_explicit(
+        &m312_done,
+        false,
+        memory_order_relaxed);
+
+    printf("Launching Core1 test...\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m312_core1_entry);
+
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+               &m312_done,
+               memory_order_acquire)) {
+
+        m312_poll();
+
+        if ((uint32_t)(time_us_32() - start)
+                >= M312_TIMEOUT_US) {
+
+            timeout = true;
+            break;
+        }
+    }
+
+    if (timeout) {
+
+        //
+        // Do not reset Core1.
+        // Do not clear flags or ownership.
+        // Keep services running.
+        //
+        while (!atomic_load_explicit(
+                   &m312_done,
+                   memory_order_acquire)) {
+
+            m312_poll();
+        }
+
+        m312_check(
+            "Overall test timeout",
+            false);
+    }
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    m312_final_checks();
+
+    m312_print_results();
+
+    printf(
+        "Total elapsed=%lu us\n",
+        (unsigned long)elapsed);
+
+    while (true) {
+
+        tud_task();
+        tight_loop_contents();
+    }
+}
+
+#endif // MODE 31 SUBTEST 2
 
 #endif // MODE >= 19
