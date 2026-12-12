@@ -78,6 +78,7 @@ target_sources(z80_pio_core0 PRIVATE
     cdc_console.c
     flp_service.c
     boot_monitor.c
+    raw_service.c
 )
 
 #

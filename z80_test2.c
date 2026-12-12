@@ -35,6 +35,8 @@
 #include "z80_test.h"
 #include "flash_owner.h"
 #include "conf.h"
+#include "raw_protocol.h"
+#include "raw_service.h"
 
 #if Z80_TEST_8_3_MODE >= 19
 
@@ -3441,5 +3443,778 @@ int z80_test_main(void)
 }
 
 #endif // MODE 27
+
+//
+// MODE 28:
+// CP/M Step 7-5-3-2: RAW Flash service READ test.
+//
+// Core0 only.
+// Keep Z80 in RESET.
+// No destructive Flash operation.
+//
+
+#if Z80_TEST_8_3_MODE == 28
+
+#define M28_TIMEOUT_US    1000000u
+#define M28_REPEAT_COUNT  100u
+#define M28_SENTINEL      0xA5u
+
+static uint8_t m28_reference[RAW_BLOCK_SIZE];
+static uint8_t m28_sector[128u];
+
+static unsigned int m28_checks;
+static unsigned int m28_errors;
+
+//
+// Common check.
+//
+static bool m28_check(const char *label, bool ok)
+{
+    ++m28_checks;
+
+    if (!ok)
+        ++m28_errors;
+
+    printf("   %s: %s\n",
+           label,
+           ok ? "PASS" : "FAIL");
+
+    return ok;
+}
+
+static void m28_usb_poll(void)
+{
+    tud_task();
+    tight_loop_contents();
+}
+
+static void m28_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static bool m28_timeout(uint32_t start)
+{
+    return (uint32_t)(time_us_32() - start)
+           >= M28_TIMEOUT_US;
+}
+
+//
+// Completely idle state.
+//
+static bool m28_all_idle(void)
+{
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
+}
+
+//
+// RAW session idle.
+//
+static bool m28_session_idle(void)
+{
+    return raw_service_is_idle() &&
+           raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_RAW &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
+}
+
+//
+// Request / response handshake.
+//
+// Emulate Core1 on Core0.
+//
+// allow_flash:
+//   true  : valid READ may issue lower operation.
+//   false : no lower operation is permitted.
+//
+// When false, do not poll lower Flash at all.
+//
+static bool m28_request(
+    uint32_t command,
+    uint32_t drive,
+    uint32_t offset,
+    uint32_t length,
+    uint32_t expected_error,
+    bool allow_flash)
+{
+    if (!raw_service_is_idle())
+        return false;
+
+    raw_shared.command = command;
+    raw_shared.drive   = drive;
+    raw_shared.offset  = offset;
+    raw_shared.length  = length;
+
+    raw_flag_store(&raw_shared.trigger, 1u);
+
+    uint32_t start = time_us_32();
+
+    //
+    // Wait ACK and RESULT.
+    //
+    while (raw_flag_load(&raw_shared.result) == 0u) {
+
+        if (m28_timeout(start))
+            return false;
+
+        if (allow_flash) {
+
+            m28_poll();
+
+        } else {
+
+            //
+            // Safety guard:
+            // Never execute an unexpected lower request.
+            //
+            raw_service_poll();
+
+            if (!pt_issue_ready())
+                return false;
+
+            m28_usb_poll();
+        }
+    }
+
+    if (raw_flag_load(&raw_shared.ack) != 1u ||
+        raw_flag_load(&raw_shared.trigger) != 1u)
+        return false;
+
+    uint32_t error = raw_shared.error;
+    uint32_t detail = raw_shared.detail;
+
+    raw_flag_store(&raw_shared.result, 0u);
+
+    //
+    // Wait handshake release.
+    //
+    while (raw_flag_load(&raw_shared.trigger) != 0u) {
+
+        if (m28_timeout(start))
+            return false;
+
+        raw_service_poll();
+
+        if (!pt_issue_ready())
+            return false;
+
+        m28_usb_poll();
+    }
+
+    if (raw_flag_load(&raw_shared.ack) != 0u ||
+        raw_flag_load(&raw_shared.result) != 0u ||
+        !raw_service_is_idle())
+        return false;
+
+    if (error != expected_error || detail != 0u) {
+
+        printf("   Expected error=%lu"
+               " actual=%lu detail=%lu\n",
+               (unsigned long)expected_error,
+               (unsigned long)error,
+               (unsigned long)detail);
+
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Reference READ.
+//
+// Obtain RAW ownership directly for reference acquisition.
+// Do not access lower Flash without ownership.
+//
+static bool m28_reference_read(
+    uint32_t address,
+    uint32_t length)
+{
+    if (!m28_all_idle())
+        return false;
+
+    if (!flash_owner_try_acquire(FLASH_OWNER_RAW))
+        return false;
+
+    if (!pt_issue_read(
+            address,
+            m28_reference,
+            length)) {
+
+        if (pt_issue_ready())
+            flash_owner_release(FLASH_OWNER_RAW);
+
+        return false;
+    }
+
+    uint32_t start = time_us_32();
+
+    while (!pt_is_done() ||
+           !pt_issue_ready()) {
+
+        if (m28_timeout(start))
+            return false;
+
+        m28_poll();
+    }
+
+    int error = pt_error_code();
+
+    if (!flash_owner_release(FLASH_OWNER_RAW))
+        return false;
+
+    return error == 0 && m28_all_idle();
+}
+
+//
+// Request helpers.
+//
+static bool m28_acquire(uint32_t drive)
+{
+    return m28_request(
+        RAW_CMD_ACQUIRE,
+        drive, 0u, 0u,
+        RAW_ERR_OK, false);
+}
+
+static bool m28_release(void)
+{
+    return m28_request(
+        RAW_CMD_RELEASE,
+        0u, 0u, 0u,
+        RAW_ERR_OK, false);
+}
+
+//
+// Memory retention sentinels.
+//
+static void m28_prepare_memory(void)
+{
+    for (uint32_t i = 0; i < 65536u; ++i) {
+
+        mem[i] = (uint8_t)(
+            i ^ (i >> 8) ^ 0xA5u);
+    }
+}
+
+static bool m28_memory_retained(void)
+{
+    for (uint32_t i = 0; i < 65536u; ++i) {
+
+        uint8_t expected = (uint8_t)(
+            i ^ (i >> 8) ^ 0xA5u);
+
+        if (mem[i] != expected)
+            return false;
+    }
+
+    return true;
+}
+
+//
+// Check READ buffer tail.
+//
+static bool m28_tail_retained(uint32_t length)
+{
+    for (uint32_t i = length;
+         i < RAW_BLOCK_SIZE;
+         ++i) {
+
+        if (raw_buffer[i] != M28_SENTINEL)
+            return false;
+    }
+
+    return true;
+}
+
+//
+// A: Initial state.
+//
+static bool m28_test_a(void)
+{
+    printf("A: Initial state\n");
+
+    return m28_check(
+        "All idle",
+        m28_all_idle());
+}
+
+//
+// B: ACQUIRE / duplicate ACQUIRE.
+//
+static bool m28_test_b(void)
+{
+    printf("B: ACQUIRE / duplicate ACQUIRE\n");
+
+    if (!m28_check(
+            "Acquire Drive A",
+            m28_acquire(0u)))
+        return false;
+
+    if (!m28_check(
+            "RAW session idle",
+            m28_session_idle()))
+        return false;
+
+    if (!m28_check(
+            "Duplicate ACQUIRE rejected",
+            m28_request(
+                RAW_CMD_ACQUIRE,
+                1u, 0u, 0u,
+                RAW_ERR_BUSY, false)))
+        return false;
+
+    if (!m28_check(
+            "Session retained",
+            m28_session_idle()))
+        return false;
+
+    return m28_check(
+        "Release",
+        m28_release() && m28_all_idle());
+}
+
+//
+// C: READ data comparison.
+//
+// Full and partial READ.
+//
+static bool m28_read_case(
+    uint32_t drive,
+    uint32_t offset,
+    uint32_t length)
+{
+    uint32_t base =
+        drive == 0u
+        ? FLASH_SIZE - DRIVE_A_SIZE - DRIVE_B_SIZE
+        : FLASH_SIZE - DRIVE_B_SIZE;
+
+    printf("   Drive=%c offset=%08lX length=%lu\n",
+           drive == 0u ? 'A' : 'B',
+           (unsigned long)offset,
+           (unsigned long)length);
+
+    if (!m28_check(
+            "Reference READ",
+            m28_reference_read(
+                base + offset,
+                RAW_BLOCK_SIZE)))
+        return false;
+
+    if (!m28_check(
+            "ACQUIRE",
+            m28_acquire(drive)))
+        return false;
+
+    memset(raw_buffer,
+           M28_SENTINEL,
+           RAW_BLOCK_SIZE);
+
+    uint32_t start = time_us_32();
+
+    bool ok = m28_request(
+        RAW_CMD_READ,
+        drive, offset, length,
+        RAW_ERR_OK, true);
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    if (!m28_check("READ handshake", ok))
+        return false;
+
+    printf("   READ elapsed=%lu us\n",
+           (unsigned long)elapsed);
+
+    if (!m28_check(
+            "Data comparison",
+            memcmp(raw_buffer,
+                   m28_reference,
+                   length) == 0))
+        return false;
+
+    if (!m28_check(
+            "Buffer tail retention",
+            m28_tail_retained(length)))
+        return false;
+
+    if (!m28_check(
+            "Session retained",
+            m28_session_idle()))
+        return false;
+
+    return m28_check(
+        "RELEASE",
+        m28_release() && m28_all_idle());
+}
+
+static bool m28_test_c(void)
+{
+    printf("C: Full / partial READ\n");
+
+    return
+        m28_read_case(0u, 0u, 4096u) &&
+        m28_read_case(0u, 0u, 2304u) &&
+        m28_read_case(0u, 0u, 128u)  &&
+        m28_read_case(0u, 0u, 257u)  &&
+        m28_read_case(0u, 0u, 1u);
+}
+
+//
+// D: Partition boundary READ.
+//
+static bool m28_test_d(void)
+{
+    printf("D: Partition boundaries\n");
+
+    return
+        m28_read_case(
+            0u,
+            DRIVE_A_SIZE - RAW_BLOCK_SIZE,
+            RAW_BLOCK_SIZE) &&
+
+        m28_read_case(
+            1u, 0u, RAW_BLOCK_SIZE) &&
+
+        m28_read_case(
+            1u,
+            DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+            RAW_BLOCK_SIZE);
+}
+
+//
+// E: Invalid requests.
+//
+static bool m28_test_e(void)
+{
+    printf("E: Invalid requests\n");
+
+    if (!m28_check(
+            "Invalid ACQUIRE drive",
+            m28_request(
+                RAW_CMD_ACQUIRE,
+                NUM_DRIVE, 0u, 0u,
+                RAW_ERR_DRIVE, false)))
+        return false;
+
+    if (!m28_check(
+            "READ without owner",
+            m28_request(
+                RAW_CMD_READ,
+                0u, 0u, 4096u,
+                RAW_ERR_OWNER, false)))
+        return false;
+
+    if (!m28_check(
+            "RELEASE without owner",
+            m28_request(
+                RAW_CMD_RELEASE,
+                0u, 0u, 0u,
+                RAW_ERR_OWNER, false)))
+        return false;
+
+    if (!m28_check(
+            "ACQUIRE",
+            m28_acquire(0u)))
+        return false;
+
+    memset(raw_buffer,
+           M28_SENTINEL,
+           RAW_BLOCK_SIZE);
+
+    const struct {
+        const char *label;
+        uint32_t command;
+        uint32_t drive;
+        uint32_t offset;
+        uint32_t length;
+        uint32_t error;
+    } cases[] = {
+
+        {
+            "Invalid command",
+            0xFFFFFFFFu, 0u, 0u, 0u,
+            RAW_ERR_COMMAND
+        },
+        {
+            "Invalid drive",
+            RAW_CMD_READ, NUM_DRIVE, 0u, 4096u,
+            RAW_ERR_DRIVE
+        },
+        {
+            "Wrong session drive",
+            RAW_CMD_READ, 1u, 0u, 4096u,
+            RAW_ERR_DRIVE
+        },
+        {
+            "Unaligned OFFSET",
+            RAW_CMD_READ, 0u, 1u, 4096u,
+            RAW_ERR_ALIGNMENT
+        },
+        {
+            "Zero LENGTH",
+            RAW_CMD_READ, 0u, 0u, 0u,
+            RAW_ERR_LENGTH
+        },
+        {
+            "Excessive LENGTH",
+            RAW_CMD_READ, 0u, 0u, 4097u,
+            RAW_ERR_LENGTH
+        },
+        {
+            "Outside partition",
+            RAW_CMD_READ, 0u,
+            DRIVE_A_SIZE, 4096u,
+            RAW_ERR_RANGE
+        },
+        {
+            "Overflow OFFSET",
+            RAW_CMD_READ, 0u,
+            0xFFFFF000u, 4096u,
+            RAW_ERR_RANGE
+        },
+        {
+            "WRITE disabled",
+            RAW_CMD_WRITE, 0u, 0u, 4096u,
+            RAW_ERR_COMMAND
+        }
+    };
+
+    for (unsigned int i = 0;
+         i < sizeof(cases) / sizeof(cases[0]);
+         ++i) {
+
+        if (!m28_check(
+                cases[i].label,
+                m28_request(
+                    cases[i].command,
+                    cases[i].drive,
+                    cases[i].offset,
+                    cases[i].length,
+                    cases[i].error,
+                    false)))
+            return false;
+
+        if (!m28_check(
+                "Session / buffer retained",
+                m28_session_idle() &&
+                m28_tail_retained(0u)))
+            return false;
+    }
+
+    return m28_check(
+        "RELEASE",
+        m28_release() && m28_all_idle());
+}
+
+//
+// F: FLOPPY exclusion.
+//
+static bool m28_test_f(void)
+{
+    printf("F: FLOPPY exclusion\n");
+
+    if (!m28_check(
+            "Acquire FLOPPY owner",
+            flash_owner_try_acquire(
+                FLASH_OWNER_FLOPPY)))
+        return false;
+
+    if (!m28_check(
+            "RAW ACQUIRE rejected",
+            m28_request(
+                RAW_CMD_ACQUIRE,
+                0u, 0u, 0u,
+                RAW_ERR_BUSY, false)))
+        return false;
+
+    if (!m28_check(
+            "FLOPPY owner retained",
+            flash_owner_get() ==
+                FLASH_OWNER_FLOPPY &&
+            !raw_service_has_session()))
+        return false;
+
+    if (!m28_check(
+            "Release FLOPPY owner",
+            flash_owner_release(
+                FLASH_OWNER_FLOPPY)))
+        return false;
+
+    if (!m28_check(
+            "ACQUIRE RAW",
+            m28_acquire(0u)))
+        return false;
+
+    if (!m28_check(
+            "Floppy READ rejected",
+            !pt_issue_floppy_read(
+                0, 0u, m28_sector)))
+        return false;
+
+    //
+    // Never poll after unexpected WRITE acceptance.
+    //
+    if (!m28_check(
+            "Floppy WRITE rejected",
+            !pt_issue_floppy_write(
+                0, 0u, m28_sector)))
+        return false;
+
+    if (!m28_check(
+            "RAW session retained",
+            m28_session_idle()))
+        return false;
+
+    return m28_check(
+        "RELEASE",
+        m28_release() && m28_all_idle());
+}
+
+//
+// G: Repeated handshake.
+//
+static bool m28_test_g(void)
+{
+    printf("G: Repeated ACQUIRE / RELEASE\n");
+
+    uint32_t start = time_us_32();
+
+    for (uint32_t i = 0;
+         i < M28_REPEAT_COUNT;
+         ++i) {
+
+        uint32_t drive = i & 1u;
+
+        if (!m28_acquire(drive) ||
+            !m28_session_idle() ||
+            !m28_release() ||
+            !m28_all_idle()) {
+
+            printf("   Failed at cycle %lu\n",
+                   (unsigned long)i);
+
+            return m28_check(
+                "Repeated handshake", false);
+        }
+    }
+
+    printf("   Cycles=%lu elapsed=%lu us\n",
+           (unsigned long)M28_REPEAT_COUNT,
+           (unsigned long)(
+               time_us_32() - start));
+
+    return m28_check(
+        "Repeated handshake", true);
+}
+
+//
+// H: Memory retention.
+//
+static bool m28_test_h(void)
+{
+    printf("H: Memory retention\n");
+
+    return m28_check(
+        "64 KiB main memory",
+        m28_memory_retained());
+}
+
+//
+// MODE 28 entry.
+//
+int z80_test_main(void)
+{
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 7-5-3-2: RAW Flash service test\n");
+    printf("Test mode: 28\n");
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store(&z80_reset_request, false);
+    atomic_store(&z80_restart_request, false);
+
+    qmi_init();
+
+    bool ok = m28_check(
+        "Floppy service initialization",
+        flp_service_init());
+
+    if (ok) {
+
+        ok = m28_check(
+            "RAW service initialization",
+            raw_service_init());
+    }
+
+    if (ok) {
+
+        m28_prepare_memory();
+
+        ok = m28_test_a() &&
+             m28_test_b() &&
+             m28_test_c() &&
+             m28_test_d() &&
+             m28_test_e() &&
+             m28_test_f() &&
+             m28_test_g() &&
+             m28_test_h();
+    }
+
+    if (ok) {
+
+        ok = m28_check(
+            "Final all idle",
+            m28_all_idle());
+    }
+
+    printf("\nChecks=%u errors=%u\n",
+           m28_checks,
+           m28_errors);
+
+    printf("MODE 28: %s\n",
+           ok && m28_errors == 0u
+           ? "ALL PASS"
+           : "FAIL");
+
+    //
+    // Safety:
+    // USB polling only after tests.
+    // Never execute an unexpected pending request.
+    //
+    while (true) {
+
+        m28_usb_poll();
+    }
+
+    return 0;
+}
+
+#endif // MODE 28
 
 #endif // MODE >= 19

@@ -23,13 +23,15 @@
 // 17: CP/M Step 3-5: Integrated I/O unit test
 // 18: CP/M Step 3-6: Dual-core virtual USART test
 // 19: CP/M Step 4: Z80 CDC console test
+// 27: CP/M Step 7-5-2: Flash ownership test
+// 28: CP/M Step 7-5-3-2: RAW Flash service READ test
 
-#define Z80_TEST_8_3_MODE 26
+#define Z80_TEST_8_3_MODE 28
 #define TEST_8_8_SUBTEST 1
 
 #define CPM18_FAULT_CASE 0
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 27
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 28
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 //
