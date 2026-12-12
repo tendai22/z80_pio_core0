@@ -24,19 +24,20 @@
 #include "z80_test_code.h"
 
 #include "cdc_console.h"
+#include "conf.h"
 #include "cpm_io.h"
+#include "crc32.h"
+#include "flash_owner.h"
 #include "flp_protocol.h"
 #include "flp_service.h"
 #include "io_shared.h"
 #include "pt_qmi.h"
 #include "pt_qmi_floppy.h"
 #include "qmi_flash.h"
-#include "vuart.h"
-#include "z80_test.h"
-#include "flash_owner.h"
-#include "conf.h"
 #include "raw_protocol.h"
 #include "raw_service.h"
+#include "vuart.h"
+#include "z80_test.h"
 
 #if Z80_TEST_8_3_MODE >= 19
 
@@ -2172,7 +2173,6 @@ static void m26_poll(void) {
     tight_loop_contents();
 }
 
-
 //
 // MODE 26 main.
 //
@@ -2339,13 +2339,13 @@ int z80_test_main(void) {
 
 #if Z80_TEST_8_3_MODE == 27
 
-#define M27_TIMEOUT_US       1000000u
-#define M27_REPEAT_COUNT     100u
+#define M27_TIMEOUT_US 1000000u
+#define M27_REPEAT_COUNT 100u
 
-#define M27_DRIVE            0
-#define M27_LBA              0u
-#define M27_DMA_ADDRESS      0x4000u
-#define M27_FLOPPY_SIZE      128u
+#define M27_DRIVE 0
+#define M27_LBA 0u
+#define M27_DMA_ADDRESS 0x4000u
+#define M27_FLOPPY_SIZE 128u
 
 #define M27_RAW_ADDRESS \
     (FLASH_SIZE - DRIVE_A_SIZE - DRIVE_B_SIZE)
@@ -2366,8 +2366,7 @@ static unsigned int m27_errors;
 // Common check.
 //
 
-static bool m27_check(const char *label, bool ok)
-{
+static bool m27_check(const char *label, bool ok) {
     ++m27_checks;
 
     if (!ok)
@@ -2384,8 +2383,7 @@ static bool m27_check(const char *label, bool ok)
 // Group result.
 //
 
-static bool m27_group_result(bool ok)
-{
+static bool m27_group_result(bool ok) {
     printf("   %s\n\n", ok ? "PASS" : "FAIL");
 
     return ok;
@@ -2397,8 +2395,7 @@ static bool m27_group_result(bool ok)
 // Used when no flash operation is permitted.
 //
 
-static void m27_usb_poll(void)
-{
+static void m27_usb_poll(void) {
     tud_task();
     tight_loop_contents();
 }
@@ -2410,8 +2407,7 @@ static void m27_usb_poll(void)
 // acceptance of a destructive request.
 //
 
-static void m27_poll(void)
-{
+static void m27_poll(void) {
     tud_task();
 
     cdc_send_poll();
@@ -2429,18 +2425,15 @@ static void m27_poll(void)
 // Timeout check.
 //
 
-static bool m27_timeout(uint32_t start)
-{
-    return (uint32_t)(time_us_32() - start)
-           >= M27_TIMEOUT_US;
+static bool m27_timeout(uint32_t start) {
+    return (uint32_t)(time_us_32() - start) >= M27_TIMEOUT_US;
 }
 
 //
 // Check completely idle state.
 //
 
-static bool m27_all_idle(void)
-{
+static bool m27_all_idle(void) {
     return flash_owner_get() == FLASH_OWNER_NONE &&
            pt_issue_ready() &&
            pt_floppy_issue_ready() &&
@@ -2453,8 +2446,7 @@ static bool m27_all_idle(void)
 // Used only for permitted READ operations.
 //
 
-static bool m27_wait_floppy(void)
-{
+static bool m27_wait_floppy(void) {
     uint32_t start = time_us_32();
 
     while (!pt_floppy_is_done() ||
@@ -2466,8 +2458,7 @@ static bool m27_wait_floppy(void)
         m27_poll();
     }
 
-    return pt_floppy_error_code()
-           == PT_FLOPPY_RESULT_OK;
+    return pt_floppy_error_code() == PT_FLOPPY_RESULT_OK;
 }
 
 //
@@ -2476,8 +2467,7 @@ static bool m27_wait_floppy(void)
 // Used only for permitted RAW READ operations.
 //
 
-static bool m27_wait_flash(void)
-{
+static bool m27_wait_flash(void) {
     uint32_t start = time_us_32();
 
     while (!pt_is_done() ||
@@ -2499,8 +2489,7 @@ static bool m27_wait_flash(void)
 // Same acquisition sequence as the future RAW service.
 //
 
-static bool m27_raw_acquire(void)
-{
+static bool m27_raw_acquire(void) {
     if (!flp_service_is_idle())
         return false;
 
@@ -2530,8 +2519,7 @@ static bool m27_raw_acquire(void)
 // Release RAW ownership.
 //
 
-static bool m27_raw_release(void)
-{
+static bool m27_raw_release(void) {
     if (!pt_issue_ready())
         return false;
 
@@ -2541,13 +2529,11 @@ static bool m27_raw_release(void)
     return flash_owner_release(FLASH_OWNER_RAW);
 }
 
-
 // ============================================================
 // A: Basic FLOPPY ownership.
 // ============================================================
 
-static bool m27_test_a(void)
-{
+static bool m27_test_a(void) {
     bool ok = true;
 
     printf("A: Basic FLOPPY ownership\n");
@@ -2595,13 +2581,11 @@ static bool m27_test_a(void)
     return m27_group_result(ok);
 }
 
-
 // ============================================================
 // B: Basic RAW ownership.
 // ============================================================
 
-static bool m27_test_b(void)
-{
+static bool m27_test_b(void) {
     bool ok = true;
 
     printf("B: Basic RAW ownership\n");
@@ -2649,13 +2633,11 @@ static bool m27_test_b(void)
     return m27_group_result(ok);
 }
 
-
 // ============================================================
 // C: Real floppy READ ownership.
 // ============================================================
 
-static bool m27_test_c(void)
-{
+static bool m27_test_c(void) {
     bool ok = true;
 
     printf("C: Real floppy READ ownership\n");
@@ -2731,13 +2713,11 @@ static bool m27_test_c(void)
     return m27_group_result(ok);
 }
 
-
 // ============================================================
 // D: Direct floppy API rejection during RAW ownership.
 // ============================================================
 
-static bool m27_test_d(void)
-{
+static bool m27_test_d(void) {
     bool ok = true;
 
     printf("D: Direct floppy API rejection\n");
@@ -2825,7 +2805,6 @@ static bool m27_test_d(void)
     return m27_group_result(ok);
 }
 
-
 // ============================================================
 // E: Shared floppy service rejection.
 // ============================================================
@@ -2841,8 +2820,7 @@ static bool m27_test_d(void)
 // no physical WRITE operation may be executed.
 //
 
-static bool m27_rejected_shared_request(uint8_t command)
-{
+static bool m27_rejected_shared_request(uint8_t command) {
     bool ok = true;
 
     if (!m27_check(
@@ -2873,10 +2851,10 @@ static bool m27_rejected_shared_request(uint8_t command)
     // Publish a valid floppy request.
     //
 
-    IO_VOLATILE(FLP_COMMAND)   = command;
-    IO_VOLATILE(FLP_DRIVE_NO)  = M27_DRIVE;
-    IO_VOLATILE(FLP_HEAD_NO)   = 0u;
-    IO_VOLATILE(FLP_TRACK_NO)  = 0u;
+    IO_VOLATILE(FLP_COMMAND) = command;
+    IO_VOLATILE(FLP_DRIVE_NO) = M27_DRIVE;
+    IO_VOLATILE(FLP_HEAD_NO) = 0u;
+    IO_VOLATILE(FLP_TRACK_NO) = 0u;
     IO_VOLATILE(FLP_SECTOR_NO) = 1u;
 
     IO_VOLATILE(FLP_BUFFER_L) =
@@ -2956,7 +2934,7 @@ static bool m27_rejected_shared_request(uint8_t command)
     ok &= m27_check(
         "No lower-layer request",
         pt_floppy_issue_ready() &&
-        pt_issue_ready());
+            pt_issue_ready());
 
     ok &= m27_check(
         "Owner RAW retained",
@@ -3024,8 +3002,7 @@ static bool m27_rejected_shared_request(uint8_t command)
     return ok;
 }
 
-static bool m27_test_e(void)
-{
+static bool m27_test_e(void) {
     bool ok = true;
 
     printf("E: Shared floppy service rejection\n");
@@ -3058,13 +3035,11 @@ static bool m27_test_e(void)
     return m27_group_result(ok);
 }
 
-
 // ============================================================
 // F: RAW lower-layer READ.
 // ============================================================
 
-static bool m27_test_f(void)
-{
+static bool m27_test_f(void) {
     bool ok = true;
 
     printf("F: RAW lower-layer READ\n");
@@ -3162,13 +3137,11 @@ static bool m27_test_f(void)
     return m27_group_result(ok);
 }
 
-
 // ============================================================
 // G: Floppy recovery after RAW release.
 // ============================================================
 
-static bool m27_test_g(void)
-{
+static bool m27_test_g(void) {
     bool ok = true;
 
     printf("G: Floppy recovery\n");
@@ -3213,13 +3186,11 @@ static bool m27_test_g(void)
     return m27_group_result(ok);
 }
 
-
 // ============================================================
 // H: Repeated ownership acquisition and release.
 // ============================================================
 
-static bool m27_test_h(void)
-{
+static bool m27_test_h(void) {
     bool ok = true;
 
     unsigned int completed = 0;
@@ -3295,13 +3266,11 @@ static bool m27_test_h(void)
     return m27_group_result(ok);
 }
 
-
 // ============================================================
 // MODE 27 main.
 // ============================================================
 
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     //
     // Initialize GPIO.
     // Keep Z80 in RESET.
@@ -3376,11 +3345,11 @@ int z80_test_main(void)
         ok &= m27_check(
             "Floppy geometry",
             sector_size[0] == M27_FLOPPY_SIZE &&
-            sector_size[1] == M27_FLOPPY_SIZE &&
-            drive_size[0] ==
-                DRIVE_A_SIZE / M27_FLOPPY_SIZE &&
-            drive_size[1] ==
-                DRIVE_B_SIZE / M27_FLOPPY_SIZE);
+                sector_size[1] == M27_FLOPPY_SIZE &&
+                drive_size[0] ==
+                    DRIVE_A_SIZE / M27_FLOPPY_SIZE &&
+                drive_size[1] ==
+                    DRIVE_B_SIZE / M27_FLOPPY_SIZE);
 
         ok &= m27_check(
             "Initial service idle",
@@ -3394,14 +3363,22 @@ int z80_test_main(void)
     // Stop on the first failed test group.
     //
 
-    if (ok) ok = m27_test_a();
-    if (ok) ok = m27_test_b();
-    if (ok) ok = m27_test_c();
-    if (ok) ok = m27_test_d();
-    if (ok) ok = m27_test_e();
-    if (ok) ok = m27_test_f();
-    if (ok) ok = m27_test_g();
-    if (ok) ok = m27_test_h();
+    if (ok)
+        ok = m27_test_a();
+    if (ok)
+        ok = m27_test_b();
+    if (ok)
+        ok = m27_test_c();
+    if (ok)
+        ok = m27_test_d();
+    if (ok)
+        ok = m27_test_e();
+    if (ok)
+        ok = m27_test_f();
+    if (ok)
+        ok = m27_test_g();
+    if (ok)
+        ok = m27_test_h();
 
     if (ok) {
 
@@ -3455,9 +3432,9 @@ int z80_test_main(void)
 
 #if Z80_TEST_8_3_MODE == 28
 
-#define M28_TIMEOUT_US    1000000u
-#define M28_REPEAT_COUNT  100u
-#define M28_SENTINEL      0xA5u
+#define M28_TIMEOUT_US 1000000u
+#define M28_REPEAT_COUNT 100u
+#define M28_SENTINEL 0xA5u
 
 static uint8_t m28_reference[RAW_BLOCK_SIZE];
 static uint8_t m28_sector[128u];
@@ -3468,8 +3445,7 @@ static unsigned int m28_errors;
 //
 // Common check.
 //
-static bool m28_check(const char *label, bool ok)
-{
+static bool m28_check(const char *label, bool ok) {
     ++m28_checks;
 
     if (!ok)
@@ -3482,14 +3458,12 @@ static bool m28_check(const char *label, bool ok)
     return ok;
 }
 
-static void m28_usb_poll(void)
-{
+static void m28_usb_poll(void) {
     tud_task();
     tight_loop_contents();
 }
 
-static void m28_poll(void)
-{
+static void m28_poll(void) {
     tud_task();
 
     cdc_send_poll();
@@ -3504,17 +3478,14 @@ static void m28_poll(void)
     tight_loop_contents();
 }
 
-static bool m28_timeout(uint32_t start)
-{
-    return (uint32_t)(time_us_32() - start)
-           >= M28_TIMEOUT_US;
+static bool m28_timeout(uint32_t start) {
+    return (uint32_t)(time_us_32() - start) >= M28_TIMEOUT_US;
 }
 
 //
 // Completely idle state.
 //
-static bool m28_all_idle(void)
-{
+static bool m28_all_idle(void) {
     return raw_service_is_idle() &&
            !raw_service_has_session() &&
            flash_owner_get() == FLASH_OWNER_NONE &&
@@ -3526,8 +3497,7 @@ static bool m28_all_idle(void)
 //
 // RAW session idle.
 //
-static bool m28_session_idle(void)
-{
+static bool m28_session_idle(void) {
     return raw_service_is_idle() &&
            raw_service_has_session() &&
            flash_owner_get() == FLASH_OWNER_RAW &&
@@ -3553,15 +3523,14 @@ static bool m28_request(
     uint32_t offset,
     uint32_t length,
     uint32_t expected_error,
-    bool allow_flash)
-{
+    bool allow_flash) {
     if (!raw_service_is_idle())
         return false;
 
     raw_shared.command = command;
-    raw_shared.drive   = drive;
-    raw_shared.offset  = offset;
-    raw_shared.length  = length;
+    raw_shared.drive = drive;
+    raw_shared.offset = offset;
+    raw_shared.length = length;
 
     raw_flag_store(&raw_shared.trigger, 1u);
 
@@ -3646,8 +3615,7 @@ static bool m28_request(
 //
 static bool m28_reference_read(
     uint32_t address,
-    uint32_t length)
-{
+    uint32_t length) {
     if (!m28_all_idle())
         return false;
 
@@ -3687,16 +3655,14 @@ static bool m28_reference_read(
 //
 // Request helpers.
 //
-static bool m28_acquire(uint32_t drive)
-{
+static bool m28_acquire(uint32_t drive) {
     return m28_request(
         RAW_CMD_ACQUIRE,
         drive, 0u, 0u,
         RAW_ERR_OK, false);
 }
 
-static bool m28_release(void)
-{
+static bool m28_release(void) {
     return m28_request(
         RAW_CMD_RELEASE,
         0u, 0u, 0u,
@@ -3706,21 +3672,17 @@ static bool m28_release(void)
 //
 // Memory retention sentinels.
 //
-static void m28_prepare_memory(void)
-{
+static void m28_prepare_memory(void) {
     for (uint32_t i = 0; i < 65536u; ++i) {
 
-        mem[i] = (uint8_t)(
-            i ^ (i >> 8) ^ 0xA5u);
+        mem[i] = (uint8_t)(i ^ (i >> 8) ^ 0xA5u);
     }
 }
 
-static bool m28_memory_retained(void)
-{
+static bool m28_memory_retained(void) {
     for (uint32_t i = 0; i < 65536u; ++i) {
 
-        uint8_t expected = (uint8_t)(
-            i ^ (i >> 8) ^ 0xA5u);
+        uint8_t expected = (uint8_t)(i ^ (i >> 8) ^ 0xA5u);
 
         if (mem[i] != expected)
             return false;
@@ -3732,8 +3694,7 @@ static bool m28_memory_retained(void)
 //
 // Check READ buffer tail.
 //
-static bool m28_tail_retained(uint32_t length)
-{
+static bool m28_tail_retained(uint32_t length) {
     for (uint32_t i = length;
          i < RAW_BLOCK_SIZE;
          ++i) {
@@ -3748,8 +3709,7 @@ static bool m28_tail_retained(uint32_t length)
 //
 // A: Initial state.
 //
-static bool m28_test_a(void)
-{
+static bool m28_test_a(void) {
     printf("A: Initial state\n");
 
     return m28_check(
@@ -3760,8 +3720,7 @@ static bool m28_test_a(void)
 //
 // B: ACQUIRE / duplicate ACQUIRE.
 //
-static bool m28_test_b(void)
-{
+static bool m28_test_b(void) {
     printf("B: ACQUIRE / duplicate ACQUIRE\n");
 
     if (!m28_check(
@@ -3800,12 +3759,11 @@ static bool m28_test_b(void)
 static bool m28_read_case(
     uint32_t drive,
     uint32_t offset,
-    uint32_t length)
-{
+    uint32_t length) {
     uint32_t base =
         drive == 0u
-        ? FLASH_SIZE - DRIVE_A_SIZE - DRIVE_B_SIZE
-        : FLASH_SIZE - DRIVE_B_SIZE;
+            ? FLASH_SIZE - DRIVE_A_SIZE - DRIVE_B_SIZE
+            : FLASH_SIZE - DRIVE_B_SIZE;
 
     printf("   Drive=%c offset=%08lX length=%lu\n",
            drive == 0u ? 'A' : 'B',
@@ -3860,51 +3818,79 @@ static bool m28_read_case(
             "Session retained",
             m28_session_idle()))
         return false;
+    //
+    // Backup dump of Drive B last physical block.
+    //
+    if (drive == 1u &&
+        offset == DRIVE_B_SIZE - RAW_BLOCK_SIZE &&
+        length == RAW_BLOCK_SIZE) {
+
+        printf("\n");
+        printf("----- DRIVE B BACKUP BEGIN -----\n");
+
+        for (uint32_t i = 0;
+             i < RAW_BLOCK_SIZE;
+             i += 16u) {
+
+            printf("%08lX:",
+                   (unsigned long)(base + offset + i));
+
+            for (uint32_t j = 0; j < 16u; ++j) {
+
+                printf(" %02X",
+                       (unsigned int)raw_buffer[i + j]);
+            }
+
+            printf("\n");
+        }
+
+        printf("CRC32=%08lX\n",
+               (unsigned long)crc32_compute(
+                   raw_buffer,
+                   RAW_BLOCK_SIZE));
+
+        printf("----- DRIVE B BACKUP END -----\n\n");
+    }
 
     return m28_check(
         "RELEASE",
         m28_release() && m28_all_idle());
 }
 
-static bool m28_test_c(void)
-{
+static bool m28_test_c(void) {
     printf("C: Full / partial READ\n");
 
-    return
-        m28_read_case(0u, 0u, 4096u) &&
-        m28_read_case(0u, 0u, 2304u) &&
-        m28_read_case(0u, 0u, 128u)  &&
-        m28_read_case(0u, 0u, 257u)  &&
-        m28_read_case(0u, 0u, 1u);
+    return m28_read_case(0u, 0u, 4096u) &&
+           m28_read_case(0u, 0u, 2304u) &&
+           m28_read_case(0u, 0u, 128u) &&
+           m28_read_case(0u, 0u, 257u) &&
+           m28_read_case(0u, 0u, 1u);
 }
 
 //
 // D: Partition boundary READ.
 //
-static bool m28_test_d(void)
-{
+static bool m28_test_d(void) {
     printf("D: Partition boundaries\n");
 
-    return
-        m28_read_case(
-            0u,
-            DRIVE_A_SIZE - RAW_BLOCK_SIZE,
-            RAW_BLOCK_SIZE) &&
+    return m28_read_case(
+               0u,
+               DRIVE_A_SIZE - RAW_BLOCK_SIZE,
+               RAW_BLOCK_SIZE) &&
 
-        m28_read_case(
-            1u, 0u, RAW_BLOCK_SIZE) &&
+           m28_read_case(
+               1u, 0u, RAW_BLOCK_SIZE) &&
 
-        m28_read_case(
-            1u,
-            DRIVE_B_SIZE - RAW_BLOCK_SIZE,
-            RAW_BLOCK_SIZE);
+           m28_read_case(
+               1u,
+               DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+               RAW_BLOCK_SIZE);
 }
 
 //
 // E: Invalid requests.
 //
-static bool m28_test_e(void)
-{
+static bool m28_test_e(void) {
     printf("E: Invalid requests\n");
 
     if (!m28_check(
@@ -3949,54 +3935,35 @@ static bool m28_test_e(void)
         uint32_t error;
     } cases[] = {
 
-        {
-            "Invalid command",
-            0xFFFFFFFFu, 0u, 0u, 0u,
-            RAW_ERR_COMMAND
-        },
-        {
-            "Invalid drive",
-            RAW_CMD_READ, NUM_DRIVE, 0u, 4096u,
-            RAW_ERR_DRIVE
-        },
-        {
-            "Wrong session drive",
-            RAW_CMD_READ, 1u, 0u, 4096u,
-            RAW_ERR_DRIVE
-        },
-        {
-            "Unaligned OFFSET",
-            RAW_CMD_READ, 0u, 1u, 4096u,
-            RAW_ERR_ALIGNMENT
-        },
-        {
-            "Zero LENGTH",
-            RAW_CMD_READ, 0u, 0u, 0u,
-            RAW_ERR_LENGTH
-        },
-        {
-            "Excessive LENGTH",
-            RAW_CMD_READ, 0u, 0u, 4097u,
-            RAW_ERR_LENGTH
-        },
-        {
-            "Outside partition",
-            RAW_CMD_READ, 0u,
-            DRIVE_A_SIZE, 4096u,
-            RAW_ERR_RANGE
-        },
-        {
-            "Overflow OFFSET",
-            RAW_CMD_READ, 0u,
-            0xFFFFF000u, 4096u,
-            RAW_ERR_RANGE
-        },
-        {
-            "WRITE disabled",
-            RAW_CMD_WRITE, 0u, 0u, 4096u,
-            RAW_ERR_COMMAND
-        }
-    };
+        {"Invalid command",
+         0xFFFFFFFFu, 0u, 0u, 0u,
+         RAW_ERR_COMMAND},
+        {"Invalid drive",
+         RAW_CMD_READ, NUM_DRIVE, 0u, 4096u,
+         RAW_ERR_DRIVE},
+        {"Wrong session drive",
+         RAW_CMD_READ, 1u, 0u, 4096u,
+         RAW_ERR_DRIVE},
+        {"Unaligned OFFSET",
+         RAW_CMD_READ, 0u, 1u, 4096u,
+         RAW_ERR_ALIGNMENT},
+        {"Zero LENGTH",
+         RAW_CMD_READ, 0u, 0u, 0u,
+         RAW_ERR_LENGTH},
+        {"Excessive LENGTH",
+         RAW_CMD_READ, 0u, 0u, 4097u,
+         RAW_ERR_LENGTH},
+        {"Outside partition",
+         RAW_CMD_READ, 0u,
+         DRIVE_A_SIZE, 4096u,
+         RAW_ERR_RANGE},
+        {"Overflow OFFSET",
+         RAW_CMD_READ, 0u,
+         0xFFFFF000u, 4096u,
+         RAW_ERR_RANGE},
+        {"WRITE disabled",
+         RAW_CMD_WRITE, 0u, 0u, 4096u,
+         RAW_ERR_COMMAND}};
 
     for (unsigned int i = 0;
          i < sizeof(cases) / sizeof(cases[0]);
@@ -4016,7 +3983,7 @@ static bool m28_test_e(void)
         if (!m28_check(
                 "Session / buffer retained",
                 m28_session_idle() &&
-                m28_tail_retained(0u)))
+                    m28_tail_retained(0u)))
             return false;
     }
 
@@ -4028,8 +3995,7 @@ static bool m28_test_e(void)
 //
 // F: FLOPPY exclusion.
 //
-static bool m28_test_f(void)
-{
+static bool m28_test_f(void) {
     printf("F: FLOPPY exclusion\n");
 
     if (!m28_check(
@@ -4049,8 +4015,8 @@ static bool m28_test_f(void)
     if (!m28_check(
             "FLOPPY owner retained",
             flash_owner_get() ==
-                FLASH_OWNER_FLOPPY &&
-            !raw_service_has_session()))
+                    FLASH_OWNER_FLOPPY &&
+                !raw_service_has_session()))
         return false;
 
     if (!m28_check(
@@ -4092,8 +4058,7 @@ static bool m28_test_f(void)
 //
 // G: Repeated handshake.
 //
-static bool m28_test_g(void)
-{
+static bool m28_test_g(void) {
     printf("G: Repeated ACQUIRE / RELEASE\n");
 
     uint32_t start = time_us_32();
@@ -4119,8 +4084,7 @@ static bool m28_test_g(void)
 
     printf("   Cycles=%lu elapsed=%lu us\n",
            (unsigned long)M28_REPEAT_COUNT,
-           (unsigned long)(
-               time_us_32() - start));
+           (unsigned long)(time_us_32() - start));
 
     return m28_check(
         "Repeated handshake", true);
@@ -4129,8 +4093,7 @@ static bool m28_test_g(void)
 //
 // H: Memory retention.
 //
-static bool m28_test_h(void)
-{
+static bool m28_test_h(void) {
     printf("H: Memory retention\n");
 
     return m28_check(
@@ -4141,8 +4104,7 @@ static bool m28_test_h(void)
 //
 // MODE 28 entry.
 //
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
@@ -4199,8 +4161,8 @@ int z80_test_main(void)
 
     printf("MODE 28: %s\n",
            ok && m28_errors == 0u
-           ? "ALL PASS"
-           : "FAIL");
+               ? "ALL PASS"
+               : "FAIL");
 
     //
     // Safety:
@@ -4216,5 +4178,897 @@ int z80_test_main(void)
 }
 
 #endif // MODE 28
+//
+// MODE 29:
+// CP/M Step 7-5-3-3:
+// RAW Flash WRITE / CRC32 Verify test.
+//
+// Core0 only.
+// Keep Z80 in RESET.
+//
+// Destructive test is restricted to:
+// Drive B, offset 0x3F000,
+// physical address 0x3FF000.
+//
+
+#if Z80_TEST_8_3_MODE == 29
+
+#define M29_TIMEOUT_US 30000000u
+
+#define M29_DRIVE 1u
+#define M29_OFFSET 0x0003F000u
+#define M29_ADDRESS 0x003FF000u
+
+#define M29_METADATA_SIZE 32u
+
+#define M29_DATA_SIZE \
+    (RAW_BLOCK_SIZE - M29_METADATA_SIZE)
+
+//
+// Test-only buffers.
+//
+// backup:
+//   Original physical block.
+//
+// expected:
+//   Expected block after each WRITE.
+//
+static uint8_t m29_backup[RAW_BLOCK_SIZE];
+static uint8_t m29_expected[RAW_BLOCK_SIZE];
+
+static unsigned int m29_checks;
+static unsigned int m29_errors;
+
+static bool m29_backup_valid;
+static bool m29_write_attempted;
+
+//
+// Request status.
+//
+// Distinguish completed error responses from
+// incomplete or invalid handshakes.
+//
+typedef struct {
+    bool completed;
+    uint32_t error;
+    uint32_t detail;
+    uint32_t elapsed;
+} m29_result_t;
+
+//
+// Common check.
+//
+static bool m29_check(
+    const char *label,
+    bool ok) {
+    ++m29_checks;
+
+    if (!ok)
+        ++m29_errors;
+
+    printf("   %s: %s\n",
+           label,
+           ok ? "PASS" : "FAIL");
+
+    return ok;
+}
+
+static void m29_usb_poll(void) {
+    tud_task();
+    tight_loop_contents();
+}
+
+static void m29_poll(void) {
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static bool m29_timeout(uint32_t start) {
+    return (uint32_t)(time_us_32() - start) >= M29_TIMEOUT_US;
+}
+
+//
+// Idle with an active RAW session.
+//
+static bool m29_session_idle(void) {
+    return raw_service_is_idle() &&
+           raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_RAW &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
+}
+
+//
+// Completely idle.
+//
+static bool m29_all_idle(void) {
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
+}
+
+//
+// RAW request handshake.
+//
+// allow_flash == false:
+//   No lower operation may be issued.
+//
+// Never force-clear flags on timeout.
+//
+static m29_result_t m29_request(
+    uint32_t command,
+    uint32_t drive,
+    uint32_t offset,
+    uint32_t length,
+    bool allow_flash) {
+    m29_result_t result = {0};
+
+    if (!raw_service_is_idle())
+        return result;
+
+    raw_shared.command = command;
+    raw_shared.drive = drive;
+    raw_shared.offset = offset;
+    raw_shared.length = length;
+
+    uint32_t start = time_us_32();
+
+    raw_flag_store(
+        &raw_shared.trigger, 1u);
+
+    //
+    // Wait for completion.
+    //
+    while (raw_flag_load(
+               &raw_shared.result) == 0u) {
+
+        if (m29_timeout(start))
+            return result;
+
+        if (allow_flash) {
+
+            m29_poll();
+
+        } else {
+
+            raw_service_poll();
+
+            //
+            // Stop before polling any
+            // unexpected lower operation.
+            //
+            if (!pt_issue_ready())
+                return result;
+
+            m29_usb_poll();
+        }
+    }
+
+    if (raw_flag_load(
+            &raw_shared.ack) != 1u ||
+        raw_flag_load(
+            &raw_shared.trigger) != 1u)
+        return result;
+
+    result.error = raw_shared.error;
+    result.detail = raw_shared.detail;
+
+    raw_flag_store(
+        &raw_shared.result, 0u);
+
+    //
+    // Wait until buffer ownership is returned.
+    //
+    while (raw_flag_load(
+               &raw_shared.trigger) != 0u) {
+
+        if (m29_timeout(start))
+            return result;
+
+        raw_service_poll();
+
+        if (!pt_issue_ready())
+            return result;
+
+        m29_usb_poll();
+    }
+
+    if (!raw_service_is_idle() ||
+        raw_flag_load(&raw_shared.ack) != 0u ||
+        raw_flag_load(&raw_shared.result) != 0u)
+        return result;
+
+    result.elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    result.completed = true;
+
+    return result;
+}
+
+//
+// Check request result.
+//
+static bool m29_result_ok(
+    const char *label,
+    m29_result_t result,
+    uint32_t expected_error) {
+    if (!result.completed) {
+
+        printf("   Handshake incomplete\n");
+
+        return m29_check(label, false);
+    }
+
+    printf("   error=%lu detail=%lu"
+           " elapsed=%lu us\n",
+           (unsigned long)result.error,
+           (unsigned long)result.detail,
+           (unsigned long)result.elapsed);
+
+    return m29_check(
+        label,
+        result.error == expected_error &&
+            result.detail == 0u);
+}
+
+//
+// Acquire / release helpers.
+//
+static bool m29_acquire(uint32_t drive) {
+    return m29_result_ok(
+        "ACQUIRE",
+        m29_request(
+            RAW_CMD_ACQUIRE,
+            drive, 0u, 0u, false),
+        RAW_ERR_OK);
+}
+
+static bool m29_release(void) {
+    return m29_result_ok(
+        "RELEASE",
+        m29_request(
+            RAW_CMD_RELEASE,
+            0u, 0u, 0u, false),
+        RAW_ERR_OK);
+}
+
+//
+// Read complete test block.
+//
+static bool m29_read_block(void) {
+    return m29_result_ok(
+        "Independent READ",
+        m29_request(
+            RAW_CMD_READ,
+            M29_DRIVE,
+            M29_OFFSET,
+            RAW_BLOCK_SIZE,
+            true),
+        RAW_ERR_OK);
+}
+
+//
+// Write test block.
+//
+// Only the approved physical block is used.
+//
+static bool m29_write_block(uint32_t length) {
+    if (!m29_backup_valid ||
+        !m29_session_idle())
+        return false;
+
+    if (length == 0u ||
+        length > RAW_BLOCK_SIZE)
+        return false;
+
+    //
+    // Mark before issuing the request.
+    // An incomplete response may still have
+    // modified the physical block.
+    //
+    m29_write_attempted = true;
+
+    return m29_result_ok(
+        "WRITE / internal Verify",
+        m29_request(
+            RAW_CMD_WRITE,
+            M29_DRIVE,
+            M29_OFFSET,
+            length,
+            true),
+        RAW_ERR_OK);
+}
+
+//
+// Memory retention sentinels.
+//
+static void m29_prepare_memory(void) {
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        mem[i] = (uint8_t)(i ^ (i >> 8) ^ 0x5Au);
+    }
+}
+
+static bool m29_memory_retained(void) {
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        uint8_t expected = (uint8_t)(i ^ (i >> 8) ^ 0x5Au);
+
+        if (mem[i] != expected)
+            return false;
+    }
+
+    return true;
+}
+
+//
+// Test A: CRC32 known-answer tests.
+//
+static bool m29_test_a(void) {
+    static const char text[] = "123456789";
+
+    printf("A: CRC32 known-answer test\n");
+
+    uint32_t crc = crc32_compute(
+        text, sizeof(text) - 1u);
+
+    printf("   CRC32=%08lX\n",
+           (unsigned long)crc);
+
+    if (!m29_check(
+            "Known answer CBF43926",
+            crc == 0xCBF43926u))
+        return false;
+
+    if (!m29_check(
+            "Empty data",
+            crc32_compute(text, 0u) == 0u))
+        return false;
+
+    crc = crc32_init();
+
+    crc = crc32_update(crc, text, 3u);
+    crc = crc32_update(crc, text + 3u, 2u);
+    crc = crc32_update(crc, text + 5u, 4u);
+
+    crc = crc32_finish(crc);
+
+    return m29_check(
+        "Incremental calculation",
+        crc == 0xCBF43926u);
+}
+
+//
+// Test B: Initial state / backup.
+//
+static bool m29_test_b(void) {
+    printf("B: Initial state / original backup\n");
+
+    if (!m29_check(
+            "All idle",
+            m29_all_idle()))
+        return false;
+
+    if (!m29_check(
+            "Physical test geometry",
+            FLASH_SIZE == 0x00400000u &&
+                DRIVE_B_SIZE == 0x00040000u &&
+                FLASH_SIZE - DRIVE_B_SIZE +
+                        M29_OFFSET ==
+                    M29_ADDRESS))
+        return false;
+
+    if (!m29_acquire(M29_DRIVE))
+        return false;
+
+    if (!m29_read_block())
+        return false;
+
+    memcpy(m29_backup,
+           raw_buffer,
+           RAW_BLOCK_SIZE);
+
+    //
+    // Read again and verify the backup.
+    //
+    if (!m29_read_block())
+        return false;
+
+    if (!m29_check(
+            "Backup comparison",
+            memcmp(m29_backup,
+                   raw_buffer,
+                   RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    memcpy(m29_expected,
+           m29_backup,
+           RAW_BLOCK_SIZE);
+
+    m29_backup_valid = true;
+
+    printf("   Original CRC32=%08lX\n",
+           (unsigned long)crc32_compute(
+               m29_backup,
+               RAW_BLOCK_SIZE));
+
+    printf("   Original metadata:");
+
+    for (uint32_t i = M29_DATA_SIZE;
+         i < RAW_BLOCK_SIZE;
+         ++i) {
+
+        printf(" %02X",
+               (unsigned int)m29_backup[i]);
+    }
+
+    printf("\n");
+
+    return m29_check(
+        "Backup valid",
+        m29_backup_valid &&
+            m29_session_idle());
+}
+
+//
+// Test C: Destructive test guard.
+//
+// Do not poll lower Flash during these tests.
+//
+static bool m29_test_c(void) {
+    printf("C: Destructive test guard\n");
+
+    if (!m29_result_ok(
+            "Drive B first block rejected",
+            m29_request(
+                RAW_CMD_WRITE,
+                1u, 0u,
+                RAW_BLOCK_SIZE,
+                false),
+            RAW_ERR_RANGE))
+        return false;
+
+    if (!m29_result_ok(
+            "Wrong session drive rejected",
+            m29_request(
+                RAW_CMD_WRITE,
+                0u, M29_OFFSET,
+                RAW_BLOCK_SIZE,
+                false),
+            RAW_ERR_DRIVE))
+        return false;
+
+    if (!m29_release())
+        return false;
+
+    if (!m29_acquire(0u))
+        return false;
+
+    if (!m29_result_ok(
+            "Drive A last block rejected",
+            m29_request(
+                RAW_CMD_WRITE,
+                0u,
+                DRIVE_A_SIZE - RAW_BLOCK_SIZE,
+                RAW_BLOCK_SIZE,
+                false),
+            RAW_ERR_RANGE))
+        return false;
+
+    if (!m29_release())
+        return false;
+
+    if (!m29_acquire(M29_DRIVE))
+        return false;
+
+    return m29_check(
+        "RAW session idle",
+        m29_session_idle());
+}
+
+//
+// Generate a deterministic changed byte.
+//
+// XOR mask is always nonzero, ensuring
+// that the target byte differs from its
+// previous expected value.
+//
+static uint8_t m29_changed_byte(
+    uint8_t previous,
+    uint32_t index,
+    uint8_t seed) {
+    uint8_t mask = (uint8_t)((index * 29u) ^
+                             (index >> 3) ^
+                             seed);
+
+    if (mask == 0u)
+        mask = 0xA5u;
+
+    return previous ^ mask;
+}
+
+//
+// Full or partial WRITE test.
+//
+// Expected block is maintained independently
+// of raw_buffer.
+//
+// After WRITE, perform another explicit READ
+// and compare all 4096 bytes.
+//
+static bool m29_write_case(
+    const char *label,
+    uint32_t length,
+    uint8_t seed) {
+    printf("%s\n", label);
+
+    printf("   LENGTH=%lu\n",
+           (unsigned long)length);
+
+    if (!m29_session_idle())
+        return m29_check(
+            "Session ready", false);
+
+    //
+    // Generate changed data.
+    //
+    uint32_t changed_length =
+        length == RAW_BLOCK_SIZE
+            ? M29_DATA_SIZE
+            : length;
+
+    for (uint32_t i = 0;
+         i < changed_length;
+         ++i) {
+
+        m29_expected[i] =
+            m29_changed_byte(
+                m29_expected[i],
+                i,
+                seed);
+    }
+
+    //
+    // Preserve the original metadata even
+    // during the full-block WRITE test.
+    //
+    memcpy(
+        &m29_expected[M29_DATA_SIZE],
+        &m29_backup[M29_DATA_SIZE],
+        M29_METADATA_SIZE);
+
+    //
+    // Fill unused buffer tail with a
+    // deliberately incorrect pattern.
+    //
+    memset(raw_buffer,
+           0xCC,
+           RAW_BLOCK_SIZE);
+
+    //
+    // Only the requested LENGTH is supplied.
+    //
+    memcpy(raw_buffer,
+           m29_expected,
+           length);
+
+    uint32_t expected_crc =
+        crc32_compute(
+            m29_expected,
+            RAW_BLOCK_SIZE);
+
+    printf("   Expected CRC32=%08lX\n",
+           (unsigned long)expected_crc);
+
+    if (!m29_write_block(length))
+        return false;
+
+    if (!m29_check(
+            "Session retained",
+            m29_session_idle()))
+        return false;
+
+    //
+    // WRITE Verify has read back the block
+    // into raw_buffer.
+    //
+    if (!m29_check(
+            "Verify buffer comparison",
+            memcmp(raw_buffer,
+                   m29_expected,
+                   RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    //
+    // Destroy the RAM copy before issuing
+    // an independent physical READ.
+    //
+    memset(raw_buffer,
+           0x5A,
+           RAW_BLOCK_SIZE);
+
+    if (!m29_read_block())
+        return false;
+
+    if (!m29_check(
+            "Written data comparison",
+            memcmp(raw_buffer,
+                   m29_expected,
+                   length) == 0))
+        return false;
+
+    if (!m29_check(
+            "Unmodified tail retention",
+            memcmp(
+                &raw_buffer[length],
+                &m29_expected[length],
+                RAW_BLOCK_SIZE - length) == 0))
+        return false;
+
+    if (!m29_check(
+            "Metadata retention",
+            memcmp(
+                &raw_buffer[M29_DATA_SIZE],
+                &m29_backup[M29_DATA_SIZE],
+                M29_METADATA_SIZE) == 0))
+        return false;
+
+    if (!m29_check(
+            "Full block comparison",
+            memcmp(raw_buffer,
+                   m29_expected,
+                   RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    return m29_check(
+        "Read-back CRC32",
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE) == expected_crc);
+}
+
+//
+// Test J: Restore original physical block.
+//
+// This function may also be called after a
+// completed WRITE error, provided all
+// services are safely idle.
+//
+static bool m29_restore(void) {
+    printf("J: Restore original block\n");
+
+    if (!m29_backup_valid ||
+        !m29_session_idle()) {
+
+        printf("   Restore not safe\n");
+
+        return m29_check(
+            "Restore precondition", false);
+    }
+
+    memcpy(raw_buffer,
+           m29_backup,
+           RAW_BLOCK_SIZE);
+
+    if (!m29_write_block(RAW_BLOCK_SIZE))
+        return false;
+
+    if (!m29_read_block())
+        return false;
+
+    if (!m29_check(
+            "Original block comparison",
+            memcmp(raw_buffer,
+                   m29_backup,
+                   RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    if (!m29_check(
+            "Original CRC32 restored",
+            crc32_compute(
+                raw_buffer,
+                RAW_BLOCK_SIZE) ==
+                crc32_compute(
+                    m29_backup,
+                    RAW_BLOCK_SIZE)))
+        return false;
+
+    m29_write_attempted = false;
+
+    return true;
+}
+
+//
+// Test K: Final retention / release.
+//
+static bool m29_test_k(void) {
+    printf("K: Final retention / release\n");
+
+    if (!m29_check(
+            "64 KiB main memory",
+            m29_memory_retained()))
+        return false;
+
+    if (!m29_release())
+        return false;
+
+    return m29_check(
+        "Final all idle",
+        m29_all_idle());
+}
+
+//
+// MODE29 entry.
+//
+int z80_test_main(void) {
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 7-5-3-3:"
+           " RAW WRITE / CRC32 Verify test\n");
+
+    printf("Test mode: 29\n");
+
+    printf("Test address: %08lX\n",
+           (unsigned long)M29_ADDRESS);
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    //
+    // Same control flag initialization
+    // as MODE26 / corrected MODE28.
+    //
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool ok = m29_check(
+        "Floppy service initialization",
+        flp_service_init());
+
+    if (ok) {
+
+        ok = m29_check(
+            "RAW service initialization",
+            raw_service_init());
+    }
+
+    if (ok) {
+
+        m29_prepare_memory();
+
+        ok = m29_test_a() &&
+             m29_test_b() &&
+             m29_test_c();
+    }
+
+    if (ok) {
+
+        ok =
+            m29_write_case(
+                "D: Full block WRITE",
+                4096u, 0x31u) &&
+
+            m29_write_case(
+                "E: Metadata retention WRITE",
+                4064u, 0x62u) &&
+
+            m29_write_case(
+                "F: Partial WRITE 2304",
+                2304u, 0x93u) &&
+
+            m29_write_case(
+                "G: Partial WRITE 257",
+                257u, 0xC4u) &&
+
+            m29_write_case(
+                "H: Partial WRITE 128",
+                128u, 0xF5u) &&
+
+            m29_write_case(
+                "I: Partial WRITE 1",
+                1u, 0x17u);
+    }
+
+    //
+    // Restore after successful tests or
+    // completed WRITE errors.
+    //
+    // Never attempt recovery while a request
+    // is incomplete or lower Flash is busy.
+    //
+    if (m29_write_attempted) {
+
+        if (m29_session_idle() &&
+            m29_backup_valid) {
+
+            bool restored = m29_restore();
+
+            ok = ok && restored;
+
+        } else {
+
+            printf("\nWARNING:"
+                   " Automatic restore unsafe\n");
+
+            ok = false;
+        }
+    }
+
+    if (ok) {
+
+        ok = m29_test_k();
+    }
+
+    printf("\nChecks=%u errors=%u\n",
+           m29_checks,
+           m29_errors);
+
+    if (m29_write_attempted) {
+
+        printf("WARNING:"
+               " Original block restoration"
+               " not confirmed\n");
+
+    } else if (m29_backup_valid) {
+
+        printf("Original block:"
+               " restoration not required"
+               " or confirmed\n");
+    }
+
+    printf("MODE 29: %s\n",
+           ok && m29_errors == 0u &&
+                   !m29_write_attempted
+               ? "ALL PASS"
+               : "FAIL");
+
+    //
+    // USB polling only.
+    //
+    // Do not execute pending Flash operations
+    // after a failed test.
+    //
+    while (true) {
+
+        m29_usb_poll();
+    }
+
+    return 0;
+}
+
+#endif // MODE 29
 
 #endif // MODE >= 19

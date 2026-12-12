@@ -18,11 +18,13 @@
 #include "raw_protocol.h"
 #include "raw_service.h"
 
+#include "crc32.h"
 #include "flash_owner.h"
 #include "flp_service.h"
 #include "pt_qmi.h"
 #include "pt_qmi_floppy.h"
 #include "qmi_flash.h"
+#include "z80_test_config.h"
 
 //
 // Compile-time geometry checks.
@@ -51,13 +53,46 @@ _Static_assert(FLASH_SIZE % RAW_BLOCK_SIZE == 0,
 _Static_assert(DRIVE_A_SIZE + DRIVE_B_SIZE <= FLASH_SIZE,
                "RAW partitions exceed Flash");
 
+_Static_assert(PAGE_SIZE == 256u,
+               "RAW expects 256-byte pages");
+
+_Static_assert(RAW_BLOCK_SIZE % PAGE_SIZE == 0u,
+               "Invalid RAW page geometry");
+
+//
+// MODE 29 destructive test guard.
+//
+#if Z80_TEST_8_3_MODE == 29
+
+#define RAW_M29_TEST_DRIVE 1u
+#define RAW_M29_TEST_OFFSET 0x0003F000u
+#define RAW_M29_TEST_ADDRESS 0x003FF000u
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "MODE29 requires 4 MiB Flash");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "MODE29 requires 256 KiB Drive B");
+
+_Static_assert(
+    RAW_M29_TEST_OFFSET ==
+        DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+    "Invalid MODE29 test offset");
+
+_Static_assert(
+    FLASH_SIZE - DRIVE_B_SIZE +
+            RAW_M29_TEST_OFFSET ==
+        RAW_M29_TEST_ADDRESS,
+    "Invalid MODE29 physical address");
+
+#endif
 //
 // Shared SRAM.
 //
 raw_shared_t raw_shared;
 
 _Alignas(4)
-uint8_t raw_buffer[RAW_BLOCK_SIZE];
+    uint8_t raw_buffer[RAW_BLOCK_SIZE];
 
 //
 // Service states.
@@ -77,7 +112,24 @@ typedef enum {
 //
 typedef enum {
     RAW_EXEC_BEGIN = 0,
-    RAW_EXEC_READ_WAIT
+
+    RAW_EXEC_READ_WAIT,
+
+    RAW_EXEC_TAIL_READ_WAIT,
+
+    RAW_EXEC_CRC_PREPARE,
+
+    RAW_EXEC_ERASE_ISSUE,
+    RAW_EXEC_ERASE_WAIT,
+
+    RAW_EXEC_PROGRAM_ISSUE,
+    RAW_EXEC_PROGRAM_WAIT,
+
+    RAW_EXEC_VERIFY_ISSUE,
+    RAW_EXEC_VERIFY_WAIT,
+
+    RAW_EXEC_VERIFY_CRC
+
 } raw_exec_state_t;
 
 //
@@ -98,6 +150,15 @@ typedef struct {
     uint32_t length;
 
     uint32_t address;
+    //
+    // WRITE execution context.
+    //
+    uint32_t page_offset;
+
+    uint32_t crc_offset;
+    uint32_t crc_work;
+    uint32_t crc_expected;
+
 } raw_context_t;
 
 static raw_context_t raw;
@@ -109,21 +170,18 @@ static raw_context_t raw;
 //
 static const uint32_t raw_capacity[NUM_DRIVE] = {
     DRIVE_A_SIZE,
-    DRIVE_B_SIZE
-};
+    DRIVE_B_SIZE};
 
 static const uint32_t raw_base[NUM_DRIVE] = {
     FLASH_SIZE - DRIVE_A_SIZE - DRIVE_B_SIZE,
-    FLASH_SIZE - DRIVE_B_SIZE
-};
+    FLASH_SIZE - DRIVE_B_SIZE};
 
 //
 // Initialize service.
 //
 // Call only during startup, before Core1 launch.
 //
-bool raw_service_init(void)
-{
+bool raw_service_init(void) {
     if (raw.initialized)
         return false;
 
@@ -172,8 +230,7 @@ bool raw_service_init(void)
 //
 // Service idle does not imply owner NONE.
 //
-bool raw_service_is_idle(void)
-{
+bool raw_service_is_idle(void) {
     return raw.initialized &&
            raw.state == RAW_STATE_IDLE &&
            raw_flag_load(&raw_shared.trigger) == 0u &&
@@ -181,8 +238,7 @@ bool raw_service_is_idle(void)
            raw_flag_load(&raw_shared.result) == 0u;
 }
 
-bool raw_service_has_session(void)
-{
+bool raw_service_has_session(void) {
     return raw.session_active;
 }
 
@@ -193,8 +249,7 @@ bool raw_service_has_session(void)
 //
 static void raw_publish_result(
     uint32_t error,
-    uint32_t detail)
-{
+    uint32_t detail) {
     raw_shared.error = error;
     raw_shared.detail = detail;
 
@@ -206,21 +261,25 @@ static void raw_publish_result(
 //
 // Capture request after acquiring TRIGGER.
 //
-static void raw_capture_request(void)
-{
+static void raw_capture_request(void) {
     raw.command = raw_shared.command;
-    raw.drive   = raw_shared.drive;
-    raw.offset  = raw_shared.offset;
-    raw.length  = raw_shared.length;
+    raw.drive = raw_shared.drive;
+    raw.offset = raw_shared.offset;
+    raw.length = raw_shared.length;
 
     raw.exec_state = RAW_EXEC_BEGIN;
+
+    raw.page_offset = 0u;
+
+    raw.crc_offset = 0u;
+    raw.crc_work = 0u;
+    raw.crc_expected = 0u;
 }
 
 //
 // ACQUIRE command.
 //
-static void raw_execute_acquire(void)
-{
+static void raw_execute_acquire(void) {
     if (raw.drive >= NUM_DRIVE) {
 
         raw_publish_result(RAW_ERR_DRIVE, 0u);
@@ -263,8 +322,7 @@ static void raw_execute_acquire(void)
 //
 // RELEASE command.
 //
-static void raw_execute_release(void)
-{
+static void raw_execute_release(void) {
     if (!raw.session_active ||
         flash_owner_get() != FLASH_OWNER_RAW) {
 
@@ -300,8 +358,7 @@ static void raw_execute_release(void)
 //
 // OFFSET is relative to the selected partition.
 //
-static uint32_t raw_validate_access(void)
-{
+static uint32_t raw_validate_access(void) {
     if (!raw.session_active ||
         flash_owner_get() != FLASH_OWNER_RAW)
         return RAW_ERR_OWNER;
@@ -342,8 +399,7 @@ static uint32_t raw_validate_access(void)
 //
 // Only the requested LENGTH is read.
 //
-static void raw_execute_read(void)
-{
+static void raw_execute_read(void) {
     uint32_t error = raw_validate_access();
 
     if (error != RAW_ERR_OK) {
@@ -372,10 +428,156 @@ static void raw_execute_read(void)
 }
 
 //
+// Wait for lower Flash completion.
+//
+// Return false:
+//   lower operation is still active.
+//
+// Return true:
+//   lower operation has completed.
+//   *detail contains its error code.
+//
+// Read and clear the lower error exactly once.
+//
+static bool raw_lower_completed(
+    uint32_t *detail) {
+    if (!pt_is_done() ||
+        !pt_issue_ready())
+        return false;
+
+    *detail = (uint32_t)pt_error_code();
+
+    return true;
+}
+
+//
+// Start incremental CRC32 calculation.
+//
+static void raw_crc_begin(void)
+{
+    raw.crc_offset = 0u;
+    raw.crc_work = crc32_init();
+}
+
+//
+// Process one chunk per service poll.
+//
+static bool raw_crc_poll(void)
+{
+    uint32_t remaining =
+        RAW_BLOCK_SIZE - raw.crc_offset;
+
+    uint32_t length =
+        remaining > PAGE_SIZE
+        ? PAGE_SIZE
+        : remaining;
+
+    if (length != 0u) {
+
+        raw.crc_work = crc32_update(
+            raw.crc_work,
+            &raw_buffer[raw.crc_offset],
+            length);
+
+        raw.crc_offset += length;
+    }
+
+    return raw.crc_offset == RAW_BLOCK_SIZE;
+}
+
+//
+// Additional destructive test guard.
+//
+// Normal production modes use the partition
+// validation performed by raw_validate_access().
+//
+static bool raw_write_allowed(void) {
+#if Z80_TEST_8_3_MODE == 29
+
+    return raw.drive == RAW_M29_TEST_DRIVE &&
+           raw.offset == RAW_M29_TEST_OFFSET &&
+           raw.address == RAW_M29_TEST_ADDRESS;
+
+#else
+
+    return true;
+
+#endif
+}
+
+//
+// Start WRITE.
+//
+// Preserve the unmodified tail before erasing
+// the physical Flash block.
+//
+static void raw_execute_write(void) {
+    uint32_t error = raw_validate_access();
+
+    if (error != RAW_ERR_OK) {
+
+        raw_publish_result(error, 0u);
+        return;
+    }
+
+    //
+    // MODE29 destructive test guard.
+    //
+    if (!raw_write_allowed()) {
+
+        raw_publish_result(RAW_ERR_RANGE, 0u);
+        return;
+    }
+
+    if (!pt_issue_ready()) {
+
+        raw_publish_result(RAW_ERR_BUSY, 0u);
+        return;
+    }
+
+    raw.page_offset = 0u;
+
+    //
+    // Full-block WRITE.
+    //
+    if (raw.length == RAW_BLOCK_SIZE) {
+
+        raw_crc_begin();
+
+        raw.exec_state = RAW_EXEC_CRC_PREPARE;
+        raw.state = RAW_STATE_EXECUTE;
+
+        return;
+    }
+
+    //
+    // Partial WRITE.
+    //
+    // Read only the unmodified tail into the
+    // remaining area of the shared buffer.
+    //
+    uint32_t tail_length =
+        RAW_BLOCK_SIZE - raw.length;
+
+    if (!pt_issue_read(
+            raw.address + raw.length,
+            &raw_buffer[raw.length],
+            tail_length)) {
+
+        raw_publish_result(
+            RAW_ERR_INTERNAL, 0u);
+
+        return;
+    }
+
+    raw.exec_state = RAW_EXEC_TAIL_READ_WAIT;
+    raw.state = RAW_STATE_EXECUTE;
+}
+
+//
 // Accept request.
 //
-static void raw_accept(void)
-{
+static void raw_accept(void) {
     raw_capture_request();
 
     raw_shared.error = RAW_ERR_OK;
@@ -399,10 +601,17 @@ static void raw_accept(void)
         break;
 
     case RAW_CMD_WRITE:
+
+#if Z80_TEST_8_3_MODE == 28
+
         //
-        // MODE 28: No destructive operation.
+        // Keep MODE28 non-destructive.
         //
         raw_publish_result(RAW_ERR_COMMAND, 0u);
+#else
+        raw_execute_write();
+#endif
+
         break;
 
     default:
@@ -412,47 +621,312 @@ static void raw_accept(void)
 }
 
 //
-// Poll execution.
+// Poll RAW execution.
 //
-// Lower Flash completion must be confirmed before
-// publishing the result.
+// At most one lower operation is issued
+// in each execution step.
 //
-static void raw_execute_poll(void)
-{
+static void raw_execute_poll(void) {
+    uint32_t detail;
+
     switch (raw.exec_state) {
 
+    //
+    // Normal READ completion.
+    //
     case RAW_EXEC_READ_WAIT:
 
-        if (!pt_is_done() ||
-            !pt_issue_ready())
+        if (!raw_lower_completed(&detail))
             return;
 
-        {
-            int detail = pt_error_code();
+        if (detail != 0u) {
 
-            if (detail != 0) {
+            raw_publish_result(
+                RAW_ERR_READ, detail);
 
-                raw_publish_result(
-                    RAW_ERR_READ,
-                    (uint32_t)detail);
+        } else {
 
-            } else {
-
-                raw_publish_result(
-                    RAW_ERR_OK, 0u);
-            }
+            raw_publish_result(
+                RAW_ERR_OK, 0u);
         }
+
         break;
 
-    default:
-        //
-        // Unexpected internal state.
-        // Do not publish completion while Flash is busy.
-        //
+    //
+    // Partial WRITE: preserve old tail.
+    //
+    case RAW_EXEC_TAIL_READ_WAIT:
+
+        if (!raw_lower_completed(&detail))
+            return;
+
+        if (detail != 0u) {
+
+            //
+            // Never erase after failed tail READ.
+            //
+            raw_publish_result(
+                RAW_ERR_READ, detail);
+
+            break;
+        }
+
+        raw_crc_begin();
+
+        raw.exec_state =
+            RAW_EXEC_CRC_PREPARE;
+
+        break;
+
+    //
+    // Calculate expected CRC32.
+    //
+    case RAW_EXEC_CRC_PREPARE:
+
+        if (!raw_crc_poll())
+            return;
+
+        raw.crc_expected =
+            crc32_finish(raw.crc_work);
+
+        raw.exec_state =
+            RAW_EXEC_ERASE_ISSUE;
+
+        break;
+
+    //
+    // Issue physical 4 KiB ERASE.
+    //
+    case RAW_EXEC_ERASE_ISSUE:
+
         if (!pt_issue_ready())
             return;
 
-        raw_publish_result(RAW_ERR_INTERNAL, 0u);
+        //
+        // Recheck ownership and test guard
+        // immediately before destructive access.
+        //
+        if (!raw.session_active ||
+            flash_owner_get() != FLASH_OWNER_RAW) {
+
+            raw_publish_result(
+                RAW_ERR_OWNER, 0u);
+
+            break;
+        }
+
+        if (!raw_write_allowed()) {
+
+            raw_publish_result(
+                RAW_ERR_RANGE, 0u);
+
+            break;
+        }
+
+        if (!pt_issue_erase(raw.address)) {
+
+            raw_publish_result(
+                RAW_ERR_INTERNAL, 0u);
+
+            break;
+        }
+
+        raw.exec_state =
+            RAW_EXEC_ERASE_WAIT;
+
+        break;
+
+    //
+    // Wait ERASE completion.
+    //
+    case RAW_EXEC_ERASE_WAIT:
+
+        if (!raw_lower_completed(&detail))
+            return;
+
+        if (detail != 0u) {
+
+            raw_publish_result(
+                RAW_ERR_ERASE, detail);
+
+            break;
+        }
+
+        raw.page_offset = 0u;
+
+        raw.exec_state =
+            RAW_EXEC_PROGRAM_ISSUE;
+
+        break;
+
+    //
+    // Issue one 256-byte PROGRAM.
+    //
+    case RAW_EXEC_PROGRAM_ISSUE:
+
+        if (!pt_issue_ready())
+            return;
+
+        if (!raw.session_active ||
+            flash_owner_get() != FLASH_OWNER_RAW) {
+
+            raw_publish_result(
+                RAW_ERR_OWNER, 0u);
+
+            break;
+        }
+
+        if (!raw_write_allowed()) {
+
+            raw_publish_result(
+                RAW_ERR_RANGE, 0u);
+
+            break;
+        }
+
+        if (raw.page_offset >
+                RAW_BLOCK_SIZE - PAGE_SIZE ||
+            raw.page_offset % PAGE_SIZE != 0u) {
+
+            raw_publish_result(
+                RAW_ERR_INTERNAL, 0u);
+
+            break;
+        }
+
+        if (!pt_issue_program(
+                raw.address + raw.page_offset,
+                &raw_buffer[raw.page_offset],
+                PAGE_SIZE)) {
+
+            raw_publish_result(
+                RAW_ERR_INTERNAL, 0u);
+
+            break;
+        }
+
+        raw.exec_state =
+            RAW_EXEC_PROGRAM_WAIT;
+
+        break;
+
+    //
+    // Wait one PROGRAM completion.
+    //
+    case RAW_EXEC_PROGRAM_WAIT:
+
+        if (!raw_lower_completed(&detail))
+            return;
+
+        if (detail != 0u) {
+
+            //
+            // Stop programming subsequent pages.
+            //
+            raw_publish_result(
+                RAW_ERR_PROGRAM, detail);
+
+            break;
+        }
+
+        raw.page_offset += PAGE_SIZE;
+
+        if (raw.page_offset == RAW_BLOCK_SIZE) {
+
+            raw.exec_state =
+                RAW_EXEC_VERIFY_ISSUE;
+
+        } else {
+
+            raw.exec_state =
+                RAW_EXEC_PROGRAM_ISSUE;
+        }
+
+        break;
+
+    //
+    // Read back the entire physical block.
+    //
+    case RAW_EXEC_VERIFY_ISSUE:
+
+        if (!pt_issue_ready())
+            return;
+
+        if (!pt_issue_read(
+                raw.address,
+                raw_buffer,
+                RAW_BLOCK_SIZE)) {
+
+            raw_publish_result(
+                RAW_ERR_INTERNAL, 0u);
+
+            break;
+        }
+
+        raw.exec_state =
+            RAW_EXEC_VERIFY_WAIT;
+
+        break;
+
+    //
+    // Wait Verify READ completion.
+    //
+    case RAW_EXEC_VERIFY_WAIT:
+
+        if (!raw_lower_completed(&detail))
+            return;
+
+        if (detail != 0u) {
+
+            //
+            // Verify READ itself failed.
+            //
+            raw_publish_result(
+                RAW_ERR_READ, detail);
+
+            break;
+        }
+
+        raw_crc_begin();
+
+        raw.exec_state =
+            RAW_EXEC_VERIFY_CRC;
+
+        break;
+
+    //
+    // Calculate read-back CRC32.
+    //
+    case RAW_EXEC_VERIFY_CRC:
+
+        if (!raw_crc_poll())
+            return;
+
+        if (crc32_finish(raw.crc_work) !=
+            raw.crc_expected) {
+
+            raw_publish_result(
+                RAW_ERR_VERIFY, 0u);
+
+        } else {
+
+            raw_publish_result(
+                RAW_ERR_OK, 0u);
+        }
+
+        break;
+
+    //
+    // Unexpected execution state.
+    //
+    default:
+
+        if (!pt_issue_ready())
+            return;
+
+        raw_publish_result(
+            RAW_ERR_INTERNAL, 0u);
+
         break;
     }
 }
@@ -460,8 +934,7 @@ static void raw_execute_poll(void)
 //
 // Main Core0 service polling.
 //
-void raw_service_poll(void)
-{
+void raw_service_poll(void) {
     if (!raw.initialized)
         return;
 

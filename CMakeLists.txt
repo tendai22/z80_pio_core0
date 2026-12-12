@@ -102,6 +102,13 @@ generate_pt_tables(z80_pio_core0
     pt_qmi_floppy.c
 )
 
+#
+# Common utility modules
+#
+target_sources(z80_pio_core0 PRIVATE
+    crc32.c
+)
+
 
 target_compile_definitions(z80_pio_core0 PRIVATE
     PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
