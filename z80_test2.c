@@ -6099,5 +6099,1116 @@ int z80_test_main(void)
 }
 
 #endif // MODE 30
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 1
+
+#define M31_TIMEOUT_US  30000000u
+#define M31_REPEAT      1000u
+#define M31_LOG_MAX     256u
+#define M31_DMA         0x4000u
+
+static uint8_t m31_reference[RAW_BLOCK_SIZE];
+static uint8_t m31_sector[128];
+
+typedef struct {
+    const char *label;
+    bool pass;
+    uint32_t actual;
+    uint32_t expected;
+} m31_log_t;
+
+static m31_log_t m31_log[M31_LOG_MAX];
+
+static uint32_t m31_checks;
+static uint32_t m31_errors;
+
+static atomic_bool m31_done;
+static atomic_bool m31_floppy_started;
+static atomic_bool m31_race_ready;
+
+static atomic_uint m31_race_start;
+static atomic_uint m31_race_done;
+static atomic_uint m31_race_release;
+static atomic_uint m31_race_retired;
+
+//
+// Core1 publishes these through race_done
+// and race_retired.
+//
+static bool m31_core1_won;
+static bool m31_core1_release_ok;
+
+//
+// Core0 private race results.
+//
+static uint32_t m31_core0_wins;
+static uint32_t m31_core1_wins;
+static uint32_t m31_race_errors;
+static uint32_t m31_race_elapsed;
+
+static bool m31_check_value(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected)
+{
+    bool pass = actual == expected;
+
+    if (m31_checks >= M31_LOG_MAX) {
+        ++m31_errors;
+        return false;
+    }
+
+    m31_log_t *p = &m31_log[m31_checks++];
+
+    p->label = label;
+    p->pass = pass;
+    p->actual = actual;
+    p->expected = expected;
+
+    if (!pass)
+        ++m31_errors;
+
+    return pass;
+}
+
+static bool m31_check(
+    const char *label,
+    bool pass)
+{
+    return m31_check_value(
+        label, pass ? 1u : 0u, 1u);
+}
+
+static bool m31_flags_idle(void)
+{
+    return
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+}
+
+static bool m31_raw_result(
+    const char *label,
+    uint32_t error,
+    uint32_t expected)
+{
+    bool ok = m31_check_value(
+        label, error, expected);
+
+    ok = m31_check(
+        "RAW detail zero",
+        raw_get_detail() == 0u) && ok;
+
+    ok = m31_check(
+        "RAW handshake idle",
+        m31_flags_idle()) && ok;
+
+    return ok;
+}
+
+static bool m31_buffer_retained(void)
+{
+    return memcmp(
+        raw_buffer,
+        m31_reference,
+        RAW_BLOCK_SIZE) == 0;
+}
+
+//
+// Check a rejected READ or WRITE request.
+//
+static bool m31_rejected(
+    const char *label,
+    bool write,
+    uint32_t offset,
+    uint32_t length,
+    uint32_t expected)
+{
+    memcpy(
+        m31_reference,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    uint32_t error =
+        write
+        ? raw_write(offset, length)
+        : raw_read(offset, length);
+
+    bool ok = m31_raw_result(
+        label, error, expected);
+
+    ok = m31_check(
+        "RAW buffer retained",
+        m31_buffer_retained()) && ok;
+
+    ok = m31_check(
+        "RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW)
+        && ok;
+
+    return ok;
+}
+
+static uint8_t m31_memory_pattern(uint32_t i)
+{
+    return (uint8_t)(i ^ (i >> 8) ^ 0x69u);
+}
+
+static bool m31_test_a(void)
+{
+    if (!m31_raw_result(
+            "A: ACQUIRE Drive A",
+            raw_acquire(0u),
+            RAW_ERR_OK))
+        return false;
+
+    if (!m31_raw_result(
+            "A: Reference READ",
+            raw_read(0u, RAW_BLOCK_SIZE),
+            RAW_ERR_OK))
+        return false;
+
+    //
+    // READ parameter validation.
+    //
+    if (!m31_rejected(
+            "A1: Unaligned READ",
+            false, 1u, 128u,
+            RAW_ERR_ALIGNMENT))
+        return false;
+
+    if (!m31_rejected(
+            "A2: Zero-length READ",
+            false, 0u, 0u,
+            RAW_ERR_LENGTH))
+        return false;
+
+    if (!m31_rejected(
+            "A3: Oversized READ",
+            false, 0u, RAW_BLOCK_SIZE + 1u,
+            RAW_ERR_LENGTH))
+        return false;
+
+    if (!m31_rejected(
+            "A4: Outside partition READ",
+            false, DRIVE_A_SIZE, 128u,
+            RAW_ERR_RANGE))
+        return false;
+
+    if (!m31_rejected(
+            "A5: Overflow offset READ",
+            false, 0xFFFFF000u, 128u,
+            RAW_ERR_RANGE))
+        return false;
+
+    //
+    // WRITE parameter validation.
+    //
+    if (!m31_rejected(
+            "A: Unaligned WRITE",
+            true, 1u, 128u,
+            RAW_ERR_ALIGNMENT))
+        return false;
+
+    if (!m31_rejected(
+            "A: Zero-length WRITE",
+            true, 0u, 0u,
+            RAW_ERR_LENGTH))
+        return false;
+
+    if (!m31_rejected(
+            "A: Oversized WRITE",
+            true, 0u, RAW_BLOCK_SIZE + 1u,
+            RAW_ERR_LENGTH))
+        return false;
+
+    if (!m31_rejected(
+            "A: Outside partition WRITE",
+            true, DRIVE_A_SIZE, 128u,
+            RAW_ERR_RANGE))
+        return false;
+
+    if (!m31_rejected(
+            "A: Overflow offset WRITE",
+            true, 0xFFFFF000u, 128u,
+            RAW_ERR_RANGE))
+        return false;
+
+    //
+    // Destructive test guard.
+    //
+    if (!m31_rejected(
+            "A6: Drive A WRITE rejected",
+            true, 0u, RAW_BLOCK_SIZE,
+            RAW_ERR_RANGE))
+        return false;
+
+    //
+    // Recovery after invalid requests.
+    //
+    if (!m31_raw_result(
+            "A8: Recovery READ",
+            raw_read(0u, RAW_BLOCK_SIZE),
+            RAW_ERR_OK))
+        return false;
+
+    if (!m31_check(
+            "A: Recovery data comparison",
+            m31_buffer_retained()))
+        return false;
+
+    if (!m31_raw_result(
+            "A: RELEASE Drive A",
+            raw_release(),
+            RAW_ERR_OK))
+        return false;
+
+    if (!m31_raw_result(
+            "A: ACQUIRE Drive B",
+            raw_acquire(1u),
+            RAW_ERR_OK))
+        return false;
+
+    if (!m31_rejected(
+            "A7: Drive B first block WRITE",
+            true, 0u, RAW_BLOCK_SIZE,
+            RAW_ERR_RANGE))
+        return false;
+
+    return m31_raw_result(
+        "A: RELEASE Drive B",
+        raw_release(),
+        RAW_ERR_OK);
+}
+
+static bool m31_test_b(void)
+{
+    atomic_store_explicit(
+        &m31_floppy_started,
+        false,
+        memory_order_relaxed);
+
+    memset(
+        m31_sector, 0xA5,
+        sizeof(m31_sector));
+
+    if (!m31_check(
+            "B: Issue actual floppy READ",
+            pt_issue_floppy_read(
+                0, 0u, m31_sector)))
+        return false;
+
+    //
+    // Wait until Core0 observes an active
+    // lower Flash operation.
+    //
+    while (!atomic_load_explicit(
+               &m31_floppy_started,
+               memory_order_acquire)) {
+
+        tight_loop_contents();
+    }
+
+    if (!m31_check(
+            "B: FLOPPY owner active",
+            flash_owner_get() ==
+                FLASH_OWNER_FLOPPY))
+        return false;
+
+    if (!m31_raw_result(
+            "B1: RAW ACQUIRE while FLOPPY active",
+            raw_acquire(0u),
+            RAW_ERR_BUSY))
+        return false;
+
+    if (!m31_check(
+            "B: FLOPPY owner retained",
+            flash_owner_get() ==
+                FLASH_OWNER_FLOPPY))
+        return false;
+
+    //
+    // Wait for complete command retirement.
+    //
+    while (!pt_floppy_is_done() ||
+           !pt_floppy_issue_ready()) {
+
+        tight_loop_contents();
+    }
+
+    if (!m31_check_value(
+            "B2: FLOPPY completion error",
+            (uint32_t)pt_floppy_error_code(),
+            PT_FLOPPY_RESULT_OK))
+        return false;
+
+    if (!m31_check(
+            "B: FLOPPY owner released",
+            flash_owner_get() ==
+                FLASH_OWNER_NONE))
+        return false;
+
+    if (!m31_raw_result(
+            "B3: RAW ACQUIRE after FLOPPY",
+            raw_acquire(0u),
+            RAW_ERR_OK))
+        return false;
+
+    if (!m31_raw_result(
+            "B: RAW READ after FLOPPY",
+            raw_read(0u, 128u),
+            RAW_ERR_OK))
+        return false;
+
+    if (!m31_check(
+            "B: FLOPPY / RAW data comparison",
+            memcmp(
+                m31_sector,
+                raw_buffer,
+                128u) == 0))
+        return false;
+
+    return m31_raw_result(
+        "B: RELEASE",
+        raw_release(),
+        RAW_ERR_OK);
+}
+
+static uint32_t m31_fdc_request(
+    uint8_t command)
+{
+    if (IO_VOLATILE(FLP_TRIGGER) != 0u ||
+        IO_VOLATILE(FLP_ACK) != 0u ||
+        IO_VOLATILE(FLP_RESULT) != 0u) {
+
+        return FLP_ERR_INTERNAL;
+    }
+
+    IO_VOLATILE(FLP_COMMAND) = command;
+    IO_VOLATILE(FLP_DRIVE_NO) = 0u;
+    IO_VOLATILE(FLP_HEAD_NO) = 0u;
+    IO_VOLATILE(FLP_TRACK_NO) = 0u;
+    IO_VOLATILE(FLP_SECTOR_NO) = 1u;
+
+    IO_VOLATILE(FLP_BUFFER_L) =
+        (uint8_t)M31_DMA;
+
+    IO_VOLATILE(FLP_BUFFER_H) =
+        (uint8_t)(M31_DMA >> 8);
+
+    __dmb();
+
+    IO_VOLATILE(FLP_TRIGGER) = 1u;
+
+    while (IO_VOLATILE(FLP_ACK) == 0u)
+        tight_loop_contents();
+
+    while (IO_VOLATILE(FLP_RESULT) == 0u)
+        tight_loop_contents();
+
+    __dmb();
+
+    uint32_t error =
+        IO_VOLATILE(FLP_ERROR);
+
+    IO_VOLATILE(FLP_RESULT) = 0u;
+
+    while (IO_VOLATILE(FLP_TRIGGER) != 0u)
+        tight_loop_contents();
+
+    __dmb();
+
+    if (IO_VOLATILE(FLP_ACK) != 0u ||
+        IO_VOLATILE(FLP_RESULT) != 0u) {
+
+        return FLP_ERR_INTERNAL;
+    }
+
+    return error;
+}
+
+static bool m31_dma_retained(void)
+{
+    for (uint32_t i = 0; i < 128u; ++i) {
+
+        if (mem[M31_DMA + i] !=
+                m31_memory_pattern(M31_DMA + i))
+            return false;
+    }
+
+    return true;
+}
+
+static bool m31_test_c(void)
+{
+    if (!m31_raw_result(
+            "C: ACQUIRE Drive A",
+            raw_acquire(0u),
+            RAW_ERR_OK))
+        return false;
+
+    if (!m31_raw_result(
+            "C: Reference RAW READ",
+            raw_read(0u, RAW_BLOCK_SIZE),
+            RAW_ERR_OK))
+        return false;
+
+    memcpy(
+        m31_reference,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    memset(
+        m31_sector, 0x5A,
+        sizeof(m31_sector));
+
+    //
+    // Direct lower floppy requests.
+    //
+    if (!m31_check(
+            "C1: Direct floppy READ rejected",
+            !pt_issue_floppy_read(
+                0, 0u, m31_sector)))
+        return false;
+
+    if (!m31_check(
+            "C2: Direct floppy WRITE rejected",
+            !pt_issue_floppy_write(
+                0, 0u, m31_sector)))
+        return false;
+
+    if (!m31_check(
+            "C: Direct floppy requests idle",
+            pt_floppy_issue_ready()))
+        return false;
+
+    bool sector_retained = true;
+
+    for (uint32_t i = 0;
+         i < sizeof(m31_sector);
+         ++i) {
+
+        if (m31_sector[i] != 0x5Au) {
+            sector_retained = false;
+            break;
+        }
+    }
+
+    if (!m31_check(
+            "C: Direct floppy buffer retained",
+            sector_retained))
+        return false;
+
+    //
+    // Shared-register FDC requests.
+    //
+    if (!m31_check_value(
+            "C3: Shared FDC READ rejected",
+            m31_fdc_request(FLP_CMD_READ),
+            FLP_ERR_BUSY))
+        return false;
+
+    if (!m31_check(
+            "C: DMA retained after READ",
+            m31_dma_retained()))
+        return false;
+
+    if (!m31_check_value(
+            "C4: Shared FDC WRITE rejected",
+            m31_fdc_request(FLP_CMD_WRITE),
+            FLP_ERR_BUSY))
+        return false;
+
+    if (!m31_check(
+            "C: DMA retained after WRITE",
+            m31_dma_retained()))
+        return false;
+
+    if (!m31_check(
+            "C: RAW buffer retained",
+            m31_buffer_retained()))
+        return false;
+
+    if (!m31_check(
+            "C: RAW owner retained",
+            flash_owner_get() ==
+                FLASH_OWNER_RAW))
+        return false;
+
+    if (!m31_raw_result(
+            "C: Recovery RAW READ",
+            raw_read(0u, RAW_BLOCK_SIZE),
+            RAW_ERR_OK))
+        return false;
+
+    if (!m31_check(
+            "C: Recovery data comparison",
+            m31_buffer_retained()))
+        return false;
+
+    if (!m31_raw_result(
+            "C: RAW RELEASE",
+            raw_release(),
+            RAW_ERR_OK))
+        return false;
+
+    //
+    // Normal FDC operation after RAW release.
+    //
+    if (!m31_check_value(
+            "C5: FDC READ after RAW RELEASE",
+            m31_fdc_request(FLP_CMD_READ),
+            FLP_ERR_OK))
+        return false;
+
+    if (!m31_check(
+            "C: FDC READ data comparison",
+            memcmp(
+                &mem[M31_DMA],
+                m31_reference,
+                128u) == 0))
+        return false;
+
+    //
+    // Restore DMA sentinel for final
+    // whole-memory retention check.
+    //
+    for (uint32_t i = 0; i < 128u; ++i) {
+
+        mem[M31_DMA + i] =
+            m31_memory_pattern(M31_DMA + i);
+    }
+
+    return m31_check(
+        "C: Owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+}
+
+static void m31_race_core1(void)
+{
+    atomic_store_explicit(
+        &m31_race_ready,
+        true,
+        memory_order_release);
+
+    for (uint32_t n = 1u;
+         n <= M31_REPEAT;
+         ++n) {
+
+        //
+        // Wait for the current round.
+        //
+        while (atomic_load_explicit(
+                   &m31_race_start,
+                   memory_order_acquire) != n) {
+
+            tight_loop_contents();
+        }
+
+        m31_core1_won =
+            flash_owner_try_acquire(
+                FLASH_OWNER_FLOPPY);
+
+        //
+        // Publish acquisition result.
+        //
+        atomic_store_explicit(
+            &m31_race_done,
+            n,
+            memory_order_release);
+
+        //
+        // Do not release before Core0 has
+        // examined both acquisition results.
+        //
+        while (atomic_load_explicit(
+                   &m31_race_release,
+                   memory_order_acquire) != n) {
+
+            tight_loop_contents();
+        }
+
+        m31_core1_release_ok = true;
+
+        if (m31_core1_won) {
+
+            m31_core1_release_ok =
+                flash_owner_release(
+                    FLASH_OWNER_FLOPPY);
+        }
+
+        atomic_store_explicit(
+            &m31_race_retired,
+            n,
+            memory_order_release);
+    }
+}
+
+static bool m31_race_wait(
+    atomic_uint *flag,
+    uint32_t expected)
+{
+    uint32_t start = time_us_32();
+
+    while (atomic_load_explicit(
+               flag,
+               memory_order_acquire) != expected) {
+
+        tud_task();
+
+        tight_loop_contents();
+
+        if ((uint32_t)(time_us_32() - start)
+                >= M31_TIMEOUT_US)
+            return false;
+    }
+
+    return true;
+}
+
+static bool m31_race_core0(void)
+{
+    uint32_t start = time_us_32();
+
+    for (uint32_t n = 1u;
+         n <= M31_REPEAT;
+         ++n) {
+
+        if (flash_owner_get() !=
+                FLASH_OWNER_NONE) {
+
+            ++m31_race_errors;
+        }
+
+        atomic_store_explicit(
+            &m31_race_start,
+            n,
+            memory_order_release);
+
+        //
+        // Alternate acquisition timing
+        // to avoid always favoring Core0.
+        //
+        if ((n & 1u) != 0u) {
+
+            for (uint32_t i = 0;
+                 i < 16u;
+                 ++i) {
+
+                __asm volatile("nop");
+            }
+        }
+
+        bool core0_won =
+            flash_owner_try_acquire(
+                FLASH_OWNER_RAW);
+
+        if (!m31_race_wait(
+                &m31_race_done, n))
+            return false;
+
+        bool core1_won = m31_core1_won;
+
+        if (core0_won)
+            ++m31_core0_wins;
+
+        if (core1_won)
+            ++m31_core1_wins;
+
+        uint32_t winners =
+            (uint32_t)core0_won +
+            (uint32_t)core1_won;
+
+        if (winners != 1u)
+            ++m31_race_errors;
+
+        if (winners == 1u) {
+
+            flash_owner_t expected =
+                core0_won
+                ? FLASH_OWNER_RAW
+                : FLASH_OWNER_FLOPPY;
+
+            if (flash_owner_get() != expected)
+                ++m31_race_errors;
+        }
+
+        //
+        // Both acquisition attempts have
+        // now completed.
+        //
+        if (core0_won) {
+
+            if (!flash_owner_release(
+                    FLASH_OWNER_RAW)) {
+
+                ++m31_race_errors;
+            }
+        }
+
+        atomic_store_explicit(
+            &m31_race_release,
+            n,
+            memory_order_release);
+
+        if (!m31_race_wait(
+                &m31_race_retired, n))
+            return false;
+
+        if (!m31_core1_release_ok)
+            ++m31_race_errors;
+
+        if (flash_owner_get() !=
+                FLASH_OWNER_NONE) {
+
+            ++m31_race_errors;
+        }
+
+        tud_task();
+    }
+
+    m31_race_elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    return true;
+}
+
+static void m31_core1_entry(void)
+{
+    bool ok =
+        m31_test_a() &&
+        m31_test_b() &&
+        m31_test_c();
+
+    //
+    // CAS-only phase.
+    // No RAW or FLOPPY service requests.
+    //
+    if (ok) {
+
+        m31_race_core1();
+    }
+
+    m31_check(
+        "Core1 test completion",
+        ok);
+
+    atomic_store_explicit(
+        &m31_done,
+        true,
+        memory_order_release);
+
+    while (true)
+        tight_loop_contents();
+}
+
+static void m31_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    //
+    // Notify Core1 that the actual lower
+    // floppy Flash operation has started.
+    //
+    if (flash_owner_get() ==
+            FLASH_OWNER_FLOPPY &&
+        !pt_issue_ready() &&
+        !pt_floppy_issue_ready()) {
+
+        atomic_store_explicit(
+            &m31_floppy_started,
+            true,
+            memory_order_release);
+    }
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static bool m31_all_idle(void)
+{
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
+}
+
+static void m31_prepare_memory(void)
+{
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        mem[i] = m31_memory_pattern(i);
+    }
+}
+
+static bool m31_memory_retained(void)
+{
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        if (mem[i] != m31_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+static void m31_print_results(void)
+{
+    for (uint32_t i = 0;
+         i < m31_checks;
+         ++i) {
+
+        const m31_log_t *p = &m31_log[i];
+
+        printf(
+            "   %s: %s"
+            " (actual=%lu expected=%lu)\n",
+            p->label,
+            p->pass ? "PASS" : "FAIL",
+            (unsigned long)p->actual,
+            (unsigned long)p->expected);
+    }
+
+    printf(
+        "\nCAS competition:\n"
+        "   Core0 wins=%lu\n"
+        "   Core1 wins=%lu\n"
+        "   Race errors=%lu\n"
+        "   Elapsed=%lu us\n",
+        (unsigned long)m31_core0_wins,
+        (unsigned long)m31_core1_wins,
+        (unsigned long)m31_race_errors,
+        (unsigned long)m31_race_elapsed);
+
+    printf(
+        "\nChecks=%lu errors=%lu\n",
+        (unsigned long)m31_checks,
+        (unsigned long)m31_errors);
+
+    printf(
+        "MODE 31 SUBTEST 1: %s\n",
+        m31_errors == 0u
+            ? "ALL PASS"
+            : "FAIL");
+}
+
+int z80_test_main(void)
+{
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-3-5-1:\n"
+        "RAW abnormal / exclusion test\n"
+        "Test mode: 31\n"
+        "Subtest: 1\n"
+        "Non-destructive test\n");
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        flp_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok || !m31_all_idle()) {
+
+        printf("MODE 31: Initialization FAIL\n");
+
+        while (true) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m31_prepare_memory();
+
+    atomic_store(&m31_done, false);
+    atomic_store(&m31_floppy_started, false);
+    atomic_store(&m31_race_ready, false);
+
+    atomic_store(&m31_race_start, 0u);
+    atomic_store(&m31_race_done, 0u);
+    atomic_store(&m31_race_release, 0u);
+    atomic_store(&m31_race_retired, 0u);
+
+    printf("Launching Core1 test...\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m31_core1_entry);
+
+    bool timeout = false;
+    bool race_executed = false;
+    bool race_ok = false;
+
+    while (!atomic_load_explicit(
+               &m31_done,
+               memory_order_acquire)) {
+
+        m31_poll();
+
+        //
+        // Enter CAS-only test phase.
+        //
+        if (!race_executed &&
+            atomic_load_explicit(
+                &m31_race_ready,
+                memory_order_acquire)) {
+
+            race_executed = true;
+
+            //
+            // Do not run Flash services
+            // during the CAS-only phase.
+            //
+            if (!m31_all_idle()) {
+
+                timeout = true;
+                break;
+            }
+
+            race_ok = m31_race_core0();
+
+            if (!race_ok) {
+
+                timeout = true;
+                break;
+            }
+        }
+
+        if ((uint32_t)(time_us_32() - start)
+                >= M31_TIMEOUT_US) {
+
+            timeout = true;
+            break;
+        }
+    }
+
+    if (timeout) {
+
+        //
+        // Never forcibly clear shared flags
+        // or release Flash ownership.
+        //
+        if (!race_executed) {
+
+            while (!pt_issue_ready() ||
+                   !pt_floppy_issue_ready()) {
+
+                m31_poll();
+            }
+        }
+
+        printf("MODE 31 SUBTEST 1: ABORT / TIMEOUT\n");
+
+        while (true) {
+
+            if (race_executed) {
+
+                //
+                // Preserve CAS failure state.
+                //
+                tud_task();
+                tight_loop_contents();
+
+            } else {
+
+                m31_poll();
+            }
+        }
+    }
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    //
+    // Core1 has finished.
+    // It no longer accesses test results.
+    //
+    m31_check(
+        "D: CAS competition executed",
+        race_executed && race_ok);
+
+    m31_check_value(
+        "D: CAS total winners",
+        m31_core0_wins + m31_core1_wins,
+        M31_REPEAT);
+
+    m31_check_value(
+        "D: CAS race errors",
+        m31_race_errors,
+        0u);
+
+    m31_check(
+        "D: Core0 acquisition covered",
+        m31_core0_wins != 0u);
+
+    m31_check(
+        "D: Core1 acquisition covered",
+        m31_core1_wins != 0u);
+
+    m31_check(
+        "E1: 64 KiB main memory retention",
+        m31_memory_retained());
+
+    m31_check(
+        "E2: Final all idle",
+        m31_all_idle());
+
+    m31_print_results();
+
+    printf(
+        "Total elapsed=%lu us\n",
+        (unsigned long)elapsed);
+
+    while (true) {
+
+        tud_task();
+
+        tight_loop_contents();
+    }
+}
+
+#endif // MODE 31 SUBTEST 1
 
 #endif // MODE >= 19

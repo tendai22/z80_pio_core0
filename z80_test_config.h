@@ -29,14 +29,31 @@
 // 28: CP/M Step 7-5-3-2: RAW Flash READ test
 // 29: CP/M Step 7-5-3-3: RAW WRITE / Verify test
 // 30: CP/M Step 7-5-3-4: RAW Core1 Client test
+// 31: CP/M Step 7-5-3-5: RAW abnormal / exclusion test
 
-#define Z80_TEST_8_3_MODE 28
+#define Z80_TEST_8_3_MODE 31
 #define TEST_8_8_SUBTEST 1
+//
+// MODE 31 subtest selection.
+//
+// 1: Invalid requests / exclusion
+// 2: Non-destructive fault injection
+// 3: Destructive fault injection
+//
+#define RAW31_SUBTEST 1
 
 #define CPM18_FAULT_CASE 0
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 30
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 31
 #error "Invalid Z80_TEST_8_3_MODE"
+#endif
+
+#if Z80_TEST_8_3_MODE == 31
+
+#if RAW31_SUBTEST < 1 || RAW31_SUBTEST > 3
+#error "Invalid RAW31_SUBTEST"
+#endif
+
 #endif
 //
 // Select real floppy service.

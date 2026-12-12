@@ -62,7 +62,7 @@ _Static_assert(RAW_BLOCK_SIZE % PAGE_SIZE == 0u,
 //
 // MODE 29 destructive test guard.
 //
-#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30
+#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30 || Z80_TEST_8_3_MODE == 31
 
 #define RAW_M29_TEST_DRIVE 1u
 #define RAW_M29_TEST_OFFSET 0x0003F000u
@@ -453,8 +453,7 @@ static bool raw_lower_completed(
 //
 // Start incremental CRC32 calculation.
 //
-static void raw_crc_begin(void)
-{
+static void raw_crc_begin(void) {
     raw.crc_offset = 0u;
     raw.crc_work = crc32_init();
 }
@@ -462,15 +461,14 @@ static void raw_crc_begin(void)
 //
 // Process one chunk per service poll.
 //
-static bool raw_crc_poll(void)
-{
+static bool raw_crc_poll(void) {
     uint32_t remaining =
         RAW_BLOCK_SIZE - raw.crc_offset;
 
     uint32_t length =
         remaining > PAGE_SIZE
-        ? PAGE_SIZE
-        : remaining;
+            ? PAGE_SIZE
+            : remaining;
 
     if (length != 0u) {
 
@@ -492,7 +490,7 @@ static bool raw_crc_poll(void)
 // validation performed by raw_validate_access().
 //
 static bool raw_write_allowed(void) {
-#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30
+#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30 || Z80_TEST_8_3_MODE == 31
 
     return raw.drive == RAW_M29_TEST_DRIVE &&
            raw.offset == RAW_M29_TEST_OFFSET &&
@@ -722,7 +720,18 @@ static void raw_execute_poll(void) {
 
             break;
         }
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 1
 
+        //
+        // SUBTEST 1 must never erase Flash.
+        // Reaching this point is a test failure.
+        //
+        raw_publish_result(
+            RAW_ERR_INTERNAL, 0u);
+
+        break;
+
+#endif
         if (!pt_issue_erase(raw.address)) {
 
             raw_publish_result(
