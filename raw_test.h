@@ -54,5 +54,20 @@ bool raw_test_arm(raw_test_fault_t fault);
 void raw_test_get_stats(raw_test_stats_t *stats);
 
 #endif
+#if RAW31_SUBTEST == 3
+
+//
+// Arm PROGRAM completion fault.
+// Page number is 1-based.
+//
+bool raw_test_arm_program(uint32_t page);
+
+//
+// Cancel an unconsumed fault.
+// Allowed only between RAW requests.
+//
+bool raw_test_disarm(void);
+
+#endif
 
 #endif // RAW_TEST_H

@@ -61,7 +61,7 @@ _Static_assert(PAGE_SIZE == 256u,
 _Static_assert(RAW_BLOCK_SIZE % PAGE_SIZE == 0u,
                "Invalid RAW page geometry");
 
-//static raw_context_t raw;
+// static raw_context_t raw;
 
 //
 // Service states.
@@ -132,9 +132,19 @@ typedef struct {
 
 static raw_context_t raw;
 
-
-
 #if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2
+#define RAW_TEST_FAULT_MASK 0xFFu
+#define RAW_TEST_PAGE_SHIFT 8u
+
+#define RAW_TEST_NUM_PAGES \
+    (RAW_BLOCK_SIZE / PAGE_SIZE)
+
+static uint32_t raw_test_encode(
+    raw_test_fault_t fault,
+    uint32_t page) {
+    return (uint32_t)fault |
+           (page << RAW_TEST_PAGE_SHIFT);
+}
 
 //
 // Fault selection:
@@ -169,34 +179,89 @@ static atomic_uint raw_test_verify_read_issues;
 // Core1 only.
 // No outstanding RAW request is allowed.
 //
-bool raw_test_arm(raw_test_fault_t fault) {
-    //
-    // SUBTEST 2 supports non-destructive
-    // injection points only.
-    //
-    if (fault != RAW_TEST_FAULT_READ &&
-        fault != RAW_TEST_FAULT_TAIL_READ) {
+//
+// Core1 only.
+// No outstanding RAW request is allowed.
+//
+static bool raw_test_request_idle(void) {
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
+}
 
+static bool raw_test_arm_encoded(
+    raw_test_fault_t fault,
+    uint32_t page) {
+    if (!raw_test_request_idle())
         return false;
-    }
-
-    if (raw_flag_load(&raw_shared.trigger) != 0u ||
-        raw_flag_load(&raw_shared.ack) != 0u ||
-        raw_flag_load(&raw_shared.result) != 0u) {
-
-        return false;
-    }
 
     unsigned int expected =
         RAW_TEST_FAULT_NONE;
 
+    unsigned int desired =
+        raw_test_encode(fault, page);
+
     return atomic_compare_exchange_strong_explicit(
         &raw_test_fault,
         &expected,
-        (unsigned int)fault,
+        desired,
         memory_order_acq_rel,
         memory_order_acquire);
 }
+
+bool raw_test_arm(raw_test_fault_t fault) {
+    switch (fault) {
+
+    case RAW_TEST_FAULT_READ:
+    case RAW_TEST_FAULT_TAIL_READ:
+
+#if RAW31_SUBTEST == 3
+
+    case RAW_TEST_FAULT_ERASE:
+    case RAW_TEST_FAULT_VERIFY_READ:
+    case RAW_TEST_FAULT_VERIFY_CRC:
+
+#endif
+
+        break;
+
+    default:
+
+        //
+        // PROGRAM requires a page number.
+        // NONE and invalid values are rejected.
+        //
+        return false;
+    }
+
+    return raw_test_arm_encoded(fault, 0u);
+}
+
+#if RAW31_SUBTEST == 3
+
+bool raw_test_arm_program(uint32_t page) {
+    if (page == 0u ||
+        page > RAW_TEST_NUM_PAGES)
+        return false;
+
+    return raw_test_arm_encoded(
+        RAW_TEST_FAULT_PROGRAM,
+        page);
+}
+
+bool raw_test_disarm(void) {
+    if (!raw_test_request_idle())
+        return false;
+
+    atomic_store_explicit(
+        &raw_test_fault,
+        RAW_TEST_FAULT_NONE,
+        memory_order_release);
+
+    return true;
+}
+
+#endif
 
 //
 // Snapshot statistics.
@@ -251,10 +316,15 @@ void raw_test_get_stats(raw_test_stats_t *stats) {
 //
 // Core0 only.
 //
+//
+// Consume matching one-shot fault.
+// Core0 only.
+//
 static bool raw_test_take_fault(
-    raw_test_fault_t fault) {
+    raw_test_fault_t fault,
+    uint32_t page) {
     unsigned int expected =
-        (unsigned int)fault;
+        raw_test_encode(fault, page);
 
     if (!atomic_compare_exchange_strong_explicit(
             &raw_test_fault,
@@ -274,15 +344,19 @@ static bool raw_test_take_fault(
 //
 // Inject a lower-layer completion error.
 //
+//
+// Inject a lower-layer completion error.
+//
 static void raw_test_inject_error(
     uint32_t *detail) {
     //
-    // Never overwrite an actual lower error.
+    // Actual lower errors take precedence.
     //
     if (*detail != 0u)
         return;
 
     raw_test_fault_t fault;
+    uint32_t page = 0u;
 
     switch (raw.exec_state) {
 
@@ -296,12 +370,39 @@ static void raw_test_inject_error(
         fault = RAW_TEST_FAULT_TAIL_READ;
         break;
 
+#if RAW31_SUBTEST == 3
+
+    case RAW_EXEC_ERASE_WAIT:
+
+        fault = RAW_TEST_FAULT_ERASE;
+        break;
+
+    case RAW_EXEC_PROGRAM_WAIT:
+
+        fault = RAW_TEST_FAULT_PROGRAM;
+
+        //
+        // page_offset still points to the
+        // page whose PROGRAM has completed.
+        //
+        page =
+            raw.page_offset / PAGE_SIZE + 1u;
+
+        break;
+
+    case RAW_EXEC_VERIFY_WAIT:
+
+        fault = RAW_TEST_FAULT_VERIFY_READ;
+        break;
+
+#endif
+
     default:
 
         return;
     }
 
-    if (raw_test_take_fault(fault)) {
+    if (raw_test_take_fault(fault, page)) {
 
         //
         // Simulated lower-layer TIMEOUT.
@@ -348,10 +449,6 @@ raw_shared_t raw_shared;
 
 _Alignas(4)
     uint8_t raw_buffer[RAW_BLOCK_SIZE];
-
-
-
-
 
 //
 // Partition geometry.
@@ -1112,13 +1209,27 @@ static void raw_execute_poll(void) {
             break;
         }
 
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 3
+
+        if (raw_test_take_fault(
+                RAW_TEST_FAULT_VERIFY_CRC,
+                0u)) {
+
+            //
+            // Q35:
+            // Corrupt one bit of read-back data.
+            //
+            raw_buffer[0] ^= 0x01u;
+        }
+
+#endif
+
         raw_crc_begin();
 
         raw.exec_state =
             RAW_EXEC_VERIFY_CRC;
 
         break;
-
     //
     // Calculate read-back CRC32.
     //

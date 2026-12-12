@@ -12,13 +12,13 @@
 
 #include "protothread.h"
 
-#include "qmi_flash.h"
-#include "flash_owner.h"
-#include "pt_qmi_floppy.h"
 #include "conf.h"
+#include "flash_owner.h"
 #include "memprt.h"
 #include "pt_qmi.h"
+#include "pt_qmi_floppy.h"
 #include "pt_qmi_floppy_table.h"
+#include "qmi_flash.h"
 
 #include "z80_test_config.h"
 
@@ -175,10 +175,11 @@ static bool lower_read(uint32_t address) {
 static bool lower_erase(uint32_t address) {
     if (!pt->lower_issued) {
 
-#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
+#if Z80_TEST_8_3_MODE == 31
         //
-        // MODE31 SUBTEST 1 / 2:
-        // Never issue physical ERASE.
+        // MODE31 all subtests:
+        // Destructive operations through the
+        // FLOPPY path are prohibited.
         //
         pt->error = PT_FLOPPY_RESULT_ISSUE;
         return true;
@@ -204,10 +205,11 @@ static bool lower_erase(uint32_t address) {
 static bool lower_program(uint32_t address, uint32_t offset) {
     if (!pt->lower_issued) {
 
-#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
+#if Z80_TEST_8_3_MODE == 31
         //
-        // MODE31 SUBTEST 1 / 2:
-        // Never issue physical PROGRAM.
+        // MODE31 all subtests:
+        // Destructive operations through the
+        // FLOPPY path are prohibited.
         //
         pt->error = PT_FLOPPY_RESULT_ISSUE;
         return true;

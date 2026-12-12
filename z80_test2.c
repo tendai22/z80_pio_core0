@@ -8003,5 +8003,1064 @@ int z80_test_main(void)
 }
 
 #endif // MODE 31 SUBTEST 2
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 3
+
+#define M313_TIMEOUT_US   30000000u
+#define M313_LOG_MAX      256u
+
+#define M313_DRIVE        1u
+#define M313_OFFSET       0x0003F000u
+#define M313_ADDRESS      0x003FF000u
+
+#define M313_NUM_PAGES    16u
+#define M313_ORIGINAL_CRC 0x8DA151AFu
+
+_Static_assert(
+    FLASH_SIZE == 0x00400000u,
+    "MODE31 requires 4 MiB Flash");
+
+_Static_assert(
+    DRIVE_B_SIZE == 0x00040000u,
+    "MODE31 requires 256 KiB Drive B");
+
+_Static_assert(
+    M313_OFFSET == DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+    "Invalid test offset");
+
+_Static_assert(
+    FLASH_SIZE - DRIVE_B_SIZE + M313_OFFSET
+        == M313_ADDRESS,
+    "Invalid test address");
+
+_Static_assert(
+    PAGE_SIZE == 256u &&
+    RAW_BLOCK_SIZE == PAGE_SIZE * M313_NUM_PAGES,
+    "Invalid page geometry");
+
+static uint8_t m313_original[RAW_BLOCK_SIZE];
+static uint8_t m313_expected[RAW_BLOCK_SIZE];
+
+typedef struct {
+    const char *label;
+    bool pass;
+    uint32_t actual;
+    uint32_t expected;
+} m313_log_t;
+
+static m313_log_t m313_log[M313_LOG_MAX];
+
+static uint32_t m313_checks;
+static uint32_t m313_errors;
+
+static atomic_bool m313_done;
+
+static bool m313_session;
+static bool m313_backup_valid;
+static bool m313_write_attempted;
+
+static uint32_t m313_original_crc;
+static uint32_t m313_restored_crc;
+
+static raw_test_stats_t m313_final_stats;
+
+static bool m313_check_value(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected)
+{
+    bool pass = actual == expected;
+
+    if (m313_checks >= M313_LOG_MAX) {
+
+        ++m313_errors;
+        return false;
+    }
+
+    m313_log_t *p =
+        &m313_log[m313_checks++];
+
+    p->label = label;
+    p->pass = pass;
+    p->actual = actual;
+    p->expected = expected;
+
+    if (!pass)
+        ++m313_errors;
+
+    return pass;
+}
+
+static bool m313_check(
+    const char *label,
+    bool pass)
+{
+    return m313_check_value(
+        label, pass ? 1u : 0u, 1u);
+}
+
+static bool m313_flags_idle(void)
+{
+    return
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+}
+
+static bool m313_result(
+    const char *label,
+    uint32_t error,
+    uint32_t expected_error,
+    uint32_t expected_detail)
+{
+    bool ok = m313_check_value(
+        label,
+        error,
+        expected_error);
+
+    ok = m313_check_value(
+        "RAW detail",
+        raw_get_detail(),
+        expected_detail) && ok;
+
+    ok = m313_check(
+        "RAW handshake idle",
+        m313_flags_idle()) && ok;
+
+    return ok;
+}
+
+static bool m313_owner_raw(void)
+{
+    return m313_check(
+        "RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+}
+
+static bool m313_read(
+    const char *label)
+{
+    return m313_result(
+        label,
+        raw_read(
+            M313_OFFSET,
+            RAW_BLOCK_SIZE),
+        RAW_ERR_OK,
+        0u);
+}
+
+static bool m313_prepare(void)
+{
+    uint32_t error =
+        raw_acquire(M313_DRIVE);
+
+    if (error == RAW_ERR_OK)
+        m313_session = true;
+
+    if (!m313_result(
+            "A: ACQUIRE Drive B",
+            error,
+            RAW_ERR_OK, 0u))
+        return false;
+
+    if (!m313_read(
+            "A: Original block READ"))
+        return false;
+
+    memcpy(
+        m313_original,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m313_original_crc =
+        crc32_compute(
+            m313_original,
+            RAW_BLOCK_SIZE);
+
+    if (!m313_check_value(
+            "A: Known original CRC32",
+            m313_original_crc,
+            M313_ORIGINAL_CRC))
+        return false;
+
+    memset(
+        raw_buffer,
+        0xA5,
+        RAW_BLOCK_SIZE);
+
+    if (!m313_read(
+            "A: Backup confirmation READ"))
+        return false;
+
+    if (!m313_check(
+            "A: Backup data comparison",
+            memcmp(
+                raw_buffer,
+                m313_original,
+                RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    m313_backup_valid = true;
+
+    return m313_check(
+        "A: Backup valid",
+        m313_backup_valid);
+}
+
+static bool m313_check_delta(
+    const raw_test_stats_t *before,
+    const raw_test_stats_t *after,
+    uint32_t hits,
+    uint32_t erases,
+    uint32_t programs,
+    uint32_t verify_reads)
+{
+    bool ok = m313_check_value(
+        "Fault pending",
+        after->fault_pending,
+        RAW_TEST_FAULT_NONE);
+
+    ok = m313_check_value(
+        "Fault hit delta",
+        after->fault_hit_count -
+            before->fault_hit_count,
+        hits) && ok;
+
+    ok = m313_check_value(
+        "Normal READ issue delta",
+        after->read_issue_count -
+            before->read_issue_count,
+        0u) && ok;
+
+    ok = m313_check_value(
+        "Tail READ issue delta",
+        after->tail_read_issue_count -
+            before->tail_read_issue_count,
+        0u) && ok;
+
+    ok = m313_check_value(
+        "ERASE state entry delta",
+        after->erase_enter_count -
+            before->erase_enter_count,
+        erases) && ok;
+
+    ok = m313_check_value(
+        "ERASE issue delta",
+        after->erase_issue_count -
+            before->erase_issue_count,
+        erases) && ok;
+
+    ok = m313_check_value(
+        "PROGRAM issue delta",
+        after->program_issue_count -
+            before->program_issue_count,
+        programs) && ok;
+
+    ok = m313_check_value(
+        "Verify READ issue delta",
+        after->verify_read_issue_count -
+            before->verify_read_issue_count,
+        verify_reads) && ok;
+
+    return ok;
+}
+
+typedef struct {
+    const char *label;
+
+    raw_test_fault_t fault;
+
+    uint32_t fault_page;
+
+    uint32_t expected_error;
+    uint32_t expected_detail;
+
+    uint32_t expected_programs;
+    uint32_t expected_verify_reads;
+
+    uint8_t seed;
+
+} m313_case_t;
+
+static const m313_case_t m313_cases[] = {
+
+    {
+        "G1: ERASE completion fault",
+        RAW_TEST_FAULT_ERASE,
+        0u,
+        RAW_ERR_ERASE, 2u,
+        0u, 0u,
+        0x11u
+    },
+
+    {
+        "G2: PROGRAM page 1 fault",
+        RAW_TEST_FAULT_PROGRAM,
+        1u,
+        RAW_ERR_PROGRAM, 2u,
+        1u, 0u,
+        0x22u
+    },
+
+    {
+        "G3: PROGRAM page 8 fault",
+        RAW_TEST_FAULT_PROGRAM,
+        8u,
+        RAW_ERR_PROGRAM, 2u,
+        8u, 0u,
+        0x33u
+    },
+
+    {
+        "G4: Verify READ fault",
+        RAW_TEST_FAULT_VERIFY_READ,
+        0u,
+        RAW_ERR_READ, 2u,
+        16u, 1u,
+        0x44u
+    },
+
+    {
+        "G5: Verify CRC fault",
+        RAW_TEST_FAULT_VERIFY_CRC,
+        0u,
+        RAW_ERR_VERIFY, 0u,
+        16u, 1u,
+        0x55u
+    }
+};
+
+#define M313_NUM_CASES \
+    (sizeof(m313_cases) / sizeof(m313_cases[0]))
+
+static uint8_t m313_pattern(
+    uint32_t i,
+    uint8_t seed)
+{
+    uint8_t value =
+        (uint8_t)(
+            i * 29u ^
+            (i >> 8) ^
+            seed);
+
+    //
+    // Avoid 0xFF so that a programmed byte
+    // is distinguishable from erased Flash.
+    //
+    if (value == 0xFFu)
+        value = 0x7Fu;
+
+    return value;
+}
+
+static bool m313_test_case(
+    const m313_case_t *test)
+{
+    if (!m313_backup_valid ||
+        !m313_session ||
+        !m313_flags_idle() ||
+        flash_owner_get() != FLASH_OWNER_RAW) {
+
+        return m313_check(
+            "WRITE precondition",
+            false);
+    }
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    //
+    // Prepare full-block WRITE data.
+    //
+    for (uint32_t i = 0;
+         i < RAW_BLOCK_SIZE;
+         ++i) {
+
+        m313_expected[i] =
+            m313_pattern(i, test->seed);
+    }
+
+    memcpy(
+        raw_buffer,
+        m313_expected,
+        RAW_BLOCK_SIZE);
+
+    raw_test_get_stats(&before);
+
+    bool armed;
+
+    if (test->fault ==
+            RAW_TEST_FAULT_PROGRAM) {
+
+        armed = raw_test_arm_program(
+            test->fault_page);
+
+    } else {
+
+        armed = raw_test_arm(
+            test->fault);
+    }
+
+    if (!m313_check(
+            "Arm fault",
+            armed))
+        return false;
+
+    //
+    // From this point, restoration is required
+    // even if the WRITE reports an error.
+    //
+    m313_write_attempted = true;
+
+    uint32_t error =
+        raw_write(
+            M313_OFFSET,
+            RAW_BLOCK_SIZE);
+
+    bool ok = m313_result(
+        test->label,
+        error,
+        test->expected_error,
+        test->expected_detail);
+
+    raw_test_get_stats(&after);
+
+    ok = m313_check_delta(
+        &before,
+        &after,
+        1u,
+        1u,
+        test->expected_programs,
+        test->expected_verify_reads) && ok;
+
+    ok = m313_owner_raw() && ok;
+
+    if (!ok)
+        return false;
+
+    //
+    // G5: Check that only the injected bit
+    // differs in the SRAM verify buffer.
+    //
+    if (test->fault ==
+            RAW_TEST_FAULT_VERIFY_CRC) {
+
+        bool flipped =
+            raw_buffer[0] ==
+                (uint8_t)(
+                    m313_expected[0] ^ 0x01u);
+
+        bool remainder_ok =
+            memcmp(
+                &raw_buffer[1],
+                &m313_expected[1],
+                RAW_BLOCK_SIZE - 1u) == 0;
+
+        if (!m313_check(
+                "G5: Injected bit flipped",
+                flipped))
+            return false;
+
+        if (!m313_check(
+                "G5: Remaining verify data",
+                remainder_ok))
+            return false;
+    }
+
+    //
+    // Independently read physical Flash.
+    //
+    memset(
+        raw_buffer,
+        0xA5,
+        RAW_BLOCK_SIZE);
+
+    if (!m313_read(
+            "Post-fault physical READ"))
+        return false;
+
+    uint32_t programmed_length =
+        test->expected_programs * PAGE_SIZE;
+
+    //
+    // Verify all successfully programmed pages.
+    //
+    ok = m313_check(
+        "Programmed prefix comparison",
+        memcmp(
+            raw_buffer,
+            m313_expected,
+            programmed_length) == 0);
+
+    //
+    // Verify all remaining pages are erased.
+    //
+    bool erased = true;
+
+    for (uint32_t i = programmed_length;
+         i < RAW_BLOCK_SIZE;
+         ++i) {
+
+        if (raw_buffer[i] != 0xFFu) {
+
+            erased = false;
+            break;
+        }
+    }
+
+    ok = m313_check(
+        "Unprogrammed tail erased",
+        erased) && ok;
+
+    //
+    // Whole-block comparison, including
+    // both programmed and erased areas.
+    //
+    memset(
+        &m313_expected[programmed_length],
+        0xFF,
+        RAW_BLOCK_SIZE - programmed_length);
+
+    ok = m313_check(
+        "Post-fault whole block comparison",
+        memcmp(
+            raw_buffer,
+            m313_expected,
+            RAW_BLOCK_SIZE) == 0) && ok;
+
+    ok = m313_owner_raw() && ok;
+
+    return ok;
+}
+
+static bool m313_restore(void)
+{
+    if (!m313_backup_valid ||
+        !m313_session ||
+        !m313_flags_idle() ||
+        flash_owner_get() != FLASH_OWNER_RAW) {
+
+        return m313_check(
+            "G6: Restore precondition",
+            false);
+    }
+
+    //
+    // Cancel any unconsumed test fault.
+    //
+    if (!m313_check(
+            "G6: Disarm pending fault",
+            raw_test_disarm()))
+        return false;
+
+    //
+    // Check backup integrity before restoration.
+    //
+    if (!m313_check_value(
+            "G6: Backup CRC32",
+            crc32_compute(
+                m313_original,
+                RAW_BLOCK_SIZE),
+            m313_original_crc))
+        return false;
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    memcpy(
+        raw_buffer,
+        m313_original,
+        RAW_BLOCK_SIZE);
+
+    bool ok = m313_result(
+        "G6: Restore WRITE",
+        raw_write(
+            M313_OFFSET,
+            RAW_BLOCK_SIZE),
+        RAW_ERR_OK,
+        0u);
+
+    raw_test_get_stats(&after);
+
+    ok = m313_check_delta(
+        &before,
+        &after,
+        0u, 1u, 16u, 1u) && ok;
+
+    if (!ok)
+        return false;
+
+    if (!m313_check(
+            "G6: Internal verify comparison",
+            memcmp(
+                raw_buffer,
+                m313_original,
+                RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    memset(
+        raw_buffer,
+        0x5A,
+        RAW_BLOCK_SIZE);
+
+    if (!m313_read(
+            "G6: Restore confirmation READ"))
+        return false;
+
+    if (!m313_check(
+            "G6: Original block restored",
+            memcmp(
+                raw_buffer,
+                m313_original,
+                RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    m313_restored_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    if (!m313_check_value(
+            "G6: Restored CRC32",
+            m313_restored_crc,
+            m313_original_crc))
+        return false;
+
+    //
+    // Restoration is confirmed.
+    //
+    m313_write_attempted = false;
+
+    return true;
+}
+
+static void m313_core1_entry(void)
+{
+    bool ok = m313_prepare();
+
+    //
+    // Validate fault configuration API.
+    //
+    if (ok) {
+
+        ok = m313_check(
+            "A: PROGRAM page 0 rejected",
+            !raw_test_arm_program(0u));
+    }
+
+    if (ok) {
+
+        ok = m313_check(
+            "A: PROGRAM page 17 rejected",
+            !raw_test_arm_program(17u));
+    }
+
+    if (ok) {
+
+        ok = m313_check(
+            "A: PROGRAM without page rejected",
+            !raw_test_arm(
+                RAW_TEST_FAULT_PROGRAM));
+    }
+
+    //
+    // Execute destructive fault cases.
+    //
+    if (ok) {
+
+        for (uint32_t i = 0;
+             i < M313_NUM_CASES;
+             ++i) {
+
+            if (!m313_test_case(
+                    &m313_cases[i])) {
+
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    //
+    // Always attempt restoration after
+    // destructive access, even on test failure.
+    //
+    if (m313_write_attempted) {
+
+        bool restored =
+            m313_restore();
+
+        ok = restored && ok;
+    }
+
+    //
+    // Release only when no restoration
+    // is outstanding.
+    //
+    if (m313_session &&
+        !m313_write_attempted &&
+        m313_flags_idle()) {
+
+        bool disarmed =
+            raw_test_disarm();
+
+        ok = m313_check(
+            "Final fault disarm",
+            disarmed) && ok;
+
+        if (disarmed) {
+
+            uint32_t error =
+                raw_release();
+
+            if (error == RAW_ERR_OK)
+                m313_session = false;
+
+            ok = m313_result(
+                "Final RELEASE",
+                error,
+                RAW_ERR_OK,
+                0u) && ok;
+        }
+    }
+
+    raw_test_get_stats(
+        &m313_final_stats);
+
+    m313_check(
+        "Core1 test completion",
+        ok &&
+        !m313_session &&
+        !m313_write_attempted);
+
+    atomic_store_explicit(
+        &m313_done,
+        true,
+        memory_order_release);
+
+    while (true)
+        tight_loop_contents();
+}
+
+static void m313_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static bool m313_all_idle(void)
+{
+    return
+        raw_service_is_idle() &&
+        !raw_service_has_session() &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        pt_issue_ready() &&
+        pt_floppy_issue_ready() &&
+        flp_service_is_idle();
+}
+
+static uint8_t m313_memory_pattern(
+    uint32_t i)
+{
+    return (uint8_t)(
+        i ^ (i >> 8) ^ 0xC3u);
+}
+
+static void m313_prepare_memory(void)
+{
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        mem[i] =
+            m313_memory_pattern(i);
+    }
+}
+
+static bool m313_memory_retained(void)
+{
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        if (mem[i] !=
+                m313_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+static void m313_final_checks(void)
+{
+    const raw_test_stats_t *s =
+        &m313_final_stats;
+
+    m313_check_value(
+        "H: Total fault hits",
+        s->fault_hit_count,
+        5u);
+
+    m313_check_value(
+        "H: Total normal READ issues",
+        s->read_issue_count,
+        8u);
+
+    m313_check_value(
+        "H: Total tail READ issues",
+        s->tail_read_issue_count,
+        0u);
+
+    m313_check_value(
+        "H: Total ERASE state entries",
+        s->erase_enter_count,
+        6u);
+
+    m313_check_value(
+        "H: Total ERASE issues",
+        s->erase_issue_count,
+        6u);
+
+    m313_check_value(
+        "H: Total PROGRAM issues",
+        s->program_issue_count,
+        57u);
+
+    m313_check_value(
+        "H: Total Verify READ issues",
+        s->verify_read_issue_count,
+        3u);
+
+    m313_check_value(
+        "H: Final fault pending",
+        s->fault_pending,
+        RAW_TEST_FAULT_NONE);
+
+    m313_check(
+        "H: Backup valid",
+        m313_backup_valid);
+
+    m313_check(
+        "H: Restoration confirmed",
+        m313_backup_valid &&
+        !m313_write_attempted &&
+        m313_restored_crc ==
+            m313_original_crc);
+
+    m313_check(
+        "H: 64 KiB main memory retention",
+        m313_memory_retained());
+
+    m313_check(
+        "H: Final all idle",
+        m313_all_idle());
+}
+
+static void m313_print_results(void)
+{
+    for (uint32_t i = 0;
+         i < m313_checks;
+         ++i) {
+
+        const m313_log_t *p =
+            &m313_log[i];
+
+        printf(
+            "   %s: %s"
+            " (actual=%lu expected=%lu)\n",
+            p->label,
+            p->pass ? "PASS" : "FAIL",
+            (unsigned long)p->actual,
+            (unsigned long)p->expected);
+    }
+
+    const raw_test_stats_t *s =
+        &m313_final_stats;
+
+    printf(
+        "\nFault injection statistics:\n"
+        "   Fault hits=%lu\n"
+        "   Fault pending=%lu\n"
+        "   Normal READ issues=%lu\n"
+        "   Tail READ issues=%lu\n"
+        "   ERASE state entries=%lu\n"
+        "   ERASE issues=%lu\n"
+        "   PROGRAM issues=%lu\n"
+        "   Verify READ issues=%lu\n",
+        (unsigned long)s->fault_hit_count,
+        (unsigned long)s->fault_pending,
+        (unsigned long)s->read_issue_count,
+        (unsigned long)s->tail_read_issue_count,
+        (unsigned long)s->erase_enter_count,
+        (unsigned long)s->erase_issue_count,
+        (unsigned long)s->program_issue_count,
+        (unsigned long)s->verify_read_issue_count);
+
+    printf(
+        "\nOriginal CRC32=%08lX\n"
+        "Restored CRC32=%08lX\n",
+        (unsigned long)m313_original_crc,
+        (unsigned long)m313_restored_crc);
+
+    if (m313_write_attempted) {
+
+        printf(
+            "\n"
+            "WARNING: FLASH RESTORATION "
+            "NOT CONFIRMED!\n"
+            "Original backup remains in SRAM.\n"
+            "DO NOT RESET OR POWER OFF.\n");
+    }
+
+    printf(
+        "\nChecks=%lu errors=%lu\n",
+        (unsigned long)m313_checks,
+        (unsigned long)m313_errors);
+
+    printf(
+        "MODE 31 SUBTEST 3: %s\n",
+        m313_errors == 0u &&
+        !m313_write_attempted
+            ? "ALL PASS"
+            : "FAIL");
+}
+
+int z80_test_main(void)
+{
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-3-5-3:\n"
+        "RAW destructive fault injection\n"
+        "Test mode: 31\n"
+        "Subtest: 3\n"
+        "Test address: %08lX\n"
+        "DO NOT RESET OR POWER OFF "
+        "DURING TEST\n",
+        (unsigned long)M313_ADDRESS);
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        flp_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok || !m313_all_idle()) {
+
+        printf("MODE 31: Initialization FAIL\n");
+
+        while (true) {
+
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m313_prepare_memory();
+
+    atomic_store_explicit(
+        &m313_done,
+        false,
+        memory_order_relaxed);
+
+    printf("Launching Core1 test...\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m313_core1_entry);
+
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+               &m313_done,
+               memory_order_acquire)) {
+
+        m313_poll();
+
+        if ((uint32_t)(time_us_32() - start)
+                >= M313_TIMEOUT_US) {
+
+            timeout = true;
+            break;
+        }
+    }
+
+    if (timeout) {
+
+        //
+        // Preserve the original backup.
+        // Do not reset Core1 or clear ownership.
+        //
+        while (!atomic_load_explicit(
+                   &m313_done,
+                   memory_order_acquire)) {
+
+            m313_poll();
+        }
+
+        m313_check(
+            "Overall test timeout",
+            false);
+    }
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    m313_final_checks();
+
+    m313_print_results();
+
+    printf(
+        "Total elapsed=%lu us\n",
+        (unsigned long)elapsed);
+
+    while (true) {
+
+        tud_task();
+
+        tight_loop_contents();
+    }
+}
+
+#endif // MODE 31 SUBTEST 3
 
 #endif // MODE >= 19
