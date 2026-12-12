@@ -33,6 +33,8 @@
 #include "qmi_flash.h"
 #include "vuart.h"
 #include "z80_test.h"
+#include "flash_owner.h"
+#include "conf.h"
 
 #if Z80_TEST_8_3_MODE >= 19
 
@@ -62,6 +64,7 @@ int z80_test_main(void) {
     // Initialize USB CDC.
     //
     stdio_init_all();
+    cdc_wait_connected();
 
     //
     // Initialize PIO and Z80 memory.
@@ -273,7 +276,7 @@ int z80_test_main(void) {
     stdio_init_all();
 
     // Wait for terminal connection and key input.
-    // cpm20_wait_key();
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 6-3: Core0 floppy READ test\n");
@@ -663,6 +666,8 @@ int z80_test_main(void) {
 
     stdio_init_all();
 
+    cdc_wait_connected();
+
     // cpm21_wait_key();
 
     printf("\n------ rp2350 start ------\n");
@@ -1045,7 +1050,7 @@ static bool cpm22_test_abort(void) {
 int z80_test_main(void) {
     z80_gpio_init();
     stdio_init_all();
-    // cpm22_wait_key();
+    cdc_wait_connected();
     printf("\n------ rp2350 start ------\nCP/M Step 6-5: Dual-core FDC service test\nTest mode: 22\n");
     atomic_init(&cpm22_ready, false);
     atomic_init(&cpm22_start, false);
@@ -1452,12 +1457,15 @@ static bool cpm23_prepare(void) {
 int z80_test_main(void) {
     z80_gpio_init();
     stdio_init_all();
+    cdc_wait_connected();
+#if 0
     while (!tud_cdc_n_available(0)) {
         tud_task();
         tight_loop_contents();
     }
     uint8_t ch;
     tud_cdc_n_read(0, &ch, 1);
+#endif
     printf("\n------ rp2350 start ------\nCP/M Step 6-6: Real Z80 FDC READ test\nTest mode: 23\n");
     z80_pio_init();
     z80_mem_init();
@@ -1691,12 +1699,15 @@ static uint8_t m24_pattern(unsigned i) { return (uint8_t)(0x35u + 0x3du * i); }
 int z80_test_main(void) {
     z80_gpio_init();
     stdio_init_all();
+    cdc_wait_connected();
+#if 0
     while (!tud_cdc_n_available(0)) {
         tud_task();
         tight_loop_contents();
     }
     uint8_t ch;
     tud_cdc_n_read(0, &ch, 1);
+#endif
     printf("\nMODE24: Real Z80 WRITE / READback\n");
     z80_pio_init();
     z80_mem_init();
@@ -2036,12 +2047,15 @@ int z80_test_main(void) {
     //
     // Wait until USB CDC is connected and ready to transmit.
     //
+    cdc_wait_connected();
+#if 0
     while (!tud_cdc_n_connected(0) ||
            tud_cdc_n_write_available(0) == 0u) {
 
         tud_task();
         tight_loop_contents();
     }
+#endif
     printf("\n---- rp2350b start -----");
     printf("\nCP/M Step 6-8: MODE25 sequential READ\n");
     z80_pio_init();
@@ -2310,5 +2324,1122 @@ int z80_test_main(void) {
 }
 
 #endif // MODE 26
+//
+// MODE 27:
+// CP/M Step 7-5-2: Flash ownership test.
+//
+// Core0 only.
+// Keep Z80 in RESET.
+// Do not launch Core1.
+//
+// No destructive flash operation is permitted.
+//
+
+#if Z80_TEST_8_3_MODE == 27
+
+#define M27_TIMEOUT_US       1000000u
+#define M27_REPEAT_COUNT     100u
+
+#define M27_DRIVE            0
+#define M27_LBA              0u
+#define M27_DMA_ADDRESS      0x4000u
+#define M27_FLOPPY_SIZE      128u
+
+#define M27_RAW_ADDRESS \
+    (FLASH_SIZE - DRIVE_A_SIZE - DRIVE_B_SIZE)
+
+//
+// Test buffers.
+//
+
+static uint8_t m27_reference[M27_FLOPPY_SIZE];
+static uint8_t m27_sector[M27_FLOPPY_SIZE];
+static uint8_t m27_raw[SECTOR_SIZE];
+static uint8_t m27_dma_before[M27_FLOPPY_SIZE];
+
+static unsigned int m27_checks;
+static unsigned int m27_errors;
+
+//
+// Common check.
+//
+
+static bool m27_check(const char *label, bool ok)
+{
+    ++m27_checks;
+
+    if (!ok)
+        ++m27_errors;
+
+    printf("   %s: %s\n",
+           label,
+           ok ? "PASS" : "FAIL");
+
+    return ok;
+}
+
+//
+// Group result.
+//
+
+static bool m27_group_result(bool ok)
+{
+    printf("   %s\n\n", ok ? "PASS" : "FAIL");
+
+    return ok;
+}
+
+//
+// USB polling only.
+//
+// Used when no flash operation is permitted.
+//
+
+static void m27_usb_poll(void)
+{
+    tud_task();
+    tight_loop_contents();
+}
+
+//
+// Normal service polling.
+//
+// Never call this function after an unexpected
+// acceptance of a destructive request.
+//
+
+static void m27_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+
+    tight_loop_contents();
+}
+
+//
+// Timeout check.
+//
+
+static bool m27_timeout(uint32_t start)
+{
+    return (uint32_t)(time_us_32() - start)
+           >= M27_TIMEOUT_US;
+}
+
+//
+// Check completely idle state.
+//
+
+static bool m27_all_idle(void)
+{
+    return flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
+}
+
+//
+// Wait for floppy completion.
+//
+// Used only for permitted READ operations.
+//
+
+static bool m27_wait_floppy(void)
+{
+    uint32_t start = time_us_32();
+
+    while (!pt_floppy_is_done() ||
+           !pt_floppy_issue_ready()) {
+
+        if (m27_timeout(start))
+            return false;
+
+        m27_poll();
+    }
+
+    return pt_floppy_error_code()
+           == PT_FLOPPY_RESULT_OK;
+}
+
+//
+// Wait for lower flash completion.
+//
+// Used only for permitted RAW READ operations.
+//
+
+static bool m27_wait_flash(void)
+{
+    uint32_t start = time_us_32();
+
+    while (!pt_is_done() ||
+           !pt_issue_ready()) {
+
+        if (m27_timeout(start))
+            return false;
+
+        m27_poll();
+    }
+
+    return pt_error_code() == 0;
+}
+
+//
+// Acquire RAW ownership.
+//
+// Core0 only.
+// Same acquisition sequence as the future RAW service.
+//
+
+static bool m27_raw_acquire(void)
+{
+    if (!flp_service_is_idle())
+        return false;
+
+    if (!pt_issue_ready())
+        return false;
+
+    if (!flash_owner_try_acquire(FLASH_OWNER_RAW))
+        return false;
+
+    //
+    // Recheck after ownership acquisition.
+    //
+
+    if (!flp_service_is_idle() ||
+        !pt_issue_ready()) {
+
+        if (!flash_owner_release(FLASH_OWNER_RAW))
+            panic("MODE27: RAW rollback failed");
+
+        return false;
+    }
+
+    return true;
+}
+
+//
+// Release RAW ownership.
+//
+
+static bool m27_raw_release(void)
+{
+    if (!pt_issue_ready())
+        return false;
+
+    if (!flp_service_is_idle())
+        return false;
+
+    return flash_owner_release(FLASH_OWNER_RAW);
+}
+
+
+// ============================================================
+// A: Basic FLOPPY ownership.
+// ============================================================
+
+static bool m27_test_a(void)
+{
+    bool ok = true;
+
+    printf("A: Basic FLOPPY ownership\n");
+
+    ok &= m27_check(
+        "Initial owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+
+    ok &= m27_check(
+        "Acquire FLOPPY",
+        flash_owner_try_acquire(FLASH_OWNER_FLOPPY));
+
+    ok &= m27_check(
+        "Owner FLOPPY",
+        flash_owner_get() == FLASH_OWNER_FLOPPY);
+
+    ok &= m27_check(
+        "Duplicate acquire rejection",
+        !flash_owner_try_acquire(FLASH_OWNER_FLOPPY));
+
+    ok &= m27_check(
+        "RAW acquire rejection",
+        !flash_owner_try_acquire(FLASH_OWNER_RAW));
+
+    ok &= m27_check(
+        "Wrong owner release rejection",
+        !flash_owner_release(FLASH_OWNER_RAW));
+
+    ok &= m27_check(
+        "Owner retained",
+        flash_owner_get() == FLASH_OWNER_FLOPPY);
+
+    ok &= m27_check(
+        "Release FLOPPY",
+        flash_owner_release(FLASH_OWNER_FLOPPY));
+
+    ok &= m27_check(
+        "Owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+
+    ok &= m27_check(
+        "Duplicate release rejection",
+        !flash_owner_release(FLASH_OWNER_FLOPPY));
+
+    return m27_group_result(ok);
+}
+
+
+// ============================================================
+// B: Basic RAW ownership.
+// ============================================================
+
+static bool m27_test_b(void)
+{
+    bool ok = true;
+
+    printf("B: Basic RAW ownership\n");
+
+    ok &= m27_check(
+        "Acquire RAW",
+        m27_raw_acquire());
+
+    ok &= m27_check(
+        "Owner RAW",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    ok &= m27_check(
+        "Duplicate acquire rejection",
+        !flash_owner_try_acquire(FLASH_OWNER_RAW));
+
+    ok &= m27_check(
+        "FLOPPY acquire rejection",
+        !flash_owner_try_acquire(FLASH_OWNER_FLOPPY));
+
+    ok &= m27_check(
+        "Wrong owner release rejection",
+        !flash_owner_release(FLASH_OWNER_FLOPPY));
+
+    ok &= m27_check(
+        "Owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    ok &= m27_check(
+        "Release RAW",
+        m27_raw_release());
+
+    ok &= m27_check(
+        "Acquire NONE rejection",
+        !flash_owner_try_acquire(FLASH_OWNER_NONE));
+
+    ok &= m27_check(
+        "Release NONE rejection",
+        !flash_owner_release(FLASH_OWNER_NONE));
+
+    ok &= m27_check(
+        "All idle",
+        m27_all_idle());
+
+    return m27_group_result(ok);
+}
+
+
+// ============================================================
+// C: Real floppy READ ownership.
+// ============================================================
+
+static bool m27_test_c(void)
+{
+    bool ok = true;
+
+    printf("C: Real floppy READ ownership\n");
+
+    memset(m27_reference, 0xA5, sizeof(m27_reference));
+
+    if (!m27_check(
+            "Issue READ",
+            pt_issue_floppy_read(
+                M27_DRIVE,
+                M27_LBA,
+                m27_reference))) {
+
+        return m27_group_result(false);
+    }
+
+    ok &= m27_check(
+        "Owner FLOPPY",
+        flash_owner_get() == FLASH_OWNER_FLOPPY);
+
+    ok &= m27_check(
+        "Floppy busy",
+        !pt_floppy_issue_ready());
+
+    ok &= m27_check(
+        "RAW acquire rejection",
+        !m27_raw_acquire());
+
+    //
+    // Test ownership primitive independently
+    // of the service idle check.
+    //
+
+    ok &= m27_check(
+        "Direct RAW acquire rejection",
+        !flash_owner_try_acquire(FLASH_OWNER_RAW));
+
+    if (!ok)
+        return m27_group_result(false);
+
+    //
+    // Start actual lower-layer READ.
+    //
+
+    m27_poll();
+
+    ok &= m27_check(
+        "Owner FLOPPY during execution",
+        flash_owner_get() == FLASH_OWNER_FLOPPY);
+
+    ok &= m27_check(
+        "RAW acquire rejection during execution",
+        !m27_raw_acquire());
+
+    if (!ok)
+        return m27_group_result(false);
+
+    if (!m27_check(
+            "READ completion",
+            m27_wait_floppy())) {
+
+        return m27_group_result(false);
+    }
+
+    ok &= m27_check(
+        "Owner NONE after completion",
+        flash_owner_get() == FLASH_OWNER_NONE);
+
+    ok &= m27_check(
+        "All idle",
+        m27_all_idle());
+
+    return m27_group_result(ok);
+}
+
+
+// ============================================================
+// D: Direct floppy API rejection during RAW ownership.
+// ============================================================
+
+static bool m27_test_d(void)
+{
+    bool ok = true;
+
+    printf("D: Direct floppy API rejection\n");
+
+    if (!m27_check(
+            "Acquire RAW",
+            m27_raw_acquire())) {
+
+        return m27_group_result(false);
+    }
+
+    memset(m27_sector, 0x5A, sizeof(m27_sector));
+
+    //
+    // READ must be rejected.
+    //
+
+    if (!m27_check(
+            "READ rejected",
+            !pt_issue_floppy_read(
+                M27_DRIVE,
+                M27_LBA,
+                m27_sector))) {
+
+        return m27_group_result(false);
+    }
+
+    //
+    // WRITE must be rejected.
+    //
+    // SAFETY:
+    // If unexpectedly accepted, stop immediately.
+    // Never poll the floppy or flash layer.
+    //
+
+    if (!m27_check(
+            "WRITE rejected",
+            !pt_issue_floppy_write(
+                M27_DRIVE,
+                M27_LBA,
+                m27_sector))) {
+
+        return m27_group_result(false);
+    }
+
+    ok &= m27_check(
+        "Floppy idle",
+        pt_floppy_issue_ready());
+
+    ok &= m27_check(
+        "Lower flash idle",
+        pt_issue_ready());
+
+    ok &= m27_check(
+        "Owner RAW retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    bool buffer_ok = true;
+
+    for (unsigned int i = 0;
+         i < sizeof(m27_sector);
+         ++i) {
+
+        if (m27_sector[i] != 0x5Au) {
+            buffer_ok = false;
+            break;
+        }
+    }
+
+    ok &= m27_check(
+        "Buffer retention",
+        buffer_ok);
+
+    if (!ok)
+        return m27_group_result(false);
+
+    ok &= m27_check(
+        "Release RAW",
+        m27_raw_release());
+
+    ok &= m27_check(
+        "All idle",
+        m27_all_idle());
+
+    return m27_group_result(ok);
+}
+
+
+// ============================================================
+// E: Shared floppy service rejection.
+// ============================================================
+
+//
+// Emulate a Core1 floppy request.
+//
+// IMPORTANT:
+// Poll flp_service only.
+// Do not poll pt_qmi_floppy or pt_qmi_flash.
+//
+// Even if the ownership guard is defective,
+// no physical WRITE operation may be executed.
+//
+
+static bool m27_rejected_shared_request(uint8_t command)
+{
+    bool ok = true;
+
+    if (!m27_check(
+            "Initial service idle",
+            flp_service_is_idle())) {
+
+        return false;
+    }
+
+    //
+    // Prepare DMA retention pattern.
+    //
+
+    for (unsigned int i = 0;
+         i < M27_FLOPPY_SIZE;
+         ++i) {
+
+        m27_dma_before[i] =
+            (uint8_t)(i ^ 0xA5u);
+    }
+
+    memcpy(
+        &mem[M27_DMA_ADDRESS],
+        m27_dma_before,
+        M27_FLOPPY_SIZE);
+
+    //
+    // Publish a valid floppy request.
+    //
+
+    IO_VOLATILE(FLP_COMMAND)   = command;
+    IO_VOLATILE(FLP_DRIVE_NO)  = M27_DRIVE;
+    IO_VOLATILE(FLP_HEAD_NO)   = 0u;
+    IO_VOLATILE(FLP_TRACK_NO)  = 0u;
+    IO_VOLATILE(FLP_SECTOR_NO) = 1u;
+
+    IO_VOLATILE(FLP_BUFFER_L) =
+        (uint8_t)(M27_DMA_ADDRESS & 0xFFu);
+
+    IO_VOLATILE(FLP_BUFFER_H) =
+        (uint8_t)(M27_DMA_ADDRESS >> 8);
+
+    __dmb();
+
+    IO_VOLATILE(FLP_TRIGGER) = 1u;
+
+    //
+    // Wait for RESULT.
+    //
+
+    uint32_t start = time_us_32();
+
+    while (IO_VOLATILE(FLP_RESULT) == 0u) {
+
+        //
+        // SAFETY:
+        // Poll shared service only.
+        //
+
+        flp_service_poll();
+
+        //
+        // Unexpected lower-layer request:
+        // Stop without executing it.
+        //
+
+        if (!pt_floppy_issue_ready() ||
+            !pt_issue_ready()) {
+
+            m27_check(
+                "No lower-layer request",
+                false);
+
+            return false;
+        }
+
+        if (m27_timeout(start)) {
+
+            m27_check("RESULT timeout", false);
+
+            return false;
+        }
+
+        m27_usb_poll();
+    }
+
+    __dmb();
+
+    ok &= m27_check(
+        "ACK",
+        IO_VOLATILE(FLP_ACK) == 1u);
+
+    ok &= m27_check(
+        "TRIGGER retained",
+        IO_VOLATILE(FLP_TRIGGER) == 1u);
+
+    printf("   ERROR=%u\n",
+           (unsigned int)IO_VOLATILE(FLP_ERROR));
+
+    ok &= m27_check(
+        "BUSY error",
+        IO_VOLATILE(FLP_ERROR) == FLP_ERR_BUSY);
+
+    ok &= m27_check(
+        "DMA retention",
+        memcmp(
+            &mem[M27_DMA_ADDRESS],
+            m27_dma_before,
+            M27_FLOPPY_SIZE) == 0);
+
+    ok &= m27_check(
+        "No lower-layer request",
+        pt_floppy_issue_ready() &&
+        pt_issue_ready());
+
+    ok &= m27_check(
+        "Owner RAW retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    if (!ok)
+        return false;
+
+    //
+    // Emulate Core1 consuming RESULT.
+    //
+
+    __dmb();
+
+    IO_VOLATILE(FLP_RESULT) = 0u;
+
+    //
+    // Wait for normal handshake retirement.
+    //
+
+    start = time_us_32();
+
+    while (IO_VOLATILE(FLP_TRIGGER) != 0u) {
+
+        flp_service_poll();
+
+        if (!pt_floppy_issue_ready() ||
+            !pt_issue_ready()) {
+
+            m27_check(
+                "Unexpected lower-layer request",
+                false);
+
+            return false;
+        }
+
+        if (m27_timeout(start)) {
+
+            m27_check("RELEASE timeout", false);
+
+            return false;
+        }
+
+        m27_usb_poll();
+    }
+
+    __dmb();
+
+    ok &= m27_check(
+        "ACK cleared",
+        IO_VOLATILE(FLP_ACK) == 0u);
+
+    ok &= m27_check(
+        "RESULT cleared",
+        IO_VOLATILE(FLP_RESULT) == 0u);
+
+    ok &= m27_check(
+        "Service idle",
+        flp_service_is_idle());
+
+    ok &= m27_check(
+        "Owner RAW retained after RELEASE",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    return ok;
+}
+
+static bool m27_test_e(void)
+{
+    bool ok = true;
+
+    printf("E: Shared floppy service rejection\n");
+
+    if (!m27_check(
+            "Acquire RAW",
+            m27_raw_acquire())) {
+
+        return m27_group_result(false);
+    }
+
+    printf("   E-1: Shared READ request\n");
+
+    if (!m27_rejected_shared_request(FLP_CMD_READ))
+        return m27_group_result(false);
+
+    printf("   E-2: Shared WRITE request\n");
+
+    if (!m27_rejected_shared_request(FLP_CMD_WRITE))
+        return m27_group_result(false);
+
+    ok &= m27_check(
+        "Release RAW",
+        m27_raw_release());
+
+    ok &= m27_check(
+        "All idle",
+        m27_all_idle());
+
+    return m27_group_result(ok);
+}
+
+
+// ============================================================
+// F: RAW lower-layer READ.
+// ============================================================
+
+static bool m27_test_f(void)
+{
+    bool ok = true;
+
+    printf("F: RAW lower-layer READ\n");
+
+    if (!m27_check(
+            "Acquire RAW",
+            m27_raw_acquire())) {
+
+        return m27_group_result(false);
+    }
+
+    memset(m27_raw, 0xCC, sizeof(m27_raw));
+
+    printf("   Address=%08" PRIX32 "\n",
+           (uint32_t)M27_RAW_ADDRESS);
+
+    printf("   Length=%u\n",
+           (unsigned int)sizeof(m27_raw));
+
+    if (!m27_check(
+            "Issue lower READ",
+            pt_issue_read(
+                M27_RAW_ADDRESS,
+                m27_raw,
+                sizeof(m27_raw)))) {
+
+        return m27_group_result(false);
+    }
+
+    ok &= m27_check(
+        "Lower flash busy",
+        !pt_issue_ready());
+
+    ok &= m27_check(
+        "Owner RAW",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    //
+    // Release must be rejected while flash is busy.
+    //
+
+    ok &= m27_check(
+        "Release while busy rejected",
+        !m27_raw_release());
+
+    ok &= m27_check(
+        "Owner RAW retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    if (!ok)
+        return m27_group_result(false);
+
+    uint32_t start = time_us_32();
+
+    if (!m27_check(
+            "Lower READ completion",
+            m27_wait_flash())) {
+
+        return m27_group_result(false);
+    }
+
+    printf("   READ elapsed=%" PRIu32 " us\n",
+           (uint32_t)(time_us_32() - start));
+
+    ok &= m27_check(
+        "Owner RAW retained after READ",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    //
+    // Compare RAW data with reference floppy READ.
+    //
+
+    ok &= m27_check(
+        "RAW/floppy data comparison",
+        memcmp(
+            m27_raw,
+            m27_reference,
+            M27_FLOPPY_SIZE) == 0);
+
+    ok &= m27_check(
+        "Lower flash idle",
+        pt_issue_ready());
+
+    if (!ok)
+        return m27_group_result(false);
+
+    ok &= m27_check(
+        "Release RAW",
+        m27_raw_release());
+
+    ok &= m27_check(
+        "All idle",
+        m27_all_idle());
+
+    return m27_group_result(ok);
+}
+
+
+// ============================================================
+// G: Floppy recovery after RAW release.
+// ============================================================
+
+static bool m27_test_g(void)
+{
+    bool ok = true;
+
+    printf("G: Floppy recovery\n");
+
+    memset(m27_sector, 0xCC, sizeof(m27_sector));
+
+    if (!m27_check(
+            "Issue floppy READ",
+            pt_issue_floppy_read(
+                M27_DRIVE,
+                M27_LBA,
+                m27_sector))) {
+
+        return m27_group_result(false);
+    }
+
+    ok &= m27_check(
+        "Owner FLOPPY",
+        flash_owner_get() == FLASH_OWNER_FLOPPY);
+
+    if (!ok)
+        return m27_group_result(false);
+
+    if (!m27_check(
+            "READ completion",
+            m27_wait_floppy())) {
+
+        return m27_group_result(false);
+    }
+
+    ok &= m27_check(
+        "Data comparison",
+        memcmp(
+            m27_sector,
+            m27_reference,
+            M27_FLOPPY_SIZE) == 0);
+
+    ok &= m27_check(
+        "All idle",
+        m27_all_idle());
+
+    return m27_group_result(ok);
+}
+
+
+// ============================================================
+// H: Repeated ownership acquisition and release.
+// ============================================================
+
+static bool m27_test_h(void)
+{
+    bool ok = true;
+
+    unsigned int completed = 0;
+
+    printf("H: Repeated ownership test\n");
+
+    uint32_t start = time_us_32();
+
+    for (unsigned int i = 0;
+         i < M27_REPEAT_COUNT;
+         ++i) {
+
+        //
+        // NONE -> FLOPPY -> NONE
+        //
+
+        if (!flash_owner_try_acquire(
+                FLASH_OWNER_FLOPPY) ||
+
+            flash_owner_get() != FLASH_OWNER_FLOPPY ||
+
+            flash_owner_try_acquire(
+                FLASH_OWNER_RAW) ||
+
+            !flash_owner_release(
+                FLASH_OWNER_FLOPPY) ||
+
+            flash_owner_get() != FLASH_OWNER_NONE) {
+
+            ok = false;
+            break;
+        }
+
+        //
+        // NONE -> RAW -> NONE
+        //
+
+        if (!m27_raw_acquire() ||
+
+            flash_owner_get() != FLASH_OWNER_RAW ||
+
+            flash_owner_try_acquire(
+                FLASH_OWNER_FLOPPY) ||
+
+            !m27_raw_release() ||
+
+            !m27_all_idle()) {
+
+            ok = false;
+            break;
+        }
+
+        ++completed;
+
+        m27_usb_poll();
+    }
+
+    printf("   Repeat=%u/%u\n",
+           completed,
+           M27_REPEAT_COUNT);
+
+    printf("   Elapsed=%" PRIu32 " us\n",
+           (uint32_t)(time_us_32() - start));
+
+    ok &= m27_check(
+        "Repeated ownership",
+        completed == M27_REPEAT_COUNT);
+
+    ok &= m27_check(
+        "All idle",
+        m27_all_idle());
+
+    return m27_group_result(ok);
+}
+
+
+// ============================================================
+// MODE 27 main.
+// ============================================================
+
+int z80_test_main(void)
+{
+    //
+    // Initialize GPIO.
+    // Keep Z80 in RESET.
+    //
+
+    z80_gpio_init();
+
+    //
+    // Initialize USB CDC.
+    //
+
+    stdio_init_all();
+
+    cdc_wait_connected();
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 7-5-2: Flash ownership test\n");
+    printf("Test mode: 27\n\n");
+
+    //
+    // Initialize PIO, memory and shared registers.
+    //
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    //
+    // Initialize test counters.
+    //
+
+    m27_checks = 0;
+    m27_errors = 0;
+
+    //
+    // Initialization checks.
+    //
+
+    bool ok = true;
+
+    atomic_int atomic_probe = 0;
+
+    ok &= m27_check(
+        "Atomic lock-free",
+        atomic_is_lock_free(&atomic_probe));
+
+    ok &= m27_check(
+        "Initial owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+
+    if (ok) {
+
+        qmi_init();
+
+        ok = m27_check(
+            "Floppy service initialization",
+            flp_service_init());
+    }
+
+    if (ok) {
+
+        ok &= m27_check(
+            "Floppy geometry",
+            sector_size[0] == M27_FLOPPY_SIZE &&
+            sector_size[1] == M27_FLOPPY_SIZE &&
+            drive_size[0] ==
+                DRIVE_A_SIZE / M27_FLOPPY_SIZE &&
+            drive_size[1] ==
+                DRIVE_B_SIZE / M27_FLOPPY_SIZE);
+
+        ok &= m27_check(
+            "Initial service idle",
+            m27_all_idle());
+    }
+
+    printf("\n");
+
+    //
+    // Do not launch Core1.
+    // Stop on the first failed test group.
+    //
+
+    if (ok) ok = m27_test_a();
+    if (ok) ok = m27_test_b();
+    if (ok) ok = m27_test_c();
+    if (ok) ok = m27_test_d();
+    if (ok) ok = m27_test_e();
+    if (ok) ok = m27_test_f();
+    if (ok) ok = m27_test_g();
+    if (ok) ok = m27_test_h();
+
+    if (ok) {
+
+        ok = m27_check(
+            "Final service idle",
+            m27_all_idle());
+    }
+
+    //
+    // Final report.
+    //
+
+    printf("\n");
+    printf("Checks=%u errors=%u\n",
+           m27_checks,
+           m27_errors);
+
+    printf("Step 7-5-2: %s\n",
+           ok ? "ALL PASS" : "FAIL");
+
+    //
+    // SAFETY:
+    //
+    // Do not poll any flash/floppy service here.
+    //
+    // A failed test may have left an unexpected
+    // WRITE request pending.
+    //
+    // Keep USB alive for the final report.
+    // Recovery requires hardware reset.
+    //
+
+    while (true) {
+
+        m27_usb_poll();
+    }
+
+    return 0;
+}
+
+#endif // MODE 27
 
 #endif // MODE >= 19
