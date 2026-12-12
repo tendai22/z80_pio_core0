@@ -7,8 +7,10 @@
 // Communication with Core0 through io_shared[].
 //
 
+#include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdarg.h>
 
 #include "pico.h"
 #include "hardware/sync.h"
@@ -126,4 +128,66 @@ void __time_critical_func(vuart_write_data)(
     __dmb();
 
     IO_VOLATILE(PUTCH_TRIGGER) = 1u;
+}
+
+//
+// Formatted output through virtual USART.
+//
+// Core1 only.
+// Blocking, non-reentrant.
+// Maximum output length: 255 bytes per call.
+//
+// Do not call during Z80 bus service.
+//
+
+#define VUPRINTF_BUFFER_SIZE 256u
+
+int vuprintf(const char *format, ...) {
+
+    static char buffer[VUPRINTF_BUFFER_SIZE];
+
+    va_list args;
+
+    va_start(args, format);
+
+    int length = vsnprintf(
+        buffer,
+        sizeof(buffer),
+        format,
+        args);
+
+    va_end(args);
+
+    //
+    // Formatting error.
+    //
+
+    if (length < 0) {
+        return length;
+    }
+
+    //
+    // Limit output to the actual stored length.
+    //
+
+    int count = length;
+
+    if (count >= (int)sizeof(buffer)) {
+        count = (int)sizeof(buffer) - 1;
+    }
+
+    //
+    // Transmit through virtual USART.
+    //
+
+    for (int i = 0; i < count; ++i) {
+
+        while ((vuart_read_status() & USART_TXRDY) == 0u) {
+            tight_loop_contents();
+        }
+
+        vuart_write_data((uint8_t)buffer[i]);
+    }
+
+    return length;
 }

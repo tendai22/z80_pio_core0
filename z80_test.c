@@ -1384,7 +1384,7 @@ int z80_test_main(void) {
     //
     // Wait for CDC connection.
     //
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf("Test 5: Memory read/write test\n");
@@ -1491,7 +1491,7 @@ int z80_test_main(void) {
 
     stdio_init_all();
 
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf(TEST_8_7_NAME ": " TEST_8_7_ERROR " safe stop\n");
@@ -1742,7 +1742,7 @@ int z80_test_main(void) {
 
     stdio_init_all();
 
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
 
@@ -2400,7 +2400,7 @@ int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 2-5: 64KiB memory test\n");
@@ -2715,7 +2715,7 @@ int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 2-6: I/O address decode test\n");
@@ -3326,7 +3326,7 @@ int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
 
@@ -3679,7 +3679,7 @@ int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 3-2: Basic I/O service test\n");
@@ -4415,7 +4415,7 @@ int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 3-3: Virtual USART unit test\n");
@@ -5120,7 +5120,7 @@ int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 3-4: Virtual FDC unit test\n");
@@ -6172,7 +6172,7 @@ int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 3-5: Integrated I/O unit test\n");
@@ -11933,7 +11933,7 @@ int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
 
@@ -12174,7 +12174,7 @@ int z80_test_main(void) {
     //
     // Wait for CDC connection.
     //
-    sleep_ms(1000);
+    cdc_wait_connected();
 
     printf("\n------ rp2350 start ------\n");
 

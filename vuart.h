@@ -23,5 +23,12 @@ uint8_t vuart_read_status(void);
 uint8_t vuart_read_data(void);
 
 void vuart_write_data(uint8_t data);
+//
+// Formatted output through virtual USART.
+//
+// Core1 only.
+// Blocking, non-reentrant.
+//
+int vuprintf(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 #endif // VUART_H

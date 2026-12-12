@@ -24,12 +24,12 @@
 // 18: CP/M Step 3-6: Dual-core virtual USART test
 // 19: CP/M Step 4: Z80 CDC console test
 
-#define Z80_TEST_8_3_MODE 25
+#define Z80_TEST_8_3_MODE 26
 #define TEST_8_8_SUBTEST 1
 
 #define CPM18_FAULT_CASE 0
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 25
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 26
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 //
@@ -40,6 +40,16 @@
 #else
 #define Z80_USE_REAL_FDC 0
 #endif
+
+//
+// Select boot monitor.
+//
+#if Z80_TEST_8_3_MODE >= 26
+#define Z80_USE_BOOT_MONITOR 1
+#else
+#define Z80_USE_BOOT_MONITOR 0
+#endif
+
 //
 // MODE 18 fault injection test selection.
 //

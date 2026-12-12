@@ -704,7 +704,7 @@ int main(void) {
     // Standard I/O
     //
     stdio_init_all();
-    sleep_ms(1000);
+    cdc_wait_connected();
     printf("\n");
     printf("Z80 RP2350A project\n");
     printf("STEP 1: GPIO / PIO initialization test\n");

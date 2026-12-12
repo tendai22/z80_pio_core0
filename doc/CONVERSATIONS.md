@@ -941,7 +941,7 @@ int main(void)
 
     stdio_init_all();
 
-    sleep_ms(1000);
+    cdc_wait_connected();   // sleep_ms(1000)は CDCスタックに回らないので避ける
 
     printf("\n");
     printf("Z80 CLK generator test\n");
@@ -4918,7 +4918,7 @@ int main(void)
 
     stdio_init_all();
 
-    sleep_ms(1000);
+    cdc_wait_connected();   // sleep_ms(1000); はCDCに回らないので避ける
 
     printf("\n");
     printf("Z80 RP2350A project\n");

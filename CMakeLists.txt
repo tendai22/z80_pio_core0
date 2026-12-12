@@ -77,6 +77,7 @@ target_sources(z80_pio_core0 PRIVATE
     vuart.c
     cdc_console.c
     flp_service.c
+    boot_monitor.c
 )
 
 #

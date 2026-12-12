@@ -147,3 +147,16 @@ void cdc_receive_poll(void) {
 
     IO_VOLATILE(GETCH_RXREADY) = 1u;
 }
+
+//
+// Wait for USB CDC connection.
+//
+// Core0 only.
+// No timeout.
+//
+void cdc_wait_connected(void) {
+    while (!tud_cdc_n_connected(0)) {
+        tud_task();
+        tight_loop_contents();
+    }
+}

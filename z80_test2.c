@@ -23,16 +23,16 @@
 #include "z80_pio_internal.h"
 #include "z80_test_code.h"
 
+#include "cdc_console.h"
 #include "cpm_io.h"
 #include "flp_protocol.h"
+#include "flp_service.h"
 #include "io_shared.h"
-#include "vuart.h"
-#include "z80_test.h"
-#include "cdc_console.h"
-#include "qmi_flash.h"
 #include "pt_qmi.h"
 #include "pt_qmi_floppy.h"
-#include "flp_service.h"
+#include "qmi_flash.h"
+#include "vuart.h"
+#include "z80_test.h"
 
 #if Z80_TEST_8_3_MODE >= 19
 
@@ -104,8 +104,8 @@ int z80_test_main(void) {
 #endif // MODE 19
 #if Z80_TEST_8_3_MODE == 20
 
-#define CPM20_SECTOR_SIZE  128u
-#define CPM20_TIMEOUT_US   1000000u
+#define CPM20_SECTOR_SIZE 128u
+#define CPM20_TIMEOUT_US 1000000u
 
 static uint8_t read_buffer1[CPM20_SECTOR_SIZE];
 static uint8_t read_buffer2[CPM20_SECTOR_SIZE];
@@ -179,8 +179,7 @@ static bool cpm20_check_jedec(void) {
 // Read one logical sector.
 //
 static bool cpm20_read_sector(
-    int drive, uint32_t lba, uint8_t *buffer)
-{
+    int drive, uint32_t lba, uint8_t *buffer) {
     if (!pt_floppy_issue_ready()) {
         printf("Floppy not ready\n");
         return false;
@@ -198,8 +197,7 @@ static bool cpm20_read_sector(
 
         cpm20_poll();
 
-        if ((uint32_t)(time_us_32() - start)
-                >= CPM20_TIMEOUT_US) {
+        if ((uint32_t)(time_us_32() - start) >= CPM20_TIMEOUT_US) {
             // Do not issue another request.
             return false;
         }
@@ -253,9 +251,9 @@ static bool cpm20_test_drive(int drive) {
         return false;
 
     bool ok = memcmp(
-        read_buffer1,
-        read_buffer2,
-        CPM20_SECTOR_SIZE) == 0;
+                  read_buffer1,
+                  read_buffer2,
+                  CPM20_SECTOR_SIZE) == 0;
 
     cpm20_dump(read_buffer1);
 
@@ -275,7 +273,7 @@ int z80_test_main(void) {
     stdio_init_all();
 
     // Wait for terminal connection and key input.
-    cpm20_wait_key();
+    // cpm20_wait_key();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 6-3: Core0 floppy READ test\n");
@@ -325,9 +323,9 @@ int z80_test_main(void) {
 #endif // MODE 20
 #if Z80_TEST_8_3_MODE == 21
 
-#define CPM21_SECTOR_SIZE  128u
-#define CPM21_TIMEOUT_US   1000000u
-#define CPM21_MEMORY_SIZE  65536u
+#define CPM21_SECTOR_SIZE 128u
+#define CPM21_TIMEOUT_US 1000000u
+#define CPM21_MEMORY_SIZE 65536u
 
 static uint8_t expected[CPM21_SECTOR_SIZE];
 
@@ -373,8 +371,7 @@ static void cpm21_wait_key(void) {
 //
 static bool cpm21_timeout(uint32_t start) {
 
-    return (uint32_t)(time_us_32() - start)
-           >= CPM21_TIMEOUT_US;
+    return (uint32_t)(time_us_32() - start) >= CPM21_TIMEOUT_US;
 }
 
 //
@@ -384,8 +381,7 @@ static bool cpm21_timeout(uint32_t start) {
 //
 static bool cpm21_read_reference(
     uint8_t drive,
-    uint32_t lba)
-{
+    uint32_t lba) {
     if (!flp_service_is_idle())
         return false;
 
@@ -404,8 +400,7 @@ static bool cpm21_read_reference(
             return false;
     }
 
-    return pt_floppy_error_code()
-           == PT_FLOPPY_RESULT_OK;
+    return pt_floppy_error_code() == PT_FLOPPY_RESULT_OK;
 }
 
 //
@@ -417,12 +412,11 @@ static void cpm21_issue_read(
     uint8_t drive,
     uint8_t track,
     uint8_t sector,
-    uint16_t dma)
-{
-    IO_VOLATILE(FLP_COMMAND)   = FLP_CMD_READ;
-    IO_VOLATILE(FLP_DRIVE_NO)  = drive;
-    IO_VOLATILE(FLP_HEAD_NO)   = 0u;
-    IO_VOLATILE(FLP_TRACK_NO)  = track;
+    uint16_t dma) {
+    IO_VOLATILE(FLP_COMMAND) = FLP_CMD_READ;
+    IO_VOLATILE(FLP_DRIVE_NO) = drive;
+    IO_VOLATILE(FLP_HEAD_NO) = 0u;
+    IO_VOLATILE(FLP_TRACK_NO) = track;
     IO_VOLATILE(FLP_SECTOR_NO) = sector;
 
     IO_VOLATILE(FLP_BUFFER_L) =
@@ -446,8 +440,7 @@ static bool cpm21_test_read(
     uint8_t drive,
     uint8_t track,
     uint8_t sector,
-    uint16_t dma)
-{
+    uint16_t dma) {
     uint32_t lba =
         (uint32_t)track * 26u +
         (uint32_t)sector - 1u;
@@ -626,7 +619,8 @@ static bool cpm21_test_read(
     printf("   ERROR=%u: %s\n",
            error,
            error == FLP_ERR_OK
-               ? "PASS" : "FAIL");
+               ? "PASS"
+               : "FAIL");
 
     printf("   DMA data: %s\n",
            data_ok ? "PASS" : "FAIL");
@@ -669,7 +663,7 @@ int z80_test_main(void) {
 
     stdio_init_all();
 
-    cpm21_wait_key();
+    // cpm21_wait_key();
 
     printf("\n------ rp2350 start ------\n");
     printf("CP/M Step 6-4: "
@@ -744,11 +738,11 @@ int z80_test_main(void) {
 
 #if Z80_TEST_8_3_MODE == 22
 
-#define CPM22_SECTOR_SIZE   128u
-#define CPM22_MEMORY_SIZE   65536u
-#define CPM22_TIMEOUT_US    1000000u
+#define CPM22_SECTOR_SIZE 128u
+#define CPM22_MEMORY_SIZE 65536u
+#define CPM22_TIMEOUT_US 1000000u
 
-#define CPM22_FDC_READ      0u
+#define CPM22_FDC_READ 0u
 
 //
 // Test request.
@@ -832,8 +826,7 @@ static void cpm22_wait_key(void) {
 
 static bool cpm22_timeout(uint32_t start) {
 
-    return (uint32_t)(time_us_32() - start)
-           >= CPM22_TIMEOUT_US;
+    return (uint32_t)(time_us_32() - start) >= CPM22_TIMEOUT_US;
 }
 
 // Core1: emulate Z80 I/O instructions.
@@ -874,20 +867,25 @@ static void cpm22_core1_entry(void) {
 }
 
 static bool cpm22_read_reference(uint8_t drive, uint32_t lba) {
-    if (!flp_service_is_idle()) return false;
-    if (!pt_issue_floppy_read(drive, lba, cpm22_expected)) return false;
+    if (!flp_service_is_idle())
+        return false;
+    if (!pt_issue_floppy_read(drive, lba, cpm22_expected))
+        return false;
     uint32_t start = time_us_32();
     while (!pt_floppy_is_done() || !pt_floppy_issue_ready()) {
         cpm22_poll();
-        if (cpm22_timeout(start)) return false;
+        if (cpm22_timeout(start))
+            return false;
     }
     return pt_floppy_error_code() == PT_FLOPPY_RESULT_OK;
 }
 
 static bool cpm22_execute(uint8_t command, uint8_t drive,
                           uint8_t track, uint8_t sector, uint16_t dma) {
-    if (!flp_service_is_idle()) return false;
-    if (atomic_load_explicit(&cpm22_start, memory_order_acquire)) return false;
+    if (!flp_service_is_idle())
+        return false;
+    if (atomic_load_explicit(&cpm22_start, memory_order_acquire))
+        return false;
     cpm22_request = (cpm22_request_t){command, drive, track, sector, dma};
     atomic_store_explicit(&cpm22_done, false, memory_order_relaxed);
     atomic_store_explicit(&cpm22_start, true, memory_order_release);
@@ -912,28 +910,32 @@ static bool cpm22_test_read(char name, uint8_t drive, uint8_t track,
     uint32_t lba = (uint32_t)track * 26u + sector - 1u;
     uint32_t end = (uint32_t)dma + CPM22_SECTOR_SIZE;
     printf("\n%c: Drive %c T=%u S=%u LBA=%lu DMA=%04X\n",
-           name, 'A'+drive, track, sector, (unsigned long)lba, dma);
-    if (end > CPM22_MEMORY_SIZE) return false;
-    if (!cpm22_read_reference(drive, lba)) return false;
+           name, 'A' + drive, track, sector, (unsigned long)lba, dma);
+    if (end > CPM22_MEMORY_SIZE)
+        return false;
+    if (!cpm22_read_reference(drive, lba))
+        return false;
     printf("   Reference READ: PASS\n");
     memset(mem, 0xA5, CPM22_MEMORY_SIZE);
-    for (uint32_t i=0; i<CPM22_SECTOR_SIZE; ++i)
-        mem[(uint32_t)dma+i] = (uint8_t)~cpm22_expected[i];
-    if (!cpm22_execute(CPM22_FDC_READ, drive, track, sector, dma)) return false;
+    for (uint32_t i = 0; i < CPM22_SECTOR_SIZE; ++i)
+        mem[(uint32_t)dma + i] = (uint8_t)~cpm22_expected[i];
+    if (!cpm22_execute(CPM22_FDC_READ, drive, track, sector, dma))
+        return false;
     bool ok = true;
     ok &= cpm22_check("Core1 completion", true);
     ok &= cpm22_check("FDCST=00", cpm22_result.status == 0u);
     ok &= cpm22_check("FDCST retention", cpm22_result.status_again == cpm22_result.status);
     ok &= cpm22_check("ERROR=0", cpm22_result.error == FLP_ERR_OK);
-    ok &= cpm22_check("DMA data", memcmp(&mem[dma], cpm22_expected, CPM22_SECTOR_SIZE)==0);
-    uint32_t errors=0;
-    for (uint32_t i=0; i<CPM22_MEMORY_SIZE; ++i)
-        if ((i<dma || i>=end) && mem[i]!=0xA5u) ++errors;
-    printf("   Memory retention: %s (errors=%lu)\n", errors ? "FAIL":"PASS", (unsigned long)errors);
-    ok &= errors==0;
-    ok &= cpm22_check("RELEASE", IO_VOLATILE(FLP_TRIGGER)==0u && IO_VOLATILE(FLP_ACK)==0u && IO_VOLATILE(FLP_RESULT)==0u);
+    ok &= cpm22_check("DMA data", memcmp(&mem[dma], cpm22_expected, CPM22_SECTOR_SIZE) == 0);
+    uint32_t errors = 0;
+    for (uint32_t i = 0; i < CPM22_MEMORY_SIZE; ++i)
+        if ((i < dma || i >= end) && mem[i] != 0xA5u)
+            ++errors;
+    printf("   Memory retention: %s (errors=%lu)\n", errors ? "FAIL" : "PASS", (unsigned long)errors);
+    ok &= errors == 0;
+    ok &= cpm22_check("RELEASE", IO_VOLATILE(FLP_TRIGGER) == 0u && IO_VOLATILE(FLP_ACK) == 0u && IO_VOLATILE(FLP_RESULT) == 0u);
     ok &= cpm22_check("Service idle", flp_service_is_idle());
-    printf("   FDCOP elapsed=%lu us\n   %s\n", (unsigned long)cpm22_result.elapsed_us, ok?"PASS":"FAIL");
+    printf("   FDCOP elapsed=%lu us\n   %s\n", (unsigned long)cpm22_result.elapsed_us, ok ? "PASS" : "FAIL");
     return ok;
 }
 
@@ -943,21 +945,27 @@ static bool cpm22_test_invalid(char name, uint8_t command, uint8_t drive,
     printf("\n%c: Invalid parameter test\n   CMD=%02X D=%u T=%u S=%u DMA=%04X\n", name, command, drive, track, sector, dma);
     memset(mem, 0xA5, CPM22_MEMORY_SIZE);
     uint8_t before[11];
-    for (uint32_t i=0; i<11u; ++i) before[i]=IO_VOLATILE(FLP_TRIGGER+i);
-    if (!cpm22_execute(command, drive, track, sector, dma)) return false;
-    bool ok = cpm22_check("FDCST=01 (both reads)", cpm22_result.status==1u && cpm22_result.status_again==1u);
-    bool error_ok=cpm22_result.error==expected_error;
-    printf("   ERROR=%u expected=%u: %s\n", cpm22_result.error, expected_error, error_ok?"PASS":"FAIL");
+    for (uint32_t i = 0; i < 11u; ++i)
+        before[i] = IO_VOLATILE(FLP_TRIGGER + i);
+    if (!cpm22_execute(command, drive, track, sector, dma))
+        return false;
+    bool ok = cpm22_check("FDCST=01 (both reads)", cpm22_result.status == 1u && cpm22_result.status_again == 1u);
+    bool error_ok = cpm22_result.error == expected_error;
+    printf("   ERROR=%u expected=%u: %s\n", cpm22_result.error, expected_error, error_ok ? "PASS" : "FAIL");
     ok &= error_ok;
-    bool shared_ok=true;
-    for (uint32_t i=0; i<11u; ++i) if (before[i]!=IO_VOLATILE(FLP_TRIGGER+i)) shared_ok=false;
+    bool shared_ok = true;
+    for (uint32_t i = 0; i < 11u; ++i)
+        if (before[i] != IO_VOLATILE(FLP_TRIGGER + i))
+            shared_ok = false;
     ok &= cpm22_check("FDC shared retention", shared_ok);
-    uint32_t errors=0;
-    for (uint32_t i=0; i<CPM22_MEMORY_SIZE; ++i) if (mem[i]!=0xA5u) ++errors;
-    printf("   Memory retention: %s (errors=%lu)\n", errors?"FAIL":"PASS", (unsigned long)errors);
-    ok &= errors==0;
+    uint32_t errors = 0;
+    for (uint32_t i = 0; i < CPM22_MEMORY_SIZE; ++i)
+        if (mem[i] != 0xA5u)
+            ++errors;
+    printf("   Memory retention: %s (errors=%lu)\n", errors ? "FAIL" : "PASS", (unsigned long)errors);
+    ok &= errors == 0;
     ok &= cpm22_check("Service idle", flp_service_is_idle());
-    printf("   FDCOP elapsed=%lu us\n   %s\n", (unsigned long)cpm22_result.elapsed_us, ok?"PASS":"FAIL");
+    printf("   FDCOP elapsed=%lu us\n   %s\n", (unsigned long)cpm22_result.elapsed_us, ok ? "PASS" : "FAIL");
     return ok;
 }
 
@@ -965,18 +973,21 @@ static bool cpm22_test_invalid(char name, uint8_t command, uint8_t drive,
 static bool cpm22_test_abort(void) {
     const uint16_t dma = 0x4000u;
     printf("\nM: Emergency exit and outstanding READ recovery\n");
-    if (!cpm22_read_reference(0, 0)) return false;
+    if (!cpm22_read_reference(0, 0))
+        return false;
     memset(mem, 0xA5, CPM22_MEMORY_SIZE);
     for (uint32_t i = 0; i < CPM22_SECTOR_SIZE; ++i)
-        mem[dma+i] = (uint8_t)~cpm22_expected[i];
-    if (!flp_service_is_idle()) return false;
+        mem[dma + i] = (uint8_t)~cpm22_expected[i];
+    if (!flp_service_is_idle())
+        return false;
     cpm22_request = (cpm22_request_t){CPM22_FDC_READ, 0, 0, 1, dma};
     atomic_store_explicit(&cpm22_done, false, memory_order_relaxed);
     atomic_store_explicit(&cpm22_start, true, memory_order_release);
     uint32_t start = time_us_32();
     while (IO_VOLATILE(FLP_ACK) == 0u) {
         cpm22_poll();
-        if (cpm22_timeout(start)) return false;
+        if (cpm22_timeout(start))
+            return false;
     }
     __dmb();
     bool accepted = IO_VOLATILE(FLP_TRIGGER) == 1u &&
@@ -986,19 +997,22 @@ static bool cpm22_test_abort(void) {
     atomic_store_explicit(&z80_reset_request, true, memory_order_release);
     start = time_us_32();
     while (!atomic_load_explicit(&cpm22_done, memory_order_acquire)) {
-        if (cpm22_timeout(start)) return false;
+        if (cpm22_timeout(start))
+            return false;
         tight_loop_contents();
     }
     bool stopped = z80_get_state() == Z80_STATE_STOPPED;
     bool pending = IO_VOLATILE(FLP_TRIGGER) == 1u &&
                    IO_VOLATILE(FLP_ACK) == 1u &&
                    IO_VOLATILE(FLP_RESULT) == 0u;
-    if (!stopped) return false;
+    if (!stopped)
+        return false;
     // Resume lower layers, observe the outstanding RESULT before recovery.
     start = time_us_32();
     while (IO_VOLATILE(FLP_RESULT) == 0u) {
         cpm22_poll();
-        if (cpm22_timeout(start)) return false;
+        if (cpm22_timeout(start))
+            return false;
     }
     __dmb();
     bool result_ok = IO_VOLATILE(FLP_ERROR) == FLP_ERR_OK;
@@ -1010,7 +1024,8 @@ static bool cpm22_test_abort(void) {
     start = time_us_32();
     while (!flp_service_recover_poll()) {
         cpm22_poll();
-        if (cpm22_timeout(start)) return false;
+        if (cpm22_timeout(start))
+            return false;
     }
     bool idle = flp_service_is_idle();
     bool ok = true;
@@ -1021,7 +1036,8 @@ static bool cpm22_test_abort(void) {
     ok &= cpm22_check("DMA data", data_ok);
     ok &= cpm22_check("Memory retention", errors == 0u);
     ok &= cpm22_check("Recovery / service idle", idle);
-    if (ok) atomic_store_explicit(&z80_reset_request, false, memory_order_release);
+    if (ok)
+        atomic_store_explicit(&z80_reset_request, false, memory_order_release);
     printf("   %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -1029,7 +1045,7 @@ static bool cpm22_test_abort(void) {
 int z80_test_main(void) {
     z80_gpio_init();
     stdio_init_all();
-    cpm22_wait_key();
+    // cpm22_wait_key();
     printf("\n------ rp2350 start ------\nCP/M Step 6-5: Dual-core FDC service test\nTest mode: 22\n");
     atomic_init(&cpm22_ready, false);
     atomic_init(&cpm22_start, false);
@@ -1041,30 +1057,50 @@ int z80_test_main(void) {
     bool ok = cpm22_check("Floppy service initialization", flp_service_init());
     if (ok) {
         multicore_launch_core1(cpm22_core1_entry);
-        uint32_t start=time_us_32();
+        uint32_t start = time_us_32();
         while (!atomic_load_explicit(&cpm22_ready, memory_order_acquire)) {
             cpm22_poll();
-            if (cpm22_timeout(start)) { ok=false; break; }
+            if (cpm22_timeout(start)) {
+                ok = false;
+                break;
+            }
         }
         cpm22_check("Core1 startup", ok);
     }
-    if (ok) ok=cpm22_test_read('A',0,0,1,0x0080u);
-    if (ok) ok=cpm22_test_read('B',1,0,1,0x4000u);
-    if (ok) ok=cpm22_test_read('C',0,1,1,0xE000u);
-    if (ok) ok=cpm22_test_read('D',1,76,26,0xFF80u);
-    if (ok) ok=cpm22_test_read('E',0,0,1,0x0080u);
-    if (ok) ok=cpm22_test_invalid('F',2,0,0,1,0x0080u,FLP_ERR_COMMAND);
-    if (ok) ok=cpm22_test_invalid('G',0,2,0,1,0x0080u,FLP_ERR_DRIVE);
-    if (ok) ok=cpm22_test_invalid('H',0,0,77,1,0x0080u,FLP_ERR_CHS);
-    if (ok) ok=cpm22_test_invalid('I',0,0,0,0,0x0080u,FLP_ERR_CHS);
-    if (ok) ok=cpm22_test_invalid('J',0,0,0,27,0x0080u,FLP_ERR_CHS);
-    if (ok) ok=cpm22_test_invalid('K',0,0,0,1,0xFF81u,FLP_ERR_BUFFER);
-    if (ok) ok=cpm22_test_read('L',0,0,1,0x0080u);
-    if (pt_floppy_issue_ready()) printf("\nStep 6-5-2: %s\n", ok?"PASS":"FAIL");
-    if (ok) ok = cpm22_test_abort();
-    if (ok) ok = cpm22_test_read('N',0,0,1,0x0080u);
-    if (pt_floppy_issue_ready()) printf("\nStep 6-5-3: %s\n", ok?"PASS":"FAIL");
-    while (true) cpm22_poll();
+    if (ok)
+        ok = cpm22_test_read('A', 0, 0, 1, 0x0080u);
+    if (ok)
+        ok = cpm22_test_read('B', 1, 0, 1, 0x4000u);
+    if (ok)
+        ok = cpm22_test_read('C', 0, 1, 1, 0xE000u);
+    if (ok)
+        ok = cpm22_test_read('D', 1, 76, 26, 0xFF80u);
+    if (ok)
+        ok = cpm22_test_read('E', 0, 0, 1, 0x0080u);
+    if (ok)
+        ok = cpm22_test_invalid('F', 2, 0, 0, 1, 0x0080u, FLP_ERR_COMMAND);
+    if (ok)
+        ok = cpm22_test_invalid('G', 0, 2, 0, 1, 0x0080u, FLP_ERR_DRIVE);
+    if (ok)
+        ok = cpm22_test_invalid('H', 0, 0, 77, 1, 0x0080u, FLP_ERR_CHS);
+    if (ok)
+        ok = cpm22_test_invalid('I', 0, 0, 0, 0, 0x0080u, FLP_ERR_CHS);
+    if (ok)
+        ok = cpm22_test_invalid('J', 0, 0, 0, 27, 0x0080u, FLP_ERR_CHS);
+    if (ok)
+        ok = cpm22_test_invalid('K', 0, 0, 0, 1, 0xFF81u, FLP_ERR_BUFFER);
+    if (ok)
+        ok = cpm22_test_read('L', 0, 0, 1, 0x0080u);
+    if (pt_floppy_issue_ready())
+        printf("\nStep 6-5-2: %s\n", ok ? "PASS" : "FAIL");
+    if (ok)
+        ok = cpm22_test_abort();
+    if (ok)
+        ok = cpm22_test_read('N', 0, 0, 1, 0x0080u);
+    if (pt_floppy_issue_ready())
+        printf("\nStep 6-5-3: %s\n", ok ? "PASS" : "FAIL");
+    while (true)
+        cpm22_poll();
     return 0;
 }
 
@@ -1078,156 +1114,304 @@ int z80_test_main(void) {
 #define CPM23_REFERENCE 0x2000u
 #define CPM23_SIZE 128u
 
-static const struct { uint8_t drive, track, sector; uint16_t dma; } cpm23_cases[] = {
+static const struct {
+    uint8_t drive, track, sector;
+    uint16_t dma;
+} cpm23_cases[] = {
     {0, 0, 1, 0x4000u},
     {1, 0, 1, 0x4080u},
     {0, 1, 1, 0xE000u},
     {1, 76, 26, 0xFF80u},
     {0, 0, 1, 0x4100u},
- };
-#define CPM23_COUNT (sizeof(cpm23_cases)/sizeof(cpm23_cases[0]))
+};
+#define CPM23_COUNT (sizeof(cpm23_cases) / sizeof(cpm23_cases[0]))
 static uint8_t cpm23_expected[CPM23_COUNT][CPM23_SIZE];
 static const uint8_t cpm23_program[] = {
     0xF3, // 0000: DI
-    0x3E, 0x00, // 0001: LD A,00h
-    0xD3, 0x0A, // 0003: OUT (0Ah),A
-    0x3E, 0x00, // 0005: LD A,00h
-    0xD3, 0x0B, // 0007: OUT (0Bh),A
-    0x3E, 0x01, // 0009: LD A,01h
-    0xD3, 0x0C, // 000B: OUT (0Ch),A
-    0x3E, 0x00, // 000D: LD A,00h
-    0xD3, 0x0F, // 000F: OUT (0Fh),A
-    0x3E, 0x40, // 0011: LD A,40h
-    0xD3, 0x10, // 0013: OUT (10h),A
-    0x3E, 0x00, // 0015: LD A,00h
-    0xD3, 0x0D, // 0017: OUT (0Dh),A
-    0xDB, 0x0E, // 0019: IN A,(0Eh)
+    0x3E,
+    0x00, // 0001: LD A,00h
+    0xD3,
+    0x0A, // 0003: OUT (0Ah),A
+    0x3E,
+    0x00, // 0005: LD A,00h
+    0xD3,
+    0x0B, // 0007: OUT (0Bh),A
+    0x3E,
+    0x01, // 0009: LD A,01h
+    0xD3,
+    0x0C, // 000B: OUT (0Ch),A
+    0x3E,
+    0x00, // 000D: LD A,00h
+    0xD3,
+    0x0F, // 000F: OUT (0Fh),A
+    0x3E,
+    0x40, // 0011: LD A,40h
+    0xD3,
+    0x10, // 0013: OUT (10h),A
+    0x3E,
+    0x00, // 0015: LD A,00h
+    0xD3,
+    0x0D, // 0017: OUT (0Dh),A
+    0xDB,
+    0x0E, // 0019: IN A,(0Eh)
     0xB7, // 001B: OR A
-    0xC2, 0x0D, 0x01, // 001C: JP NZ, status_fail
-    0x21, 0x00, 0x40, // 001F: LD HL,4000h
-    0x11, 0x00, 0x20, // 0022: LD DE,2000h
-    0x06, 0x80, // 0025: LD B,80h
+    0xC2,
+    0x0D,
+    0x01, // 001C: JP NZ, status_fail
+    0x21,
+    0x00,
+    0x40, // 001F: LD HL,4000h
+    0x11,
+    0x00,
+    0x20, // 0022: LD DE,2000h
+    0x06,
+    0x80, // 0025: LD B,80h
     0x1A, // 0027: LD A,(DE)
     0xBE, // 0028: CP (HL)
-    0xC2, 0x15, 0x01, // 0029: JP NZ, data_fail
+    0xC2,
+    0x15,
+    0x01, // 0029: JP NZ, data_fail
     0x13, // 002C: INC DE
     0x23, // 002D: INC HL
-    0x10, 0xF7, // 002E: DJNZ compare
-    0x3E, 0x01, // 0030: LD A,01h
-    0x32, 0x01, 0x30, // 0032: LD (3001h),A
-    0x3E, 0x01, // 0035: LD A,01h
-    0xD3, 0x0A, // 0037: OUT (0Ah),A
-    0x3E, 0x00, // 0039: LD A,00h
-    0xD3, 0x0B, // 003B: OUT (0Bh),A
-    0x3E, 0x01, // 003D: LD A,01h
-    0xD3, 0x0C, // 003F: OUT (0Ch),A
-    0x3E, 0x80, // 0041: LD A,80h
-    0xD3, 0x0F, // 0043: OUT (0Fh),A
-    0x3E, 0x40, // 0045: LD A,40h
-    0xD3, 0x10, // 0047: OUT (10h),A
-    0x3E, 0x00, // 0049: LD A,00h
-    0xD3, 0x0D, // 004B: OUT (0Dh),A
-    0xDB, 0x0E, // 004D: IN A,(0Eh)
+    0x10,
+    0xF7, // 002E: DJNZ compare
+    0x3E,
+    0x01, // 0030: LD A,01h
+    0x32,
+    0x01,
+    0x30, // 0032: LD (3001h),A
+    0x3E,
+    0x01, // 0035: LD A,01h
+    0xD3,
+    0x0A, // 0037: OUT (0Ah),A
+    0x3E,
+    0x00, // 0039: LD A,00h
+    0xD3,
+    0x0B, // 003B: OUT (0Bh),A
+    0x3E,
+    0x01, // 003D: LD A,01h
+    0xD3,
+    0x0C, // 003F: OUT (0Ch),A
+    0x3E,
+    0x80, // 0041: LD A,80h
+    0xD3,
+    0x0F, // 0043: OUT (0Fh),A
+    0x3E,
+    0x40, // 0045: LD A,40h
+    0xD3,
+    0x10, // 0047: OUT (10h),A
+    0x3E,
+    0x00, // 0049: LD A,00h
+    0xD3,
+    0x0D, // 004B: OUT (0Dh),A
+    0xDB,
+    0x0E, // 004D: IN A,(0Eh)
     0xB7, // 004F: OR A
-    0xC2, 0x0D, 0x01, // 0050: JP NZ, status_fail
-    0x21, 0x80, 0x40, // 0053: LD HL,4080h
-    0x11, 0x80, 0x20, // 0056: LD DE,2080h
-    0x06, 0x80, // 0059: LD B,80h
+    0xC2,
+    0x0D,
+    0x01, // 0050: JP NZ, status_fail
+    0x21,
+    0x80,
+    0x40, // 0053: LD HL,4080h
+    0x11,
+    0x80,
+    0x20, // 0056: LD DE,2080h
+    0x06,
+    0x80, // 0059: LD B,80h
     0x1A, // 005B: LD A,(DE)
     0xBE, // 005C: CP (HL)
-    0xC2, 0x15, 0x01, // 005D: JP NZ, data_fail
+    0xC2,
+    0x15,
+    0x01, // 005D: JP NZ, data_fail
     0x13, // 0060: INC DE
     0x23, // 0061: INC HL
-    0x10, 0xF7, // 0062: DJNZ compare
-    0x3E, 0x02, // 0064: LD A,02h
-    0x32, 0x01, 0x30, // 0066: LD (3001h),A
-    0x3E, 0x00, // 0069: LD A,00h
-    0xD3, 0x0A, // 006B: OUT (0Ah),A
-    0x3E, 0x01, // 006D: LD A,01h
-    0xD3, 0x0B, // 006F: OUT (0Bh),A
-    0x3E, 0x01, // 0071: LD A,01h
-    0xD3, 0x0C, // 0073: OUT (0Ch),A
-    0x3E, 0x00, // 0075: LD A,00h
-    0xD3, 0x0F, // 0077: OUT (0Fh),A
-    0x3E, 0xE0, // 0079: LD A,E0h
-    0xD3, 0x10, // 007B: OUT (10h),A
-    0x3E, 0x00, // 007D: LD A,00h
-    0xD3, 0x0D, // 007F: OUT (0Dh),A
-    0xDB, 0x0E, // 0081: IN A,(0Eh)
+    0x10,
+    0xF7, // 0062: DJNZ compare
+    0x3E,
+    0x02, // 0064: LD A,02h
+    0x32,
+    0x01,
+    0x30, // 0066: LD (3001h),A
+    0x3E,
+    0x00, // 0069: LD A,00h
+    0xD3,
+    0x0A, // 006B: OUT (0Ah),A
+    0x3E,
+    0x01, // 006D: LD A,01h
+    0xD3,
+    0x0B, // 006F: OUT (0Bh),A
+    0x3E,
+    0x01, // 0071: LD A,01h
+    0xD3,
+    0x0C, // 0073: OUT (0Ch),A
+    0x3E,
+    0x00, // 0075: LD A,00h
+    0xD3,
+    0x0F, // 0077: OUT (0Fh),A
+    0x3E,
+    0xE0, // 0079: LD A,E0h
+    0xD3,
+    0x10, // 007B: OUT (10h),A
+    0x3E,
+    0x00, // 007D: LD A,00h
+    0xD3,
+    0x0D, // 007F: OUT (0Dh),A
+    0xDB,
+    0x0E, // 0081: IN A,(0Eh)
     0xB7, // 0083: OR A
-    0xC2, 0x0D, 0x01, // 0084: JP NZ, status_fail
-    0x21, 0x00, 0xE0, // 0087: LD HL,E000h
-    0x11, 0x00, 0x21, // 008A: LD DE,2100h
-    0x06, 0x80, // 008D: LD B,80h
+    0xC2,
+    0x0D,
+    0x01, // 0084: JP NZ, status_fail
+    0x21,
+    0x00,
+    0xE0, // 0087: LD HL,E000h
+    0x11,
+    0x00,
+    0x21, // 008A: LD DE,2100h
+    0x06,
+    0x80, // 008D: LD B,80h
     0x1A, // 008F: LD A,(DE)
     0xBE, // 0090: CP (HL)
-    0xC2, 0x15, 0x01, // 0091: JP NZ, data_fail
+    0xC2,
+    0x15,
+    0x01, // 0091: JP NZ, data_fail
     0x13, // 0094: INC DE
     0x23, // 0095: INC HL
-    0x10, 0xF7, // 0096: DJNZ compare
-    0x3E, 0x03, // 0098: LD A,03h
-    0x32, 0x01, 0x30, // 009A: LD (3001h),A
-    0x3E, 0x01, // 009D: LD A,01h
-    0xD3, 0x0A, // 009F: OUT (0Ah),A
-    0x3E, 0x4C, // 00A1: LD A,4Ch
-    0xD3, 0x0B, // 00A3: OUT (0Bh),A
-    0x3E, 0x1A, // 00A5: LD A,1Ah
-    0xD3, 0x0C, // 00A7: OUT (0Ch),A
-    0x3E, 0x80, // 00A9: LD A,80h
-    0xD3, 0x0F, // 00AB: OUT (0Fh),A
-    0x3E, 0xFF, // 00AD: LD A,FFh
-    0xD3, 0x10, // 00AF: OUT (10h),A
-    0x3E, 0x00, // 00B1: LD A,00h
-    0xD3, 0x0D, // 00B3: OUT (0Dh),A
-    0xDB, 0x0E, // 00B5: IN A,(0Eh)
+    0x10,
+    0xF7, // 0096: DJNZ compare
+    0x3E,
+    0x03, // 0098: LD A,03h
+    0x32,
+    0x01,
+    0x30, // 009A: LD (3001h),A
+    0x3E,
+    0x01, // 009D: LD A,01h
+    0xD3,
+    0x0A, // 009F: OUT (0Ah),A
+    0x3E,
+    0x4C, // 00A1: LD A,4Ch
+    0xD3,
+    0x0B, // 00A3: OUT (0Bh),A
+    0x3E,
+    0x1A, // 00A5: LD A,1Ah
+    0xD3,
+    0x0C, // 00A7: OUT (0Ch),A
+    0x3E,
+    0x80, // 00A9: LD A,80h
+    0xD3,
+    0x0F, // 00AB: OUT (0Fh),A
+    0x3E,
+    0xFF, // 00AD: LD A,FFh
+    0xD3,
+    0x10, // 00AF: OUT (10h),A
+    0x3E,
+    0x00, // 00B1: LD A,00h
+    0xD3,
+    0x0D, // 00B3: OUT (0Dh),A
+    0xDB,
+    0x0E, // 00B5: IN A,(0Eh)
     0xB7, // 00B7: OR A
-    0xC2, 0x0D, 0x01, // 00B8: JP NZ, status_fail
-    0x21, 0x80, 0xFF, // 00BB: LD HL,FF80h
-    0x11, 0x80, 0x21, // 00BE: LD DE,2180h
-    0x06, 0x80, // 00C1: LD B,80h
+    0xC2,
+    0x0D,
+    0x01, // 00B8: JP NZ, status_fail
+    0x21,
+    0x80,
+    0xFF, // 00BB: LD HL,FF80h
+    0x11,
+    0x80,
+    0x21, // 00BE: LD DE,2180h
+    0x06,
+    0x80, // 00C1: LD B,80h
     0x1A, // 00C3: LD A,(DE)
     0xBE, // 00C4: CP (HL)
-    0xC2, 0x15, 0x01, // 00C5: JP NZ, data_fail
+    0xC2,
+    0x15,
+    0x01, // 00C5: JP NZ, data_fail
     0x13, // 00C8: INC DE
     0x23, // 00C9: INC HL
-    0x10, 0xF7, // 00CA: DJNZ compare
-    0x3E, 0x04, // 00CC: LD A,04h
-    0x32, 0x01, 0x30, // 00CE: LD (3001h),A
-    0x3E, 0x00, // 00D1: LD A,00h
-    0xD3, 0x0A, // 00D3: OUT (0Ah),A
-    0x3E, 0x00, // 00D5: LD A,00h
-    0xD3, 0x0B, // 00D7: OUT (0Bh),A
-    0x3E, 0x01, // 00D9: LD A,01h
-    0xD3, 0x0C, // 00DB: OUT (0Ch),A
-    0x3E, 0x00, // 00DD: LD A,00h
-    0xD3, 0x0F, // 00DF: OUT (0Fh),A
-    0x3E, 0x41, // 00E1: LD A,41h
-    0xD3, 0x10, // 00E3: OUT (10h),A
-    0x3E, 0x00, // 00E5: LD A,00h
-    0xD3, 0x0D, // 00E7: OUT (0Dh),A
-    0xDB, 0x0E, // 00E9: IN A,(0Eh)
+    0x10,
+    0xF7, // 00CA: DJNZ compare
+    0x3E,
+    0x04, // 00CC: LD A,04h
+    0x32,
+    0x01,
+    0x30, // 00CE: LD (3001h),A
+    0x3E,
+    0x00, // 00D1: LD A,00h
+    0xD3,
+    0x0A, // 00D3: OUT (0Ah),A
+    0x3E,
+    0x00, // 00D5: LD A,00h
+    0xD3,
+    0x0B, // 00D7: OUT (0Bh),A
+    0x3E,
+    0x01, // 00D9: LD A,01h
+    0xD3,
+    0x0C, // 00DB: OUT (0Ch),A
+    0x3E,
+    0x00, // 00DD: LD A,00h
+    0xD3,
+    0x0F, // 00DF: OUT (0Fh),A
+    0x3E,
+    0x41, // 00E1: LD A,41h
+    0xD3,
+    0x10, // 00E3: OUT (10h),A
+    0x3E,
+    0x00, // 00E5: LD A,00h
+    0xD3,
+    0x0D, // 00E7: OUT (0Dh),A
+    0xDB,
+    0x0E, // 00E9: IN A,(0Eh)
     0xB7, // 00EB: OR A
-    0xC2, 0x0D, 0x01, // 00EC: JP NZ, status_fail
-    0x21, 0x00, 0x41, // 00EF: LD HL,4100h
-    0x11, 0x00, 0x22, // 00F2: LD DE,2200h
-    0x06, 0x80, // 00F5: LD B,80h
+    0xC2,
+    0x0D,
+    0x01, // 00EC: JP NZ, status_fail
+    0x21,
+    0x00,
+    0x41, // 00EF: LD HL,4100h
+    0x11,
+    0x00,
+    0x22, // 00F2: LD DE,2200h
+    0x06,
+    0x80, // 00F5: LD B,80h
     0x1A, // 00F7: LD A,(DE)
     0xBE, // 00F8: CP (HL)
-    0xC2, 0x15, 0x01, // 00F9: JP NZ, data_fail
+    0xC2,
+    0x15,
+    0x01, // 00F9: JP NZ, data_fail
     0x13, // 00FC: INC DE
     0x23, // 00FD: INC HL
-    0x10, 0xF7, // 00FE: DJNZ compare
-    0x3E, 0x05, // 0100: LD A,05h
-    0x32, 0x01, 0x30, // 0102: LD (3001h),A
-    0x3E, 0xA5, // 0105: LD A,A5h
-    0x32, 0x00, 0x30, // 0107: LD (3000h),A
-    0xC3, 0x0A, 0x01, // 010A: JP $
-    0x3E, 0xE1, // 010D: LD A,E1h
-    0x32, 0x00, 0x30, // 010F: LD (3000h),A
-    0xC3, 0x12, 0x01, // 0112: JP $
-    0x3E, 0xE2, // 0115: LD A,E2h
-    0x32, 0x00, 0x30, // 0117: LD (3000h),A
-    0xC3, 0x1A, 0x01, // 011A: JP $
+    0x10,
+    0xF7, // 00FE: DJNZ compare
+    0x3E,
+    0x05, // 0100: LD A,05h
+    0x32,
+    0x01,
+    0x30, // 0102: LD (3001h),A
+    0x3E,
+    0xA5, // 0105: LD A,A5h
+    0x32,
+    0x00,
+    0x30, // 0107: LD (3000h),A
+    0xC3,
+    0x0A,
+    0x01, // 010A: JP $
+    0x3E,
+    0xE1, // 010D: LD A,E1h
+    0x32,
+    0x00,
+    0x30, // 010F: LD (3000h),A
+    0xC3,
+    0x12,
+    0x01, // 0112: JP $
+    0x3E,
+    0xE2, // 0115: LD A,E2h
+    0x32,
+    0x00,
+    0x30, // 0117: LD (3000h),A
+    0xC3,
+    0x1A,
+    0x01, // 011A: JP $
 };
 _Static_assert(sizeof(cpm23_program) < CPM23_REFERENCE, "Program overlap");
 
@@ -1246,17 +1430,21 @@ static bool cpm23_prepare(void) {
     memcpy(mem, cpm23_program, sizeof(cpm23_program));
     mem[CPM23_RESULT] = 0;
     mem[CPM23_PROGRESS] = 0;
-    for (unsigned i=0; i<CPM23_COUNT; ++i) {
-        uint32_t lba = (uint32_t)cpm23_cases[i].track*26u + cpm23_cases[i].sector-1u;
-        if (!flp_service_is_idle() || !pt_issue_floppy_read(cpm23_cases[i].drive,lba,cpm23_expected[i])) return false;
-        uint32_t start=time_us_32();
+    for (unsigned i = 0; i < CPM23_COUNT; ++i) {
+        uint32_t lba = (uint32_t)cpm23_cases[i].track * 26u + cpm23_cases[i].sector - 1u;
+        if (!flp_service_is_idle() || !pt_issue_floppy_read(cpm23_cases[i].drive, lba, cpm23_expected[i]))
+            return false;
+        uint32_t start = time_us_32();
         while (!pt_floppy_is_done() || !pt_floppy_issue_ready()) {
             cpm23_poll();
-            if ((uint32_t)(time_us_32()-start)>=CPM23_TIMEOUT_US) return false;
+            if ((uint32_t)(time_us_32() - start) >= CPM23_TIMEOUT_US)
+                return false;
         }
-        if (pt_floppy_error_code()!=PT_FLOPPY_RESULT_OK) return false;
-        memcpy(&mem[CPM23_REFERENCE+i*CPM23_SIZE],cpm23_expected[i],CPM23_SIZE);
-        for (unsigned j=0;j<CPM23_SIZE;++j) mem[(uint32_t)cpm23_cases[i].dma+j]=(uint8_t)~cpm23_expected[i][j];
+        if (pt_floppy_error_code() != PT_FLOPPY_RESULT_OK)
+            return false;
+        memcpy(&mem[CPM23_REFERENCE + i * CPM23_SIZE], cpm23_expected[i], CPM23_SIZE);
+        for (unsigned j = 0; j < CPM23_SIZE; ++j)
+            mem[(uint32_t)cpm23_cases[i].dma + j] = (uint8_t)~cpm23_expected[i][j];
     }
     return true;
 }
@@ -1264,75 +1452,95 @@ static bool cpm23_prepare(void) {
 int z80_test_main(void) {
     z80_gpio_init();
     stdio_init_all();
-    while (!tud_cdc_n_available(0)) { tud_task(); tight_loop_contents(); }
+    while (!tud_cdc_n_available(0)) {
+        tud_task();
+        tight_loop_contents();
+    }
     uint8_t ch;
-    tud_cdc_n_read(0,&ch,1);
+    tud_cdc_n_read(0, &ch, 1);
     printf("\n------ rp2350 start ------\nCP/M Step 6-6: Real Z80 FDC READ test\nTest mode: 23\n");
     z80_pio_init();
     z80_mem_init();
     io_shared_init();
     qmi_init();
-    bool ok=flp_service_init();
-    if (ok) ok=cpm23_prepare();
-    if (pt_floppy_issue_ready()) printf("Preparation: %s\n",ok?"PASS":"FAIL");
-    if (!ok) { while (true) cpm23_poll(); }
+    bool ok = flp_service_init();
+    if (ok)
+        ok = cpm23_prepare();
+    if (pt_floppy_issue_ready())
+        printf("Preparation: %s\n", ok ? "PASS" : "FAIL");
+    if (!ok) {
+        while (true)
+            cpm23_poll();
+    }
     printf("Starting Z80; no printf until stopped.\n");
     multicore_launch_core1(z80_core1_entry);
-    uint32_t start=time_us_32();
-    bool running=false;
-    uint8_t result=0;
-    while ((uint32_t)(time_us_32()-start)<CPM23_TIMEOUT_US) {
+    uint32_t start = time_us_32();
+    bool running = false;
+    uint8_t result = 0;
+    while ((uint32_t)(time_us_32() - start) < CPM23_TIMEOUT_US) {
         cpm23_poll();
-        z80_state_t state=z80_get_state();
-        if (state==Z80_STATE_RUNNING) running=true;
-        if (state==Z80_STATE_ERROR || (running && state==Z80_STATE_STOPPED)) break;
-        result=*(volatile uint8_t *)&mem[CPM23_RESULT];
-        if (result!=0u) break;
+        z80_state_t state = z80_get_state();
+        if (state == Z80_STATE_RUNNING)
+            running = true;
+        if (state == Z80_STATE_ERROR || (running && state == Z80_STATE_STOPPED))
+            break;
+        result = *(volatile uint8_t *)&mem[CPM23_RESULT];
+        if (result != 0u)
+            break;
     }
-    uint32_t elapsed=time_us_32()-start;
+    uint32_t elapsed = time_us_32() - start;
     // Stop without reinitializing shared memory. Continue servicing Core0.
-    atomic_store_explicit(&z80_reset_request,true,memory_order_release);
-    start=time_us_32();
-    while (z80_get_state()!=Z80_STATE_STOPPED && z80_get_state()!=Z80_STATE_ERROR &&
-           (uint32_t)(time_us_32()-start)<CPM23_TIMEOUT_US) cpm23_poll();
-    bool stopped=z80_get_state()==Z80_STATE_STOPPED;
-    bool idle=false;
+    atomic_store_explicit(&z80_reset_request, true, memory_order_release);
+    start = time_us_32();
+    while (z80_get_state() != Z80_STATE_STOPPED && z80_get_state() != Z80_STATE_ERROR &&
+           (uint32_t)(time_us_32() - start) < CPM23_TIMEOUT_US)
+        cpm23_poll();
+    bool stopped = z80_get_state() == Z80_STATE_STOPPED;
+    bool idle = false;
     if (stopped) {
-        start=time_us_32();
+        start = time_us_32();
         do {
             cpm23_poll();
-            idle=flp_service_recover_poll();
-        } while (!idle && (uint32_t)(time_us_32()-start)<CPM23_TIMEOUT_US);
+            idle = flp_service_recover_poll();
+        } while (!idle && (uint32_t)(time_us_32() - start) < CPM23_TIMEOUT_US);
     }
     // Do not inspect memory or print while Core1 or FLASH may still be active.
-    if (!stopped || !idle) { while (true) cpm23_poll(); }
-    printf("Core1 running: %s\n",running?"PASS":"FAIL");
-    printf("Z80 result=%02X progress=%u elapsed=%lu us\n",result,mem[CPM23_PROGRESS],(unsigned long)elapsed);
-    ok=running && result==0xA5u && mem[CPM23_PROGRESS]==CPM23_COUNT;
-    for (unsigned i=0;i<CPM23_COUNT;++i) {
-        bool data=memcmp(&mem[cpm23_cases[i].dma],cpm23_expected[i],CPM23_SIZE)==0;
-        printf("%c: DMA=%04X data: %s\n",'A'+i,cpm23_cases[i].dma,data?"PASS":"FAIL");
+    if (!stopped || !idle) {
+        while (true)
+            cpm23_poll();
+    }
+    printf("Core1 running: %s\n", running ? "PASS" : "FAIL");
+    printf("Z80 result=%02X progress=%u elapsed=%lu us\n", result, mem[CPM23_PROGRESS], (unsigned long)elapsed);
+    ok = running && result == 0xA5u && mem[CPM23_PROGRESS] == CPM23_COUNT;
+    for (unsigned i = 0; i < CPM23_COUNT; ++i) {
+        bool data = memcmp(&mem[cpm23_cases[i].dma], cpm23_expected[i], CPM23_SIZE) == 0;
+        printf("%c: DMA=%04X data: %s\n", 'A' + i, cpm23_cases[i].dma, data ? "PASS" : "FAIL");
         ok &= data;
     }
-    uint32_t errors=0;
-    for (uint32_t a=0;a<sizeof(mem);++a) {
-        if (a==CPM23_RESULT || a==CPM23_PROGRESS) continue;
-        uint8_t expected=0xA5;
-        if (a<sizeof(cpm23_program)) expected=cpm23_program[a];
-        if (a>=CPM23_REFERENCE && a<CPM23_REFERENCE+CPM23_COUNT*CPM23_SIZE)
-            expected=cpm23_expected[(a-CPM23_REFERENCE)/CPM23_SIZE][(a-CPM23_REFERENCE)%CPM23_SIZE];
-        bool dma=false;
-        for (unsigned i=0;i<CPM23_COUNT;++i) if (a>=cpm23_cases[i].dma && a<(uint32_t)cpm23_cases[i].dma+CPM23_SIZE) dma=true;
-        if (!dma && mem[a]!=expected) ++errors;
+    uint32_t errors = 0;
+    for (uint32_t a = 0; a < sizeof(mem); ++a) {
+        if (a == CPM23_RESULT || a == CPM23_PROGRESS)
+            continue;
+        uint8_t expected = 0xA5;
+        if (a < sizeof(cpm23_program))
+            expected = cpm23_program[a];
+        if (a >= CPM23_REFERENCE && a < CPM23_REFERENCE + CPM23_COUNT * CPM23_SIZE)
+            expected = cpm23_expected[(a - CPM23_REFERENCE) / CPM23_SIZE][(a - CPM23_REFERENCE) % CPM23_SIZE];
+        bool dma = false;
+        for (unsigned i = 0; i < CPM23_COUNT; ++i)
+            if (a >= cpm23_cases[i].dma && a < (uint32_t)cpm23_cases[i].dma + CPM23_SIZE)
+                dma = true;
+        if (!dma && mem[a] != expected)
+            ++errors;
     }
-    printf("Memory retention: %s (errors=%lu)\n",errors?"FAIL":"PASS",(unsigned long)errors);
+    printf("Memory retention: %s (errors=%lu)\n", errors ? "FAIL" : "PASS", (unsigned long)errors);
     printf("Z80 stopped / service idle: PASS\n");
-    printf("Step 6-6: %s\n",ok && !errors?"PASS":"FAIL");
-    while (true) cpm23_poll();
+    printf("Step 6-6: %s\n", ok && !errors ? "PASS" : "FAIL");
+    while (true)
+        cpm23_poll();
     return 0;
 }
 #endif // MODE 23
-
 
 #if Z80_TEST_8_3_MODE == 24
 #include "conf.h"
@@ -1342,92 +1550,279 @@ int z80_test_main(void) {
 #define M24_TIMEOUT 5000000u
 _Static_assert(FLASH_SIZE == 0x400000u && DRIVE_B_SIZE == 0x40000u && DRIVE_A_SIZE == 0x40000u && SECTOR_SIZE == 4096u, "Unexpected FLASH layout");
 static const uint8_t m24_program[] = {
-    0xF3, 0x21, 0x00, 0x40, 0x06, 0x80, 0x3E, 0x35, 0x77, 0x23, 0xC6, 0x3D,
-    0x10, 0xFA, 0x3E, 0x01, 0xD3, 0x0A, 0x3E, 0x4C, 0xD3, 0x0B, 0x3E, 0x1A,
-    0xD3, 0x0C, 0x3E, 0x00, 0xD3, 0x0F, 0x3E, 0x40, 0xD3, 0x10, 0x3E, 0x01,
-    0xD3, 0x0D, 0xDB, 0x0E, 0xB7, 0xC2, 0x62, 0x00, 0x3E, 0x01, 0x32, 0x01,
-    0x30, 0x3E, 0x41, 0xD3, 0x10, 0x3E, 0x00, 0xD3, 0x0D, 0xDB, 0x0E, 0xB7,
-    0xC2, 0x62, 0x00, 0x3E, 0x02, 0x32, 0x01, 0x30, 0x21, 0x00, 0x40, 0x11,
-    0x00, 0x41, 0x06, 0x80, 0x1A, 0xBE, 0xC2, 0x6A, 0x00, 0x13, 0x23, 0x10,
-    0xF7, 0x3E, 0x03, 0x32, 0x01, 0x30, 0x3E, 0xA5, 0x32, 0x00, 0x30, 0xC3,
-    0x5F, 0x00, 0x3E, 0xE1, 0x32, 0x00, 0x30, 0xC3, 0x67, 0x00, 0x3E, 0xE2,
-    0x32, 0x00, 0x30, 0xC3, 0x6F, 0x00,
+    0xF3,
+    0x21,
+    0x00,
+    0x40,
+    0x06,
+    0x80,
+    0x3E,
+    0x35,
+    0x77,
+    0x23,
+    0xC6,
+    0x3D,
+    0x10,
+    0xFA,
+    0x3E,
+    0x01,
+    0xD3,
+    0x0A,
+    0x3E,
+    0x4C,
+    0xD3,
+    0x0B,
+    0x3E,
+    0x1A,
+    0xD3,
+    0x0C,
+    0x3E,
+    0x00,
+    0xD3,
+    0x0F,
+    0x3E,
+    0x40,
+    0xD3,
+    0x10,
+    0x3E,
+    0x01,
+    0xD3,
+    0x0D,
+    0xDB,
+    0x0E,
+    0xB7,
+    0xC2,
+    0x62,
+    0x00,
+    0x3E,
+    0x01,
+    0x32,
+    0x01,
+    0x30,
+    0x3E,
+    0x41,
+    0xD3,
+    0x10,
+    0x3E,
+    0x00,
+    0xD3,
+    0x0D,
+    0xDB,
+    0x0E,
+    0xB7,
+    0xC2,
+    0x62,
+    0x00,
+    0x3E,
+    0x02,
+    0x32,
+    0x01,
+    0x30,
+    0x21,
+    0x00,
+    0x40,
+    0x11,
+    0x00,
+    0x41,
+    0x06,
+    0x80,
+    0x1A,
+    0xBE,
+    0xC2,
+    0x6A,
+    0x00,
+    0x13,
+    0x23,
+    0x10,
+    0xF7,
+    0x3E,
+    0x03,
+    0x32,
+    0x01,
+    0x30,
+    0x3E,
+    0xA5,
+    0x32,
+    0x00,
+    0x30,
+    0xC3,
+    0x5F,
+    0x00,
+    0x3E,
+    0xE1,
+    0x32,
+    0x00,
+    0x30,
+    0xC3,
+    0x67,
+    0x00,
+    0x3E,
+    0xE2,
+    0x32,
+    0x00,
+    0x30,
+    0xC3,
+    0x6F,
+    0x00,
 };
 
 static uint8_t m24_before[4096], m24_after[4096];
 static void m24_poll(void) {
-    tud_task(); cdc_send_poll(); cdc_receive_poll();
-    pt_qmi_flash_poll(); pt_qmi_floppy_poll(); flp_service_poll();
+    tud_task();
+    cdc_send_poll();
+    cdc_receive_poll();
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+    flp_service_poll();
     tight_loop_contents();
 }
 static bool m24_block_read(uint8_t *buf) {
-    if (!pt_issue_ready() || !pt_issue_read(M24_BLOCK,buf,4096u)) return false;
-    uint32_t t=time_us_32();
+    if (!pt_issue_ready() || !pt_issue_read(M24_BLOCK, buf, 4096u))
+        return false;
+    uint32_t t = time_us_32();
     while (!pt_is_done() || !pt_issue_ready()) {
-        m24_poll(); if (time_us_32()-t>=M24_TIMEOUT) return false;
+        m24_poll();
+        if (time_us_32() - t >= M24_TIMEOUT)
+            return false;
     }
-    return pt_error_code()==0;
+    return pt_error_code() == 0;
 }
-static uint8_t m24_pattern(unsigned i) { return (uint8_t)(0x35u+0x3du*i); }
+static uint8_t m24_pattern(unsigned i) { return (uint8_t)(0x35u + 0x3du * i); }
 int z80_test_main(void) {
-    z80_gpio_init(); stdio_init_all();
-    while (!tud_cdc_n_available(0)) { tud_task(); tight_loop_contents(); }
-    uint8_t ch; tud_cdc_n_read(0,&ch,1);
+    z80_gpio_init();
+    stdio_init_all();
+    while (!tud_cdc_n_available(0)) {
+        tud_task();
+        tight_loop_contents();
+    }
+    uint8_t ch;
+    tud_cdc_n_read(0, &ch, 1);
     printf("\nMODE24: Real Z80 WRITE / READback\n");
-    z80_pio_init(); z80_mem_init(); io_shared_init(); qmi_init();
-    uint8_t id[3]={0};
-    bool ok=qmi_direct_mode_start();
-    if (ok) { bool r=qmi_flash_read_register(CMD_READ_JEDEC_ID,id,3); bool stop=qmi_direct_mode_stop(); ok=r && stop && id[2]==0x16u; }
-    ok=ok && flp_service_init() && drive_size[1]==2048u && sector_size[1]==128u;
-    ok=ok && m24_block_read(m24_before);
-    if (!ok) { if(pt_issue_ready()) printf("Preparation: FAIL\n"); while(true) m24_poll(); }
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+    qmi_init();
+    uint8_t id[3] = {0};
+    bool ok = qmi_direct_mode_start();
+    if (ok) {
+        bool r = qmi_flash_read_register(CMD_READ_JEDEC_ID, id, 3);
+        bool stop = qmi_direct_mode_stop();
+        ok = r && stop && id[2] == 0x16u;
+    }
+    ok = ok && flp_service_init() && drive_size[1] == 2048u && sector_size[1] == 128u;
+    ok = ok && m24_block_read(m24_before);
+    if (!ok) {
+        if (pt_issue_ready())
+            printf("Preparation: FAIL\n");
+        while (true)
+            m24_poll();
+    }
     // Refuse to erase a block containing any pre-existing data.
-    for(unsigned i=0;i<4096u;++i) if(m24_before[i]!=0xffu) ok=false;
-    printf("Blank target block: %s\n",ok?"PASS":"FAIL");
-    if(!ok) while(true) m24_poll();
-    memset(mem,0xa5,sizeof(mem)); memcpy(mem,m24_program,sizeof(m24_program));
-    mem[0x3000]=mem[0x3001]=0;
+    for (unsigned i = 0; i < 4096u; ++i)
+        if (m24_before[i] != 0xffu)
+            ok = false;
+    printf("Blank target block: %s\n", ok ? "PASS" : "FAIL");
+    if (!ok)
+        while (true)
+            m24_poll();
+    memset(mem, 0xa5, sizeof(mem));
+    memcpy(mem, m24_program, sizeof(m24_program));
+    mem[0x3000] = mem[0x3001] = 0;
     printf("Starting Z80; no printf until stopped.\n");
     multicore_launch_core1(z80_core1_entry);
-    uint32_t t=time_us_32(); bool running=false; uint8_t result=0;
-    while(time_us_32()-t<M24_TIMEOUT) {
-        m24_poll(); z80_state_t st=z80_get_state();
-        if(st==Z80_STATE_RUNNING) running=true;
-        if(st==Z80_STATE_ERROR || (running && st==Z80_STATE_STOPPED)) break;
-        result=*(volatile uint8_t *)&mem[0x3000]; if(result) break;
+    uint32_t t = time_us_32();
+    bool running = false;
+    uint8_t result = 0;
+    while (time_us_32() - t < M24_TIMEOUT) {
+        m24_poll();
+        z80_state_t st = z80_get_state();
+        if (st == Z80_STATE_RUNNING)
+            running = true;
+        if (st == Z80_STATE_ERROR || (running && st == Z80_STATE_STOPPED))
+            break;
+        result = *(volatile uint8_t *)&mem[0x3000];
+        if (result)
+            break;
     }
-    uint32_t elapsed=time_us_32()-t;
-    atomic_store_explicit(&z80_reset_request,true,memory_order_release);
-    t=time_us_32(); while(z80_get_state()!=Z80_STATE_STOPPED && z80_get_state()!=Z80_STATE_ERROR && time_us_32()-t<M24_TIMEOUT) m24_poll();
-    if(z80_get_state()!=Z80_STATE_STOPPED) while(true) m24_poll();
-    t=time_us_32(); while(!flp_service_recover_poll()) { m24_poll(); if(time_us_32()-t>=M24_TIMEOUT) while(true) m24_poll(); }
-    ok=running && result==0xa5 && mem[0x3001]==3;
-    printf("Z80 result=%02X progress=%u elapsed=%lu us\n",result,mem[0x3001],(unsigned long)elapsed);
-    bool dma=true; for(unsigned i=0;i<128u;++i) if(mem[0x4000+i]!=m24_pattern(i)||mem[0x4100+i]!=m24_pattern(i)) dma=false;
-    printf("DMA pattern: %s\n",dma?"PASS":"FAIL"); ok &= dma;
-    unsigned errors=0; for(uint32_t i=0;i<65536u;++i) { if(i==0x3000||i==0x3001||(i>=0x4000&&i<0x4080)||(i>=0x4100&&i<0x4180)) continue; if(mem[i]!=(i<sizeof(m24_program)?m24_program[i]:0xa5)) ++errors; }
-    printf("Memory retention: %s (%u)\n",errors?"FAIL":"PASS",errors); ok &= errors==0;
-    bool read=m24_block_read(m24_after); if(!read) while(true) m24_poll();
-    bool target=true, neighbors=true;
-    for(unsigned i=0;i<4096u;++i) { if(i>=M24_OFFSET&&i<M24_OFFSET+128u) { if(m24_after[i]!=m24_pattern(i-M24_OFFSET)) target=false; } else if(m24_after[i]!=m24_before[i]) neighbors=false; }
-    printf("Physical target: %s\nAdjacent bytes: %s\n",target?"PASS":"FAIL",neighbors?"PASS":"FAIL"); ok &= target && neighbors;
+    uint32_t elapsed = time_us_32() - t;
+    atomic_store_explicit(&z80_reset_request, true, memory_order_release);
+    t = time_us_32();
+    while (z80_get_state() != Z80_STATE_STOPPED && z80_get_state() != Z80_STATE_ERROR && time_us_32() - t < M24_TIMEOUT)
+        m24_poll();
+    if (z80_get_state() != Z80_STATE_STOPPED)
+        while (true)
+            m24_poll();
+    t = time_us_32();
+    while (!flp_service_recover_poll()) {
+        m24_poll();
+        if (time_us_32() - t >= M24_TIMEOUT)
+            while (true)
+                m24_poll();
+    }
+    ok = running && result == 0xa5 && mem[0x3001] == 3;
+    printf("Z80 result=%02X progress=%u elapsed=%lu us\n", result, mem[0x3001], (unsigned long)elapsed);
+    bool dma = true;
+    for (unsigned i = 0; i < 128u; ++i)
+        if (mem[0x4000 + i] != m24_pattern(i) || mem[0x4100 + i] != m24_pattern(i))
+            dma = false;
+    printf("DMA pattern: %s\n", dma ? "PASS" : "FAIL");
+    ok &= dma;
+    unsigned errors = 0;
+    for (uint32_t i = 0; i < 65536u; ++i) {
+        if (i == 0x3000 || i == 0x3001 || (i >= 0x4000 && i < 0x4080) || (i >= 0x4100 && i < 0x4180))
+            continue;
+        if (mem[i] != (i < sizeof(m24_program) ? m24_program[i] : 0xa5))
+            ++errors;
+    }
+    printf("Memory retention: %s (%u)\n", errors ? "FAIL" : "PASS", errors);
+    ok &= errors == 0;
+    bool read = m24_block_read(m24_after);
+    if (!read)
+        while (true)
+            m24_poll();
+    bool target = true, neighbors = true;
+    for (unsigned i = 0; i < 4096u; ++i) {
+        if (i >= M24_OFFSET && i < M24_OFFSET + 128u) {
+            if (m24_after[i] != m24_pattern(i - M24_OFFSET))
+                target = false;
+        } else if (m24_after[i] != m24_before[i])
+            neighbors = false;
+    }
+    printf("Physical target: %s\nAdjacent bytes: %s\n", target ? "PASS" : "FAIL", neighbors ? "PASS" : "FAIL");
+    ok &= target && neighbors;
     // Restore only after successful verification; never erase blindly on failure.
-    if(ok) {
-        if(!pt_issue_floppy_write(1,M24_LBA,&m24_before[M24_OFFSET])) ok=false;
-        else { t=time_us_32(); while(!pt_floppy_is_done()||!pt_floppy_issue_ready()) { m24_poll(); if(time_us_32()-t>=M24_TIMEOUT) while(true) m24_poll(); } ok=pt_floppy_error_code()==PT_FLOPPY_RESULT_OK; }
-        if(ok) { if(!m24_block_read(m24_after)) while(true) m24_poll(); ok=memcmp(m24_before,m24_after,4096u)==0; }
-        printf("Original block restored: %s\n",ok?"PASS":"FAIL");
+    if (ok) {
+        if (!pt_issue_floppy_write(1, M24_LBA, &m24_before[M24_OFFSET]))
+            ok = false;
+        else {
+            t = time_us_32();
+            while (!pt_floppy_is_done() || !pt_floppy_issue_ready()) {
+                m24_poll();
+                if (time_us_32() - t >= M24_TIMEOUT)
+                    while (true)
+                        m24_poll();
+            }
+            ok = pt_floppy_error_code() == PT_FLOPPY_RESULT_OK;
+        }
+        if (ok) {
+            if (!m24_block_read(m24_after))
+                while (true)
+                    m24_poll();
+            ok = memcmp(m24_before, m24_after, 4096u) == 0;
+        }
+        printf("Original block restored: %s\n", ok ? "PASS" : "FAIL");
     }
-    printf("Step 6-7: %s\n",ok?"PASS":"FAIL");
-    while(true) m24_poll(); return 0;
+    printf("Step 6-7: %s\n", ok ? "PASS" : "FAIL");
+    while (true)
+        m24_poll();
+    return 0;
 }
 #endif // MODE 24
-
 
 #if Z80_TEST_8_3_MODE == 25
 #define M25_COUNT 50u
 #define M25_SIZE 128u
-#define M25_BYTES (M25_COUNT*M25_SIZE)
+#define M25_BYTES (M25_COUNT * M25_SIZE)
 #define M25_REF 0x1000u
 #define M25_DMA 0x4000u
 #define M25_RESULT 0x3000u
@@ -1436,85 +1831,484 @@ int z80_test_main(void) {
 static uint8_t m25_expected[M25_BYTES];
 // DI; select A; D=track, E=sector, C=remaining, HL=DMA.
 // Read loop advances CHS and DMA; compare all bytes with reference.
-static const uint8_t m25_program[]={
-    0xF3, 0xAF, 0xD3, 0x0A, 0x16, 0x00, 0x1E, 0x01, 0x0E, 0x32, 0x21, 0x00,
-    0x40, 0x7A, 0xD3, 0x0B, 0x7B, 0xD3, 0x0C, 0x7D, 0xD3, 0x0F, 0x7C, 0xD3,
-    0x10, 0xAF, 0xD3, 0x0D, 0xDB, 0x0E, 0xB7, 0xC2, 0x5A, 0x00, 0x3A, 0x01,
-    0x30, 0x3C, 0x32, 0x01, 0x30, 0x7D, 0xC6, 0x80, 0x6F, 0x7C, 0xCE, 0x00,
-    0x67, 0x1C, 0x7B, 0xFE, 0x1B, 0xC2, 0x3B, 0x00, 0x1E, 0x01, 0x14, 0x0D,
-    0xC2, 0x0D, 0x00, 0x21, 0x00, 0x40, 0x11, 0x00, 0x10, 0x01, 0x00, 0x19,
-    0x1A, 0xBE, 0xC2, 0x5F, 0x00, 0x13, 0x23, 0x0B, 0x78, 0xB1, 0xC2, 0x48,
-    0x00, 0x3E, 0xA5, 0xC3, 0x61, 0x00, 0x3E, 0xE1, 0xC3, 0x61, 0x00, 0x3E,
-    0xE2, 0x32, 0x00, 0x30, 0xC3, 0x64, 0x00,
+static const uint8_t m25_program[] = {
+    0xF3,
+    0xAF,
+    0xD3,
+    0x0A,
+    0x16,
+    0x00,
+    0x1E,
+    0x01,
+    0x0E,
+    0x32,
+    0x21,
+    0x00,
+    0x40,
+    0x7A,
+    0xD3,
+    0x0B,
+    0x7B,
+    0xD3,
+    0x0C,
+    0x7D,
+    0xD3,
+    0x0F,
+    0x7C,
+    0xD3,
+    0x10,
+    0xAF,
+    0xD3,
+    0x0D,
+    0xDB,
+    0x0E,
+    0xB7,
+    0xC2,
+    0x5A,
+    0x00,
+    0x3A,
+    0x01,
+    0x30,
+    0x3C,
+    0x32,
+    0x01,
+    0x30,
+    0x7D,
+    0xC6,
+    0x80,
+    0x6F,
+    0x7C,
+    0xCE,
+    0x00,
+    0x67,
+    0x1C,
+    0x7B,
+    0xFE,
+    0x1B,
+    0xC2,
+    0x3B,
+    0x00,
+    0x1E,
+    0x01,
+    0x14,
+    0x0D,
+    0xC2,
+    0x0D,
+    0x00,
+    0x21,
+    0x00,
+    0x40,
+    0x11,
+    0x00,
+    0x10,
+    0x01,
+    0x00,
+    0x19,
+    0x1A,
+    0xBE,
+    0xC2,
+    0x5F,
+    0x00,
+    0x13,
+    0x23,
+    0x0B,
+    0x78,
+    0xB1,
+    0xC2,
+    0x48,
+    0x00,
+    0x3E,
+    0xA5,
+    0xC3,
+    0x61,
+    0x00,
+    0x3E,
+    0xE1,
+    0xC3,
+    0x61,
+    0x00,
+    0x3E,
+    0xE2,
+    0x32,
+    0x00,
+    0x30,
+    0xC3,
+    0x64,
+    0x00,
 };
-_Static_assert(sizeof(m25_program)<M25_REF,"program overlap");
-_Static_assert(M25_REF+M25_BYTES<=M25_RESULT,"reference overlap");
-_Static_assert(M25_DMA+M25_BYTES<=65536u,"DMA overflow");
+
+//    DI
+
+//    XOR  A
+//    OUT  (0AH),A     ; Drive A
+
+//    LD   D,0         ; Track
+//    LD   E,1         ; Sector
+//    LD   C,50        ; Sector count
+//    LD   HL,4000H    ; DMA address
+
+// READ_LOOP:
+
+//    LD   A,D
+//    OUT  (0BH),A     ; FDCT
+
+//    LD   A,E
+//    OUT  (0CH),A     ; FDCS
+
+//    LD   A,L
+//    OUT  (0FH),A     ; DMAL
+
+//    LD   A,H
+//    OUT  (10H),A     ; DMAH
+
+//    XOR  A
+//    OUT  (0DH),A     ; FDCOP READ
+
+//    IN   A,(0EH)     ; FDCST
+//    OR   A
+//    JP   NZ,STATUS_FAIL
+
+//    ; Update progress
+
+//    LD   A,(3001H)
+//    INC  A
+//    LD   (3001H),A
+
+//    ; DMA address += 128
+
+//    LD   A,L
+//    ADD  A,80H
+//    LD   L,A
+//    LD   A,H
+//    ADC  A,0
+//    LD   H,A
+
+//    ; Advance CHS
+
+//    INC  E
+//    LD   A,E
+//    CP   27
+//    JP   NZ,NEXT
+
+//    LD   E,1
+//    INC  D
+
+// NEXT:
+//     DEC  C
+//     JP   NZ,READ_LOOP
+
+_Static_assert(sizeof(m25_program) < M25_REF, "program overlap");
+_Static_assert(M25_REF + M25_BYTES <= M25_RESULT, "reference overlap");
+_Static_assert(M25_DMA + M25_BYTES <= 65536u, "DMA overflow");
 static void m25_poll(void) {
-    tud_task(); cdc_send_poll(); cdc_receive_poll();
-    pt_qmi_flash_poll(); pt_qmi_floppy_poll(); flp_service_poll();
+    tud_task();
+    cdc_send_poll();
+    cdc_receive_poll();
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+    flp_service_poll();
     tight_loop_contents();
 }
 static bool m25_prepare(void) {
-    memset(mem,0xA5,sizeof(mem));
-    memcpy(mem,m25_program,sizeof(m25_program));
-    mem[M25_RESULT]=mem[M25_PROGRESS]=0;
-    for(unsigned i=0;i<M25_COUNT;++i) {
-        if(!flp_service_is_idle() || !pt_issue_floppy_read(0,i,&m25_expected[i*M25_SIZE])) return false;
-        uint32_t start=time_us_32();
-        while(!pt_floppy_is_done() || !pt_floppy_issue_ready()) {
+    memset(mem, 0xA5, sizeof(mem));
+    memcpy(mem, m25_program, sizeof(m25_program));
+    mem[M25_RESULT] = mem[M25_PROGRESS] = 0;
+    for (unsigned i = 0; i < M25_COUNT; ++i) {
+        if (!flp_service_is_idle() || !pt_issue_floppy_read(0, i, &m25_expected[i * M25_SIZE]))
+            return false;
+        uint32_t start = time_us_32();
+        while (!pt_floppy_is_done() || !pt_floppy_issue_ready()) {
             m25_poll();
-            if((uint32_t)(time_us_32()-start)>=M25_TIMEOUT) return false;
+            if ((uint32_t)(time_us_32() - start) >= M25_TIMEOUT)
+                return false;
         }
-        if(pt_floppy_error_code()!=PT_FLOPPY_RESULT_OK) return false;
+        if (pt_floppy_error_code() != PT_FLOPPY_RESULT_OK)
+            return false;
     }
-    memcpy(&mem[M25_REF],m25_expected,M25_BYTES);
-    for(unsigned i=0;i<M25_BYTES;++i) mem[M25_DMA+i]=(uint8_t)~m25_expected[i];
+    memcpy(&mem[M25_REF], m25_expected, M25_BYTES);
+    for (unsigned i = 0; i < M25_BYTES; ++i)
+        mem[M25_DMA + i] = (uint8_t)~m25_expected[i];
     return true;
 }
 int z80_test_main(void) {
-    z80_gpio_init(); stdio_init_all();
-    while(!tud_cdc_n_available(0)){tud_task(); tight_loop_contents();}
-    uint8_t ch; tud_cdc_n_read(0,&ch,1);
+    z80_gpio_init();
+    stdio_init_all();
+    //
+    // Wait until USB CDC is connected and ready to transmit.
+    //
+    while (!tud_cdc_n_connected(0) ||
+           tud_cdc_n_write_available(0) == 0u) {
+
+        tud_task();
+        tight_loop_contents();
+    }
+    printf("\n---- rp2350b start -----");
     printf("\nCP/M Step 6-8: MODE25 sequential READ\n");
-    z80_pio_init(); z80_mem_init(); io_shared_init(); qmi_init();
-    bool ok=flp_service_init() && m25_prepare();
-    if(pt_floppy_issue_ready()) printf("Preparation: %s\n",ok?"PASS":"FAIL");
-    if(!ok){while(true)m25_poll();}
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+    qmi_init();
+    bool ok = flp_service_init() && m25_prepare();
+    if (pt_floppy_issue_ready())
+        printf("Preparation: %s\n", ok ? "PASS" : "FAIL");
+    if (!ok) {
+        while (true)
+            m25_poll();
+    }
     printf("Starting Z80; no printf until stopped.\n");
     multicore_launch_core1(z80_core1_entry);
-    uint32_t start=time_us_32(); bool running=false; uint8_t result=0;
-    while((uint32_t)(time_us_32()-start)<M25_TIMEOUT){
-        m25_poll(); z80_state_t state=z80_get_state();
-        if(state==Z80_STATE_RUNNING)running=true;
-        if(state==Z80_STATE_ERROR || (running && state==Z80_STATE_STOPPED))break;
-        result=*(volatile uint8_t *)&mem[M25_RESULT]; if(result)break;
+    uint32_t start = time_us_32();
+    bool running = false;
+    uint8_t result = 0;
+    while ((uint32_t)(time_us_32() - start) < M25_TIMEOUT) {
+        m25_poll();
+        z80_state_t state = z80_get_state();
+        if (state == Z80_STATE_RUNNING)
+            running = true;
+        if (state == Z80_STATE_ERROR || (running && state == Z80_STATE_STOPPED))
+            break;
+        result = *(volatile uint8_t *)&mem[M25_RESULT];
+        if (result)
+            break;
     }
-    uint32_t elapsed=time_us_32()-start;
-    atomic_store_explicit(&z80_reset_request,true,memory_order_release);
-    start=time_us_32();
-    while(z80_get_state()!=Z80_STATE_STOPPED && z80_get_state()!=Z80_STATE_ERROR && (uint32_t)(time_us_32()-start)<M25_TIMEOUT)m25_poll();
-    bool stopped=z80_get_state()==Z80_STATE_STOPPED, idle=false;
-    if(stopped){start=time_us_32(); do{m25_poll(); idle=flp_service_recover_poll();}while(!idle && (uint32_t)(time_us_32()-start)<M25_TIMEOUT);}
-    if(!stopped || !idle){while(true)m25_poll();}
-    printf("Core1 running: %s\n",running?"PASS":"FAIL");
-    printf("Z80 result=%02X progress=%u elapsed=%lu us\n",result,mem[M25_PROGRESS],(unsigned long)elapsed);
-    unsigned bad=0;
-    for(unsigned i=0;i<M25_COUNT;++i)if(memcmp(&mem[M25_DMA+i*M25_SIZE],&m25_expected[i*M25_SIZE],M25_SIZE)){++bad; printf("LBA %u: FAIL\n",i);}
-    uint32_t errors=0;
-    for(uint32_t a=0;a<sizeof(mem);++a){
-        if(a==M25_RESULT || a==M25_PROGRESS || (a>=M25_DMA && a<M25_DMA+M25_BYTES))continue;
-        uint8_t expected=0xA5;
-        if(a<sizeof(m25_program))expected=m25_program[a];
-        if(a>=M25_REF && a<M25_REF+M25_BYTES)expected=m25_expected[a-M25_REF];
-        if(mem[a]!=expected)++errors;
+    uint32_t elapsed = time_us_32() - start;
+    atomic_store_explicit(&z80_reset_request, true, memory_order_release);
+    start = time_us_32();
+    while (z80_get_state() != Z80_STATE_STOPPED && z80_get_state() != Z80_STATE_ERROR && (uint32_t)(time_us_32() - start) < M25_TIMEOUT)
+        m25_poll();
+    bool stopped = z80_get_state() == Z80_STATE_STOPPED, idle = false;
+    if (stopped) {
+        start = time_us_32();
+        do {
+            m25_poll();
+            idle = flp_service_recover_poll();
+        } while (!idle && (uint32_t)(time_us_32() - start) < M25_TIMEOUT);
     }
-    printf("DMA 6400 bytes: %s (bad sectors=%u)\n",bad?"FAIL":"PASS",bad);
-    printf("Memory retention: %s (errors=%lu)\n",errors?"FAIL":"PASS",(unsigned long)errors);
+    if (!stopped || !idle) {
+        while (true)
+            m25_poll();
+    }
+    printf("Core1 running: %s\n", running ? "PASS" : "FAIL");
+    printf("Z80 result=%02X progress=%u elapsed=%lu us\n", result, mem[M25_PROGRESS], (unsigned long)elapsed);
+    unsigned bad = 0;
+    for (unsigned i = 0; i < M25_COUNT; ++i)
+        if (memcmp(&mem[M25_DMA + i * M25_SIZE], &m25_expected[i * M25_SIZE], M25_SIZE)) {
+            ++bad;
+            printf("LBA %u: FAIL\n", i);
+        }
+    uint32_t errors = 0;
+    for (uint32_t a = 0; a < sizeof(mem); ++a) {
+        if (a == M25_RESULT || a == M25_PROGRESS || (a >= M25_DMA && a < M25_DMA + M25_BYTES))
+            continue;
+        uint8_t expected = 0xA5;
+        if (a < sizeof(m25_program))
+            expected = m25_program[a];
+        if (a >= M25_REF && a < M25_REF + M25_BYTES)
+            expected = m25_expected[a - M25_REF];
+        if (mem[a] != expected)
+            ++errors;
+    }
+    printf("DMA 6400 bytes: %s (bad sectors=%u)\n", bad ? "FAIL" : "PASS", bad);
+    printf("Memory retention: %s (errors=%lu)\n", errors ? "FAIL" : "PASS", (unsigned long)errors);
     printf("Z80 stopped / service idle: PASS\n");
-    printf("Step 6-8: %s\n",running && result==0xA5 && mem[M25_PROGRESS]==M25_COUNT && !bad && !errors?"PASS":"FAIL");
-    while(true)m25_poll(); return 0;
+    printf("Step 6-8: %s\n", running && result == 0xA5 && mem[M25_PROGRESS] == M25_COUNT && !bad && !errors ? "PASS" : "FAIL");
+    while (true)
+        m25_poll();
+    return 0;
 }
 #endif // MODE 25
+//
+// MODE 26:
+// CP/M Step 7-1: Boot monitor and cold boot.
+//
+
+#if Z80_TEST_8_3_MODE == 26
+
+//
+// Core0 service polling.
+//
+// Used both during boot monitor operation
+// and during Z80 execution.
+//
+// Do not block.
+//
+
+static void m26_poll(void) {
+
+    //
+    // USB CDC service.
+    //
+
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    //
+    // QMI flash and floppy services.
+    //
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+
+    tight_loop_contents();
+}
+
+
+//
+// MODE 26 main.
+//
+
+int z80_test_main(void) {
+
+    //
+    // Initialize GPIO.
+    // Keep Z80 in RESET.
+    //
+
+    z80_gpio_init();
+
+    //
+    // Initialize USB CDC.
+    // Wait for terminal connection.
+    //
+
+    stdio_init_all();
+
+    cdc_wait_connected();
+
+    printf("\n------ rp2350 start ------\n");
+    printf("CP/M Step 7-1: Boot monitor\n");
+    printf("Test mode: 26\n");
+
+    //
+    // Initialize PIO and Z80 main memory.
+    //
+
+    z80_pio_init();
+
+    z80_mem_init();
+
+    //
+    // Initialize shared I/O registers.
+    //
+
+    io_shared_init();
+
+    //
+    // Initialize Core0 -> Core1 control flags.
+    //
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    //
+    // Initialize QMI.
+    //
+
+    qmi_init();
+
+    //
+    // Initialize floppy service.
+    //
+
+    if (!flp_service_init()) {
+
+        printf("Floppy service initialization: FAIL\n");
+
+        //
+        // Fatal startup error.
+        // Keep Z80 in RESET.
+        //
+
+        while (true) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    printf("Floppy service initialization: PASS\n");
+
+    //
+    // Confirm floppy geometry.
+    //
+
+    bool geometry_ok =
+        drive_size[0] == 2048u &&
+        drive_size[1] == 2048u &&
+        sector_size[0] == 128u &&
+        sector_size[1] == 128u;
+
+    printf("Floppy geometry: %s\n",
+           geometry_ok ? "PASS" : "FAIL");
+
+    if (!geometry_ok) {
+
+        //
+        // Do not launch Core1 with invalid geometry.
+        //
+
+        while (true) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    //
+    // Confirm initial floppy service state.
+    //
+
+    if (!flp_service_is_idle()) {
+
+        printf("Initial floppy service idle: FAIL\n");
+
+        while (true) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    printf("Initial floppy service idle: PASS\n");
+
+    //
+    // Launch Core1.
+    //
+    // Core1 enters boot_monitor_run() before
+    // starting the Z80 clock.
+    //
+
+    printf("Launching Core1 boot monitor...\n");
+
+    multicore_launch_core1(z80_core1_entry);
+
+    //
+    // Core0 main service loop.
+    //
+    // Do not wait for Z80_STATE_RUNNING here.
+    //
+    // Core1 may remain in the boot monitor
+    // indefinitely, waiting for terminal commands.
+    //
+    // Do not use printf after launching Core1.
+    //
+
+    while (true) {
+
+        m26_poll();
+    }
+
+    return 0;
+}
+
+#endif // MODE 26
 
 #endif // MODE >= 19

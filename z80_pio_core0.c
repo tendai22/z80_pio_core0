@@ -19,6 +19,7 @@
 #include "z80_test.h"
 
 #include "cpm_io.h"
+#include "boot_monitor.h"
 
 //
 // Core0 -> Core1
@@ -1137,6 +1138,19 @@ __attribute__((noinline)) void __time_critical_func(z80_core1_entry)(void) {
     //
 
     z80_clk_init();
+
+#if Z80_USE_BOOT_MONITOR
+    //
+    // RESET# remains asserted.
+    // Z80 clock remains stopped.
+    //
+    // Core0 continues CDC and floppy service polling.
+    //
+    // Return only after the boot sector has been
+    // successfully loaded into mem[0x0000].
+    //
+    boot_monitor_run();
+#endif
 
     while (true) {
 
