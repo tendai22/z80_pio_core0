@@ -38,6 +38,7 @@
 #include "raw_service.h"
 #include "vuart.h"
 #include "z80_test.h"
+#include "raw_client.h"
 
 #if Z80_TEST_8_3_MODE >= 19
 
@@ -5070,5 +5071,1033 @@ int z80_test_main(void) {
 }
 
 #endif // MODE 29
+#if Z80_TEST_8_3_MODE == 30
+
+#define M30_DRIVE          1u
+#define M30_OFFSET         0x0003F000u
+#define M30_ADDRESS        0x003FF000u
+#define M30_METADATA_SIZE  32u
+#define M30_DATA_SIZE      (RAW_BLOCK_SIZE - M30_METADATA_SIZE)
+#define M30_TIMEOUT_US     30000000u
+#define M30_REPEAT         100u
+#define M30_LOG_MAX        128u
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "MODE30 requires 4 MiB Flash");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "MODE30 requires 256 KiB Drive B");
+
+_Static_assert(
+    FLASH_SIZE - DRIVE_B_SIZE + M30_OFFSET
+        == M30_ADDRESS,
+    "Invalid MODE30 test address");
+
+//
+// Test-only buffers.
+// Production raw_client does not require these.
+//
+static uint8_t m30_backup[RAW_BLOCK_SIZE];
+static uint8_t m30_expected[RAW_BLOCK_SIZE];
+
+//
+// Core1 -> Core0 test result log.
+//
+typedef struct {
+    const char *label;
+    bool pass;
+    bool api_result;
+
+    uint32_t error;
+    uint32_t detail;
+    uint32_t elapsed;
+
+} m30_log_t;
+
+static m30_log_t m30_log[M30_LOG_MAX];
+
+static uint32_t m30_checks;
+static uint32_t m30_errors;
+
+static atomic_bool m30_started;
+static atomic_bool m30_done;
+
+//
+// Core1 private test state.
+// Core0 reads these only after DONE.
+//
+static bool m30_session;
+static bool m30_backup_valid;
+static bool m30_write_attempted;
+
+static uint32_t m30_original_crc;
+static uint32_t m30_restored_crc;
+static uint32_t m30_repeat_elapsed;
+
+//
+// Core1 test result recording.
+// No printf here.
+//
+static bool m30_record(
+    const char *label,
+    bool pass,
+    bool api_result,
+    uint32_t error,
+    uint32_t detail,
+    uint32_t elapsed)
+{
+    if (m30_checks >= M30_LOG_MAX) {
+        ++m30_errors;
+        return false;
+    }
+
+    m30_log_t *p = &m30_log[m30_checks++];
+
+    p->label = label;
+    p->pass = pass;
+    p->api_result = api_result;
+
+    p->error = error;
+    p->detail = detail;
+    p->elapsed = elapsed;
+
+    if (!pass)
+        ++m30_errors;
+
+    return pass;
+}
+
+static bool m30_check(
+    const char *label,
+    bool pass)
+{
+    return m30_record(
+        label, pass, false,
+        0u, 0u, 0u);
+}
+
+//
+// Shared handshake idle.
+// Safe to inspect from Core1.
+//
+static bool m30_flags_idle(void)
+{
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
+}
+
+//
+// Check API result immediately after return.
+//
+static bool m30_api_result(
+    const char *label,
+    uint32_t error,
+    uint32_t expected_error,
+    uint32_t start)
+{
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    uint32_t detail = raw_get_detail();
+
+    bool pass =
+        error == expected_error &&
+        detail == 0u &&
+        m30_flags_idle();
+
+    return m30_record(
+        label, pass, true,
+        error, detail, elapsed);
+}
+
+//
+// API test wrappers.
+//
+static bool m30_acquire(
+    const char *label,
+    uint32_t drive,
+    uint32_t expected_error)
+{
+    uint32_t start = time_us_32();
+
+    uint32_t error = raw_acquire(drive);
+
+    if (error == RAW_ERR_OK)
+        m30_session = true;
+
+    return m30_api_result(
+        label, error,
+        expected_error, start);
+}
+
+static bool m30_release(
+    const char *label,
+    uint32_t expected_error)
+{
+    uint32_t start = time_us_32();
+
+    uint32_t error = raw_release();
+
+    if (error == RAW_ERR_OK)
+        m30_session = false;
+
+    return m30_api_result(
+        label, error,
+        expected_error, start);
+}
+
+static bool m30_read(
+    const char *label,
+    uint32_t offset,
+    uint32_t length,
+    uint32_t expected_error)
+{
+    uint32_t start = time_us_32();
+
+    uint32_t error =
+        raw_read(offset, length);
+
+    return m30_api_result(
+        label, error,
+        expected_error, start);
+}
+
+static bool m30_write(
+    const char *label,
+    uint32_t offset,
+    uint32_t length,
+    uint32_t expected_error)
+{
+    uint32_t start = time_us_32();
+
+    uint32_t error =
+        raw_write(offset, length);
+
+    return m30_api_result(
+        label, error,
+        expected_error, start);
+}
+
+//
+// A: Core1 initial state.
+//
+static bool m30_test_a(void)
+{
+    return m30_check(
+        "A: Core1 initial state",
+        m30_flags_idle() &&
+        raw_get_detail() == 0u &&
+        flash_owner_get() == FLASH_OWNER_NONE);
+}
+
+//
+// B: API calls without session.
+//
+static bool m30_test_b(void)
+{
+    if (!m30_read(
+            "B: READ without session",
+            0u, 128u,
+            RAW_ERR_OWNER))
+        return false;
+
+    if (!m30_write(
+            "B: WRITE without session",
+            M30_OFFSET, 128u,
+            RAW_ERR_OWNER))
+        return false;
+
+    return m30_release(
+        "B: RELEASE without session",
+        RAW_ERR_OWNER);
+}
+
+//
+// C: Acquire Drive A.
+//
+static bool m30_test_c(void)
+{
+    if (!m30_acquire(
+            "C: Invalid drive rejected",
+            2u, RAW_ERR_DRIVE))
+        return false;
+
+    if (!m30_acquire(
+            "C: ACQUIRE Drive A",
+            0u, RAW_ERR_OK))
+        return false;
+
+    if (!m30_acquire(
+            "C: Duplicate ACQUIRE rejected",
+            1u, RAW_ERR_BUSY))
+        return false;
+
+    return m30_check(
+        "C: RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+}
+
+//
+// D: Full / partial READ.
+//
+// Full READ provides the reference data.
+// Partial READ must not modify the buffer tail.
+//
+static bool m30_test_d(void)
+{
+    static const uint32_t lengths[] = {
+        2304u, 257u, 128u, 1u
+    };
+
+    if (!m30_read(
+            "D: Drive A full READ",
+            0u, RAW_BLOCK_SIZE,
+            RAW_ERR_OK))
+        return false;
+
+    memcpy(
+        m30_expected,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    //
+    // Confirm another full READ.
+    //
+    memset(raw_buffer, 0xA5, RAW_BLOCK_SIZE);
+
+    if (!m30_read(
+            "D: Repeated full READ",
+            0u, RAW_BLOCK_SIZE,
+            RAW_ERR_OK))
+        return false;
+
+    if (!m30_check(
+            "D: Full READ comparison",
+            memcmp(
+                raw_buffer,
+                m30_expected,
+                RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    for (uint32_t n = 0;
+         n < sizeof(lengths) / sizeof(lengths[0]);
+         ++n) {
+
+        uint32_t length = lengths[n];
+
+        //
+        // Every byte differs from reference.
+        //
+        for (uint32_t i = 0;
+             i < RAW_BLOCK_SIZE;
+             ++i) {
+
+            raw_buffer[i] =
+                m30_expected[i] ^ 0xFFu;
+        }
+
+        if (!m30_read(
+                "D: Partial READ",
+                0u, length,
+                RAW_ERR_OK))
+            return false;
+
+        if (!m30_check(
+                "D: Partial data comparison",
+                memcmp(
+                    raw_buffer,
+                    m30_expected,
+                    length) == 0))
+            return false;
+
+        bool tail_ok = true;
+
+        for (uint32_t i = length;
+             i < RAW_BLOCK_SIZE;
+             ++i) {
+
+            uint8_t expected =
+                m30_expected[i] ^ 0xFFu;
+
+            if (raw_buffer[i] != expected) {
+                tail_ok = false;
+                break;
+            }
+        }
+
+        if (!m30_check(
+                "D: Buffer tail retained",
+                tail_ok))
+            return false;
+    }
+
+    return true;
+}
+
+//
+// E: Switch to Drive B.
+//
+static bool m30_test_e(void)
+{
+    if (!m30_release(
+            "E: RELEASE Drive A",
+            RAW_ERR_OK))
+        return false;
+
+    if (!m30_check(
+            "E: Owner NONE",
+            flash_owner_get() == FLASH_OWNER_NONE))
+        return false;
+
+    return m30_acquire(
+        "E: ACQUIRE Drive B",
+        M30_DRIVE, RAW_ERR_OK);
+}
+
+//
+// F: Backup original test block.
+//
+static bool m30_test_f(void)
+{
+    if (!m30_read(
+            "F: Original block READ",
+            M30_OFFSET, RAW_BLOCK_SIZE,
+            RAW_ERR_OK))
+        return false;
+
+    memcpy(
+        m30_backup,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m30_original_crc =
+        crc32_compute(
+            m30_backup,
+            RAW_BLOCK_SIZE);
+
+    memset(raw_buffer, 0x5A, RAW_BLOCK_SIZE);
+
+    if (!m30_read(
+            "F: Backup confirmation READ",
+            M30_OFFSET, RAW_BLOCK_SIZE,
+            RAW_ERR_OK))
+        return false;
+
+    if (!m30_check(
+            "F: Backup comparison",
+            memcmp(
+                raw_buffer,
+                m30_backup,
+                RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    memcpy(
+        m30_expected,
+        m30_backup,
+        RAW_BLOCK_SIZE);
+
+    m30_backup_valid = true;
+
+    return m30_check(
+        "F: Backup valid",
+        m30_backup_valid);
+}
+
+//
+// G/H: WRITE and independent READ.
+//
+// Preserve original metadata.
+// Compare all 4096 bytes after WRITE.
+//
+static bool m30_write_case(
+    uint32_t length,
+    uint8_t mask)
+{
+    if (!m30_backup_valid ||
+        !m30_session ||
+        !m30_flags_idle()) {
+
+        return m30_check(
+            "WRITE precondition", false);
+    }
+
+    uint32_t changed_length =
+        length == RAW_BLOCK_SIZE
+        ? M30_DATA_SIZE
+        : length;
+
+    for (uint32_t i = 0;
+         i < changed_length;
+         ++i) {
+
+        m30_expected[i] ^= mask;
+    }
+
+    //
+    // Incorrect data in unused buffer tail.
+    //
+    for (uint32_t i = 0;
+         i < RAW_BLOCK_SIZE;
+         ++i) {
+
+        raw_buffer[i] =
+            m30_expected[i] ^ 0xFFu;
+    }
+
+    memcpy(
+        raw_buffer,
+        m30_expected,
+        length);
+
+    //
+    // Set before issuing WRITE.
+    //
+    m30_write_attempted = true;
+
+    if (!m30_write(
+            length == RAW_BLOCK_SIZE
+                ? "G: Full WRITE 4096"
+                : "H: Partial WRITE 2304",
+            M30_OFFSET, length,
+            RAW_ERR_OK))
+        return false;
+
+    if (!m30_check(
+            "WRITE Verify buffer comparison",
+            memcmp(
+                raw_buffer,
+                m30_expected,
+                RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    //
+    // Destroy RAM copy before independent READ.
+    //
+    for (uint32_t i = 0;
+         i < RAW_BLOCK_SIZE;
+         ++i) {
+
+        raw_buffer[i] =
+            m30_expected[i] ^ 0xFFu;
+    }
+
+    if (!m30_read(
+            "WRITE independent READ",
+            M30_OFFSET, RAW_BLOCK_SIZE,
+            RAW_ERR_OK))
+        return false;
+
+    if (!m30_check(
+            "Written data comparison",
+            memcmp(
+                raw_buffer,
+                m30_expected,
+                length) == 0))
+        return false;
+
+    if (!m30_check(
+            "Unmodified tail retention",
+            memcmp(
+                raw_buffer + length,
+                m30_expected + length,
+                RAW_BLOCK_SIZE - length) == 0))
+        return false;
+
+    if (!m30_check(
+            "Metadata retention",
+            memcmp(
+                raw_buffer + M30_DATA_SIZE,
+                m30_backup + M30_DATA_SIZE,
+                M30_METADATA_SIZE) == 0))
+        return false;
+
+    if (!m30_check(
+            "Full block comparison",
+            memcmp(
+                raw_buffer,
+                m30_expected,
+                RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    return m30_check(
+        "RAW session retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+}
+
+//
+// I: Restore original block.
+//
+static bool m30_restore(void)
+{
+    if (!m30_backup_valid ||
+        !m30_session ||
+        !m30_flags_idle() ||
+        flash_owner_get() != FLASH_OWNER_RAW) {
+
+        return m30_check(
+            "I: Restore precondition", false);
+    }
+
+    memcpy(
+        raw_buffer,
+        m30_backup,
+        RAW_BLOCK_SIZE);
+
+    if (!m30_write(
+            "I: Restore original block",
+            M30_OFFSET, RAW_BLOCK_SIZE,
+            RAW_ERR_OK))
+        return false;
+
+    memset(raw_buffer, 0xA5, RAW_BLOCK_SIZE);
+
+    if (!m30_read(
+            "I: Restore confirmation READ",
+            M30_OFFSET, RAW_BLOCK_SIZE,
+            RAW_ERR_OK))
+        return false;
+
+    if (!m30_check(
+            "I: Original block comparison",
+            memcmp(
+                raw_buffer,
+                m30_backup,
+                RAW_BLOCK_SIZE) == 0))
+        return false;
+
+    m30_restored_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    if (!m30_check(
+            "I: Original CRC32 restored",
+            m30_restored_crc ==
+                m30_original_crc))
+        return false;
+
+    m30_write_attempted = false;
+
+    return true;
+}
+
+//
+// J: Repeated ACQUIRE / RELEASE.
+//
+// Do not record every successful transaction.
+// Record only the overall result.
+//
+static bool m30_test_j(void)
+{
+    uint32_t start = time_us_32();
+
+    for (uint32_t i = 0;
+         i < M30_REPEAT;
+         ++i) {
+
+        uint32_t drive = i & 1u;
+
+        uint32_t error = raw_acquire(drive);
+
+        if (error == RAW_ERR_OK)
+            m30_session = true;
+
+        if (error != RAW_ERR_OK ||
+            raw_get_detail() != 0u ||
+            !m30_flags_idle() ||
+            flash_owner_get() != FLASH_OWNER_RAW) {
+
+            return m30_check(
+                "J: Repeated ACQUIRE", false);
+        }
+
+        error = raw_release();
+
+        if (error == RAW_ERR_OK)
+            m30_session = false;
+
+        if (error != RAW_ERR_OK ||
+            raw_get_detail() != 0u ||
+            !m30_flags_idle() ||
+            flash_owner_get() != FLASH_OWNER_NONE) {
+
+            return m30_check(
+                "J: Repeated RELEASE", false);
+        }
+    }
+
+    m30_repeat_elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    return m30_check(
+        "J: 100 ACQUIRE / RELEASE cycles",
+        true);
+}
+
+//
+// Core1 test entry.
+//
+// Never call printf or Core0 service functions.
+//
+static void m30_core1_entry(void)
+{
+    atomic_store_explicit(
+        &m30_started,
+        true,
+        memory_order_release);
+
+    bool ok =
+        m30_test_a() &&
+        m30_test_b() &&
+        m30_test_c() &&
+        m30_test_d() &&
+        m30_test_e() &&
+        m30_test_f();
+
+    if (ok) {
+        ok =
+            m30_write_case(
+                RAW_BLOCK_SIZE, 0x5Au) &&
+            m30_write_case(
+                2304u, 0xA5u);
+    }
+
+    //
+    // Attempt restoration even after a
+    // completed WRITE/comparison failure.
+    //
+    if (m30_write_attempted) {
+
+        bool restored = m30_restore();
+
+        ok = ok && restored;
+    }
+
+    //
+    // Release only after restoration.
+    //
+    if (m30_session &&
+        !m30_write_attempted &&
+        m30_flags_idle()) {
+
+        bool released = m30_release(
+            "I: RELEASE session",
+            RAW_ERR_OK);
+
+        ok = ok && released;
+    }
+
+    if (ok)
+        ok = m30_test_j();
+
+    m30_check(
+        "Core1 test completion",
+        ok && !m30_session &&
+        !m30_write_attempted);
+
+    //
+    // Publish all test results.
+    //
+    atomic_store_explicit(
+        &m30_done,
+        true,
+        memory_order_release);
+
+    //
+    // Do not access shared test data anymore.
+    //
+    while (true)
+        tight_loop_contents();
+}
+
+//
+// Core0 service poll.
+//
+static void m30_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+//
+// Core0-only final idle check.
+//
+static bool m30_all_idle(void)
+{
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
+}
+
+//
+// Main memory retention.
+//
+static void m30_prepare_memory(void)
+{
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        mem[i] =
+            (uint8_t)(i ^ (i >> 8) ^ 0x3Cu);
+    }
+}
+
+static bool m30_memory_retained(void)
+{
+    for (uint32_t i = 0;
+         i < 65536u;
+         ++i) {
+
+        uint8_t expected =
+            (uint8_t)(i ^ (i >> 8) ^ 0x3Cu);
+
+        if (mem[i] != expected)
+            return false;
+    }
+
+    return true;
+}
+
+//
+// Print only after acquiring DONE.
+//
+static void m30_print_results(void)
+{
+    for (uint32_t i = 0;
+         i < m30_checks;
+         ++i) {
+
+        const m30_log_t *p = &m30_log[i];
+
+        if (p->api_result) {
+
+            printf(
+                "   error=%lu detail=%lu"
+                " elapsed=%lu us\n",
+                (unsigned long)p->error,
+                (unsigned long)p->detail,
+                (unsigned long)p->elapsed);
+        }
+
+        printf(
+            "   %s: %s\n",
+            p->label,
+            p->pass ? "PASS" : "FAIL");
+    }
+
+    if (m30_backup_valid) {
+
+        printf(
+            "Original CRC32=%08lX\n",
+            (unsigned long)m30_original_crc);
+
+        printf(
+            "Restored CRC32=%08lX\n",
+            (unsigned long)m30_restored_crc);
+    }
+
+    printf(
+        "Repeated handshake elapsed=%lu us\n",
+        (unsigned long)m30_repeat_elapsed);
+
+    printf(
+        "\nChecks=%lu errors=%lu\n",
+        (unsigned long)m30_checks,
+        (unsigned long)m30_errors);
+
+    if (m30_write_attempted) {
+
+        printf(
+            "WARNING: Original block restoration"
+            " not confirmed\n");
+    }
+
+    printf(
+        "MODE 30: %s\n",
+        m30_errors == 0u &&
+        !m30_write_attempted
+            ? "ALL PASS"
+            : "FAIL");
+}
+
+//
+// MODE30 main: Core0.
+//
+int z80_test_main(void)
+{
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-3-4:"
+        " RAW Core1 Client test\n"
+        "Test mode: 30\n"
+        "Test address: %08lX\n",
+        (unsigned long)M30_ADDRESS);
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        flp_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok || !m30_all_idle()) {
+
+        printf("MODE 30: Initialization FAIL\n");
+
+        while (true) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m30_prepare_memory();
+
+    atomic_store_explicit(
+        &m30_started,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &m30_done,
+        false,
+        memory_order_relaxed);
+
+    printf("Launching Core1 test...\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m30_core1_entry);
+
+    //
+    // No printf during active test.
+    //
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+               &m30_done,
+               memory_order_acquire)) {
+
+        m30_poll();
+
+        if ((uint32_t)(time_us_32() - start)
+                >= M30_TIMEOUT_US) {
+
+            timeout = true;
+            break;
+        }
+    }
+
+    if (timeout) {
+
+        //
+        // Do not clear shared flags.
+        // Do not reset Core1.
+        // Do not release Flash ownership.
+        //
+        // Continue service polling.
+        // Report timeout only after lower
+        // Flash operation becomes idle.
+        //
+        while (!pt_issue_ready() ||
+               !pt_floppy_issue_ready()) {
+
+            m30_poll();
+        }
+
+        printf("MODE 30: TIMEOUT\n");
+
+        printf(
+            "Core1 started=%u\n",
+            (unsigned int)atomic_load_explicit(
+                &m30_started,
+                memory_order_acquire));
+
+        //
+        // Keep Core0 services alive.
+        //
+        while (true)
+            m30_poll();
+    }
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    //
+    // Core1 is finished.
+    // Core0 can now append final checks.
+    //
+    m30_check(
+        "K: Core1 startup",
+        atomic_load_explicit(
+            &m30_started,
+            memory_order_acquire));
+
+    m30_check(
+        "K: 64 KiB main memory retention",
+        m30_memory_retained());
+
+    m30_check(
+        "K: Final all idle",
+        m30_all_idle());
+
+    m30_print_results();
+
+    printf(
+        "Total elapsed=%lu us\n",
+        (unsigned long)elapsed);
+
+    //
+    // Keep USB connection alive.
+    //
+    while (true) {
+        tud_task();
+        tight_loop_contents();
+    }
+}
+
+#endif // MODE 30
 
 #endif // MODE >= 19

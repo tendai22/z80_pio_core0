@@ -62,7 +62,7 @@ _Static_assert(RAW_BLOCK_SIZE % PAGE_SIZE == 0u,
 //
 // MODE 29 destructive test guard.
 //
-#if Z80_TEST_8_3_MODE == 29
+#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30
 
 #define RAW_M29_TEST_DRIVE 1u
 #define RAW_M29_TEST_OFFSET 0x0003F000u
@@ -492,7 +492,7 @@ static bool raw_crc_poll(void)
 // validation performed by raw_validate_access().
 //
 static bool raw_write_allowed(void) {
-#if Z80_TEST_8_3_MODE == 29
+#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30
 
     return raw.drive == RAW_M29_TEST_DRIVE &&
            raw.offset == RAW_M29_TEST_OFFSET &&
