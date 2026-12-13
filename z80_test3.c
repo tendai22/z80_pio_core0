@@ -12,14 +12,28 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #include "pico/stdlib.h"
+#include "pico/multicore.h"
 #include "tusb.h"
 
 #include "boot_monitor.h"
 #include "cdc_console.h"
 #include "z80_pio_internal.h"
 #include "z80_test.h"
+#include "conf.h"
+#include "crc32.h"
+#include "flash_owner.h"
+#include "flp_service.h"
+#include "io_shared.h"
+#include "pt_qmi.h"
+#include "pt_qmi_floppy.h"
+#include "qmi_flash.h"
+#include "raw_client.h"
+#include "raw_service.h"
+#include "raw_test.h"
+#include "vuart.h"
 
 #if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 1
 
@@ -1045,5 +1059,1111 @@ int z80_test_main(void)
 }
 
 #endif // MODE 35 SUBTEST 2
+
+#if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 3
+
+//
+// MODE 35 SUBTEST 3:
+// xs command Flash integration test.
+//
+// Core0: CDC / QMI / FLOPPY / RAW services.
+// Core1: xs command execution and verification.
+//
+// Z80 remains in RESET.
+//
+
+#define M353_DRIVE       1u
+#define M353_OFFSET      0x0003F000u
+#define M353_ADDRESS     0x003FF000u
+#define M353_META_POS    (RAW_BLOCK_SIZE - DISK_METADATA_SIZE)
+#define M353_TIMEOUT_US  30000000u
+
+_Static_assert(NUM_DRIVE == 2u,
+               "Invalid drive count");
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "Invalid Flash capacity");
+
+_Static_assert(DRIVE_A_SIZE == 0x00040000u,
+               "Invalid Drive A capacity");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "Invalid Drive B capacity");
+
+_Static_assert(RAW_BLOCK_SIZE == 4096u,
+               "Invalid RAW block size");
+
+_Static_assert(DISK_METADATA_SIZE == 32u,
+               "Invalid metadata size");
+
+_Static_assert(M353_OFFSET ==
+               DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+               "Invalid test offset");
+
+_Static_assert(M353_ADDRESS ==
+               FLASH_SIZE - RAW_BLOCK_SIZE,
+               "Invalid test address");
+
+//
+// Independent backup and expected block.
+//
+static _Alignas(4) uint8_t
+    m353_backup[RAW_BLOCK_SIZE];
+
+static _Alignas(4) uint8_t
+    m353_expected[RAW_BLOCK_SIZE];
+
+static uint32_t m353_original_crc;
+static uint32_t m353_restored_crc;
+
+static bool m353_backup_valid;
+static bool m353_restore_required;
+static bool m353_restore_confirmed;
+
+static uint32_t m353_checks;
+static uint32_t m353_errors;
+
+static atomic_bool m353_done;
+
+//
+// Core1 check and report.
+//
+static bool m353_check(
+    const char *name,
+    bool pass)
+{
+    ++m353_checks;
+
+    if (!pass)
+        ++m353_errors;
+
+    vuprintf(
+        "   %s: %s\r\n",
+        name,
+        pass ? "PASS" : "FAIL");
+
+    return pass;
+}
+
+//
+// Shared RAW handshake state.
+//
+static bool m353_flags_idle(void)
+{
+    return
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+}
+
+//
+// Core1 session state checks.
+//
+static bool m353_session_safe(void)
+{
+    return
+        raw_session_matches(M353_DRIVE) &&
+        !raw_session_matches(0u) &&
+        flash_owner_get() == FLASH_OWNER_RAW &&
+        m353_flags_idle();
+}
+
+static bool m353_session_released(void)
+{
+    return
+        !raw_session_matches(0u) &&
+        !raw_session_matches(M353_DRIVE) &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        m353_flags_idle();
+}
+
+//
+// Core0-only idle check.
+//
+static bool m353_all_idle(void)
+{
+    return
+        raw_service_is_idle() &&
+        !raw_service_has_session() &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        pt_issue_ready() &&
+        pt_floppy_issue_ready() &&
+        flp_service_is_idle() &&
+        m353_flags_idle();
+}
+
+//
+// Core1: acquire Drive B.
+//
+static bool m353_acquire(void)
+{
+    if (!m353_check(
+            "RAW ACQUIRE",
+            raw_acquire(M353_DRIVE) == RAW_ERR_OK))
+        return false;
+
+    return m353_check(
+        "Drive B session",
+        m353_session_safe());
+}
+
+//
+// Core1: release current RAW session.
+//
+static bool m353_release(void)
+{
+    if (!m353_check(
+            "RAW RELEASE",
+            raw_release() == RAW_ERR_OK))
+        return false;
+
+    return m353_check(
+        "RAW session released",
+        m353_session_released());
+}
+
+//
+// Core1: independent physical block read.
+//
+static bool m353_read_block(void)
+{
+    if (!m353_session_safe())
+        return m353_check(
+            "READ session safety", false);
+
+    memset(raw_buffer, 0x5A, RAW_BLOCK_SIZE);
+
+    return m353_check(
+        "Physical READ",
+        raw_read(M353_OFFSET, RAW_BLOCK_SIZE)
+            == RAW_ERR_OK);
+}
+
+//
+// Core1: write one complete test block.
+//
+// Restoration is marked necessary before
+// issuing any destructive operation.
+//
+static bool m353_write_block(
+    const uint8_t *block)
+{
+    if (!m353_check(
+            "WRITE safety",
+            m353_backup_valid &&
+            m353_session_safe() &&
+            crc32_compute(
+                m353_backup, RAW_BLOCK_SIZE)
+                == m353_original_crc))
+        return false;
+
+    m353_restore_required = true;
+
+    memcpy(raw_buffer, block, RAW_BLOCK_SIZE);
+
+    return m353_check(
+        "Physical WRITE",
+        raw_write(M353_OFFSET, RAW_BLOCK_SIZE)
+            == RAW_ERR_OK);
+}
+
+
+//
+// A: Backup original physical block.
+//
+static bool m353_backup_block(void)
+{
+    vuprintf("\r\nA: Backup original block\r\n");
+
+    if (!m353_acquire())
+        return false;
+
+    if (!m353_read_block())
+        return false;
+
+    memcpy(
+        m353_backup,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m353_original_crc =
+        crc32_compute(
+            m353_backup,
+            RAW_BLOCK_SIZE);
+
+    //
+    // Independent second READ.
+    //
+    if (!m353_read_block())
+        return false;
+
+    bool ok = m353_check(
+        "Backup full block compare",
+        memcmp(
+            raw_buffer,
+            m353_backup,
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m353_check(
+        "Backup CRC32",
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE)
+            == m353_original_crc);
+
+    if (!ok)
+        return false;
+
+    m353_backup_valid = true;
+
+    vuprintf(
+        "   Original CRC32=%08lX\r\n",
+        (unsigned long)m353_original_crc);
+
+    return m353_release();
+}
+
+//
+// Compare actual physical block with expected.
+//
+// Core1 must not hold a session on entry.
+//
+static bool m353_verify_expected(void)
+{
+    if (!m353_acquire())
+        return false;
+
+    bool ok = m353_read_block();
+
+    if (ok) {
+
+        ok &= m353_check(
+            "Image area retained",
+            memcmp(
+                raw_buffer,
+                m353_backup,
+                M353_META_POS) == 0);
+
+        ok &= m353_check(
+            "Metadata bytes",
+            memcmp(
+                raw_buffer + M353_META_POS,
+                m353_expected + M353_META_POS,
+                DISK_METADATA_SIZE) == 0);
+
+        ok &= m353_check(
+            "Full block compare",
+            memcmp(
+                raw_buffer,
+                m353_expected,
+                RAW_BLOCK_SIZE) == 0);
+    }
+
+    bool released = m353_release();
+
+    return ok && released;
+}
+
+//
+// Prepare EMPTY or INVALID metadata.
+//
+// All non-metadata bytes are copied
+// from the original backup.
+//
+static bool m353_prepare_status(
+    disk_metadata_result_t status)
+{
+    memcpy(
+        m353_expected,
+        m353_backup,
+        RAW_BLOCK_SIZE);
+
+    if (status == DISK_METADATA_EMPTY) {
+
+        memset(
+            m353_expected + M353_META_POS,
+            0xFF,
+            DISK_METADATA_SIZE);
+
+    } else if (status == DISK_METADATA_INVALID) {
+
+        memset(
+            m353_expected + M353_META_POS,
+            0x00,
+            DISK_METADATA_SIZE);
+
+    } else {
+
+        return m353_check(
+            "Fixture status", false);
+    }
+
+    if (!m353_acquire())
+        return false;
+
+    bool ok = m353_write_block(m353_expected);
+
+    if (ok) {
+
+        disk_metadata_t metadata;
+
+        disk_metadata_error_t error;
+
+        disk_metadata_result_t result =
+            disk_metadata_read(
+                M353_DRIVE,
+                &metadata,
+                &error);
+
+        ok &= m353_check(
+            "Fixture metadata status",
+            result == status);
+    }
+
+    bool released = m353_release();
+
+    if (!ok || !released)
+        return false;
+
+    return m353_verify_expected();
+}
+
+//
+// Prepare expected VALID metadata.
+//
+// No Flash access.
+//
+static bool m353_expect_valid(
+    uint32_t size,
+    const char *filename)
+{
+    disk_metadata_t metadata = {0};
+
+    metadata.size = size;
+
+    size_t length = strlen(filename);
+
+    if (length > DISK_METADATA_FILENAME_MAX)
+        return m353_check(
+            "Expected filename length", false);
+
+    memcpy(
+        metadata.filename,
+        filename,
+        length);
+
+    memcpy(
+        m353_expected,
+        m353_backup,
+        RAW_BLOCK_SIZE);
+
+    return m353_check(
+        "Expected metadata encoding",
+        disk_metadata_encode(
+            M353_DRIVE,
+            &metadata,
+            m353_expected + M353_META_POS)
+            == DISK_METADATA_OK);
+}
+
+
+//
+// Execute one xs command and check RAW statistics.
+//
+static bool m353_command(
+    const char *command,
+    bool expected_result,
+    uint32_t reads,
+    uint32_t erases)
+{
+    char text[128];
+
+    size_t length = strlen(command);
+
+    if (length >= sizeof(text))
+        return m353_check(
+            "Command length", false);
+
+    memcpy(text, command, length + 1u);
+
+    if (!m353_check(
+            "Initial session released",
+            m353_session_released() &&
+            !bm_test_raw_release_failed()))
+        return false;
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    vuprintf(
+        "\r\n] %s\r\n",
+        command);
+
+    raw_test_get_stats(&before);
+
+    bool result =
+        bm_test_xs_execute(text);
+
+    raw_test_get_stats(&after);
+
+    bool ok = m353_check(
+        "Command result",
+        result == expected_result);
+
+    ok &= m353_check(
+        "RAW session released",
+        m353_session_released());
+
+    ok &= m353_check(
+        "Release failure not latched",
+        !bm_test_raw_release_failed());
+
+    ok &= m353_check(
+        "Normal READ count",
+        after.read_issue_count -
+            before.read_issue_count == reads);
+
+    ok &= m353_check(
+        "Tail READ count",
+        after.tail_read_issue_count -
+            before.tail_read_issue_count == 0u);
+
+    ok &= m353_check(
+        "ERASE entry count",
+        after.erase_enter_count -
+            before.erase_enter_count == erases);
+
+    ok &= m353_check(
+        "ERASE issue count",
+        after.erase_issue_count -
+            before.erase_issue_count == erases);
+
+    ok &= m353_check(
+        "PROGRAM issue count",
+        after.program_issue_count -
+            before.program_issue_count ==
+                erases * 16u);
+
+    ok &= m353_check(
+        "Verify READ count",
+        after.verify_read_issue_count -
+            before.verify_read_issue_count == erases);
+
+    if (!ok)
+        return false;
+
+    return m353_verify_expected();
+}
+
+//
+// I: Safe write rejection.
+//
+// Use the already backed-up block only.
+// Do not attempt destructive writes to an
+// unbacked-up address.
+//
+static bool m353_test_guard(void)
+{
+    vuprintf(
+        "\r\nI: Argument / safety checks\r\n");
+
+    if (!m353_command(
+            "xs b 129",
+            false, 0u, 0u))
+        return false;
+
+    if (!m353_command(
+            "xs c",
+            false, 0u, 0u))
+        return false;
+
+    if (!m353_command(
+            "xs b *.dsk",
+            false, 0u, 0u))
+        return false;
+
+    //
+    // Attempt WRITE without a RAW session.
+    // No valid destructive request is issued.
+    //
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    uint32_t result =
+        raw_write(M353_OFFSET, RAW_BLOCK_SIZE);
+
+    raw_test_get_stats(&after);
+
+    bool ok = m353_check(
+        "WRITE without session rejected",
+        result == RAW_ERR_OWNER);
+
+    ok &= m353_check(
+        "No ERASE issued",
+        after.erase_issue_count ==
+            before.erase_issue_count);
+
+    ok &= m353_check(
+        "No PROGRAM issued",
+        after.program_issue_count ==
+            before.program_issue_count);
+
+    if (!ok)
+        return false;
+
+    return m353_verify_expected();
+}
+
+
+//
+// Core1 integration test sequence.
+//
+static bool m353_run_tests(void)
+{
+    //
+    // A: Backup.
+    //
+    if (!m353_backup_block())
+        return false;
+
+    //
+    // B: EMPTY metadata.
+    //
+    vuprintf("\r\nB: EMPTY metadata\r\n");
+
+    if (!m353_prepare_status(
+            DISK_METADATA_EMPTY))
+        return false;
+
+    if (!m353_command(
+            "xs b",
+            true, 1u, 0u))
+        return false;
+
+    if (!m353_command(
+            "xs b test.dsk",
+            false, 1u, 0u))
+        return false;
+
+    //
+    // C: Create metadata.
+    //
+    vuprintf("\r\nC: Create metadata\r\n");
+
+    if (!m353_expect_valid(
+            256256u, "test.dsk"))
+        return false;
+
+    if (!m353_command(
+            "xs b 256256 test.dsk",
+            true, 2u, 1u))
+        return false;
+
+    if (!m353_command(
+            "xs b",
+            true, 1u, 0u))
+        return false;
+
+    //
+    // D: Update filename, retain SIZE.
+    //
+    vuprintf("\r\nD: Update FILENAME\r\n");
+
+    if (!m353_expect_valid(
+            256256u, "test2.dsk"))
+        return false;
+
+    if (!m353_command(
+            "xs b test2.dsk",
+            true, 2u, 1u))
+        return false;
+
+    //
+    // E: Update SIZE, retain filename.
+    //
+    vuprintf("\r\nE: Update SIZE\r\n");
+
+    if (!m353_expect_valid(
+            262016u, "test2.dsk"))
+        return false;
+
+    if (!m353_command(
+            "xs b 262016",
+            true, 2u, 1u))
+        return false;
+
+    //
+    // F: Clear filename.
+    //
+    vuprintf("\r\nF: Clear FILENAME\r\n");
+
+    if (!m353_expect_valid(
+            262016u, ""))
+        return false;
+
+    if (!m353_command(
+            "xs b *",
+            true, 2u, 1u))
+        return false;
+
+    //
+    // G: Identical update.
+    //
+    vuprintf("\r\nG: Identical update\r\n");
+
+    if (!m353_command(
+            "xs b 262016 *",
+            true, 2u, 0u))
+        return false;
+
+    //
+    // H: INVALID metadata.
+    //
+    vuprintf("\r\nH: INVALID metadata\r\n");
+
+    if (!m353_prepare_status(
+            DISK_METADATA_INVALID))
+        return false;
+
+    if (!m353_command(
+            "xs b",
+            true, 1u, 0u))
+        return false;
+
+    if (!m353_command(
+            "xs b *",
+            false, 1u, 0u))
+        return false;
+
+    if (!m353_expect_valid(
+            128u, "12345"))
+        return false;
+
+    if (!m353_command(
+            "xs b 128 12345",
+            true, 2u, 1u))
+        return false;
+
+    //
+    // I: Invalid requests.
+    //
+    return m353_test_guard();
+}
+
+
+//
+// J: Restore original physical block.
+//
+// Never retry a failed restoration automatically.
+//
+static bool m353_restore(void)
+{
+    vuprintf("\r\nJ: Restore original block\r\n");
+
+    if (!m353_check(
+            "Backup integrity",
+            m353_backup_valid &&
+            crc32_compute(
+                m353_backup, RAW_BLOCK_SIZE)
+                == m353_original_crc))
+        return false;
+
+    if (!m353_check(
+            "Restoration permitted",
+            !bm_test_raw_release_failed()))
+        return false;
+
+    //
+    // Reuse the existing session only when
+    // its ownership is confirmed.
+    //
+    if (!m353_session_safe()) {
+
+        if (!m353_check(
+                "Safe to acquire",
+                m353_session_released()))
+            return false;
+
+        if (!m353_acquire())
+            return false;
+    }
+
+    //
+    // Restore complete original block.
+    //
+    if (!m353_write_block(m353_backup))
+        return false;
+
+    //
+    // Independent physical READ.
+    //
+    if (!m353_read_block())
+        return false;
+
+    m353_restored_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    bool ok = m353_check(
+        "Restored CRC32",
+        m353_restored_crc ==
+            m353_original_crc);
+
+    ok &= m353_check(
+        "Restored full 4096 bytes",
+        memcmp(
+            raw_buffer,
+            m353_backup,
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m353_check(
+        "Restored metadata",
+        memcmp(
+            raw_buffer + M353_META_POS,
+            m353_backup + M353_META_POS,
+            DISK_METADATA_SIZE) == 0);
+
+    if (!ok)
+        return false;
+
+    m353_restore_required = false;
+    m353_restore_confirmed = true;
+
+    return m353_release();
+}
+
+//
+// Core1 test entry.
+//
+static void m353_core1_entry(void)
+{
+    bool ok = m353_run_tests();
+
+    m353_check(
+        "Integration sequence",
+        ok);
+
+    //
+    // Restoration is required even if the
+    // integration sequence failed.
+    //
+    if (m353_restore_required) {
+
+        bool restored = m353_restore();
+
+        m353_check(
+            "Restoration sequence",
+            restored);
+    }
+
+    //
+    // Cleanup only if restoration is not pending.
+    // Do not retry a latched RELEASE failure.
+    //
+    if (!m353_restore_required &&
+        !bm_test_raw_release_failed() &&
+        m353_session_safe()) {
+
+        m353_release();
+    }
+
+    m353_check(
+        "Final Core1 session state",
+        m353_session_released());
+
+    m353_check(
+        "Final RELEASE latch",
+        !bm_test_raw_release_failed());
+
+    vuprintf(
+        "\r\nCore1 tests completed.\r\n");
+
+    //
+    // Wait until the last character has
+    // been accepted by the CDC path.
+    //
+    while (!(vuart_read_status() & USART_TXRDY))
+        tight_loop_contents();
+
+    atomic_store_explicit(
+        &m353_done,
+        true,
+        memory_order_release);
+
+    for (;;)
+        tight_loop_contents();
+}
+
+
+//
+// Core0 service polling.
+//
+static void m353_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+//
+// Memory retention sentinel.
+//
+static uint8_t m353_memory_pattern(
+    uint32_t address)
+{
+    return (uint8_t)(
+        address ^
+        (address >> 8) ^
+        0x96u);
+}
+
+static void m353_prepare_memory(void)
+{
+    for (uint32_t i = 0u; i < 65536u; ++i)
+        mem[i] = m353_memory_pattern(i);
+}
+
+static bool m353_memory_retained(void)
+{
+    for (uint32_t i = 0u; i < 65536u; ++i) {
+
+        if (mem[i] != m353_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+//
+// Core0 check after Core1 completion.
+//
+static void m353_final_check(
+    const char *name,
+    bool pass)
+{
+    ++m353_checks;
+
+    if (!pass)
+        ++m353_errors;
+
+    printf(
+        "   %s: %s\r\n",
+        name,
+        pass ? "PASS" : "FAIL");
+}
+
+//
+// MODE 35 SUBTEST 3 entry.
+//
+int z80_test_main(void)
+{
+    //
+    // Keep Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "------ rp2350b start ---------------\r\n"
+        "\r\n"
+        "CP/M Step 35-4-3: xs Flash integration\r\n"
+        "Test mode: 35\r\n"
+        "Subtest: 3\r\n"
+        "Destructive test: Drive B only\r\n"
+        "Test address: %08lX\r\n",
+        (unsigned long)M353_ADDRESS);
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\r\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool geometry_ok =
+        flp_ok &&
+        sector_size[0] == 128u &&
+        sector_size[1] == 128u &&
+        drive_size[0] == 2047u &&
+        drive_size[1] == 2047u;
+
+    printf(
+        "Floppy geometry: %s\r\n",
+        geometry_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        geometry_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\r\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok || !m353_all_idle()) {
+
+        printf("Initialization: FAIL\r\n");
+
+        for (;;) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m353_checks = 0u;
+    m353_errors = 0u;
+
+    m353_backup_valid = false;
+    m353_restore_required = false;
+    m353_restore_confirmed = false;
+
+    m353_original_crc = 0u;
+    m353_restored_crc = 0u;
+
+    m353_prepare_memory();
+
+    atomic_store_explicit(
+        &m353_done,
+        false,
+        memory_order_relaxed);
+
+    printf("Launching Core1 xs tests...\r\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m353_core1_entry);
+
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+                &m353_done,
+                memory_order_acquire)) {
+
+        m353_poll();
+
+        if (!timeout &&
+            (uint32_t)(time_us_32() - start)
+                >= M353_TIMEOUT_US) {
+
+            timeout = true;
+        }
+    }
+
+    uint32_t elapsed =
+        time_us_32() - start;
+
+    //
+    // Core1 no longer modifies test results.
+    //
+    printf(
+        "\r\nK: Final verification\r\n");
+
+    m353_final_check(
+        "Overall timeout",
+        !timeout);
+
+    m353_final_check(
+        "Backup valid",
+        m353_backup_valid);
+
+    m353_final_check(
+        "Backup CRC32 retained",
+        crc32_compute(
+            m353_backup,
+            RAW_BLOCK_SIZE)
+            == m353_original_crc);
+
+    m353_final_check(
+        "Restoration confirmed",
+        m353_restore_confirmed);
+
+    m353_final_check(
+        "Restoration not pending",
+        !m353_restore_required);
+
+    m353_final_check(
+        "Original / restored CRC32",
+        m353_original_crc ==
+            m353_restored_crc);
+
+    m353_final_check(
+        "64 KiB memory retained",
+        m353_memory_retained());
+
+    m353_final_check(
+        "All services idle",
+        m353_all_idle());
+
+    printf(
+        "\r\n"
+        "Original CRC32=%08lX\r\n"
+        "Restored CRC32=%08lX\r\n"
+        "Backup valid=%u\r\n"
+        "Restore required=%u\r\n"
+        "Restore confirmed=%u\r\n"
+        "Checks=%lu\r\n"
+        "Errors=%lu\r\n"
+        "Elapsed=%lu us\r\n"
+        "MODE 35 SUBTEST 3: %s\r\n",
+        (unsigned long)m353_original_crc,
+        (unsigned long)m353_restored_crc,
+        (unsigned)m353_backup_valid,
+        (unsigned)m353_restore_required,
+        (unsigned)m353_restore_confirmed,
+        (unsigned long)m353_checks,
+        (unsigned long)m353_errors,
+        (unsigned long)elapsed,
+        m353_errors == 0u
+            ? "ALL PASS" : "FAIL");
+
+    if (m353_restore_required ||
+        !m353_all_idle()) {
+
+        printf(
+            "\r\nWARNING: Recovery required.\r\n"
+            "Backup retained in SRAM.\r\n"
+            "Do not reset or power off.\r\n");
+    }
+
+    for (;;)
+        m353_poll();
+}
+
+#undef M353_DRIVE
+#undef M353_OFFSET
+#undef M353_ADDRESS
+#undef M353_META_POS
+#undef M353_TIMEOUT_US
+
+#endif // MODE 35 SUBTEST 3
+
 
 #endif // MODE >= 35

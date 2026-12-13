@@ -13,6 +13,7 @@
 #include "pico/stdlib.h"
 #include "vuart.h"
 #include "z80_pio_internal.h"
+#include "raw_client.h"
 
 #define BM_DRIVE 0u
 #define BM_TRACK_COUNT 77u
@@ -166,6 +167,14 @@ static bool bm_getline(void) {
 }
 
 #if Z80_TEST_8_3_MODE == 35
+
+//
+// RAW session release failure latch.
+//
+// Once set, further Flash access and
+// Z80 startup must be prohibited.
+//
+static bool raw_release_failed = false;
 
 //
 // Split command line into arguments.
@@ -386,14 +395,6 @@ static xs_parse_result_t bm_xs_parse_args(char *text, xs_args_t *args) {
     return XS_PARSE_OK;
 }
 
-//
-// MODE 35 test wrapper.
-//
-xs_parse_result_t bm_test_xs_parse_args(
-    char *text,
-    xs_args_t *args) {
-    return bm_xs_parse_args(text, args);
-}
 
 
 //
@@ -499,6 +500,331 @@ static xs_build_result_t bm_xs_build_metadata(
     return XS_BUILD_OK;
 }
 
+
+//
+// Execute xs command.
+//
+// Core1 only.
+// Core0 must continuously poll RAW and CDC services.
+//
+// The input line may be modified.
+//
+// Returns true only when the requested operation
+// and RAW session release both succeed.
+//
+static bool bm_xs_execute(char *text)
+{
+    //
+    // Check monitor state before parsing.
+    //
+    if (raw_release_failed) {
+
+        vuprintf(
+            "ERROR: RAW release failure latched.\r\n"
+            "Flash access and Z80 startup disabled.\r\n");
+
+        return false;
+    }
+
+    if (hex_active ||
+        hex_failed ||
+        recovery_required) {
+
+        vuprintf(
+            "ERROR: HEX transfer incomplete\r\n");
+
+        return false;
+    }
+
+    //
+    // Parse command arguments.
+    //
+    xs_args_t args;
+
+    xs_parse_result_t parse_result =
+        bm_xs_parse_args(text, &args);
+
+    if (parse_result != XS_PARSE_OK) {
+
+        switch (parse_result) {
+
+        case XS_PARSE_ERR_ARG_COUNT:
+
+            vuprintf(
+                "Usage: xs drive [SIZE] [FILENAME]\r\n");
+            break;
+
+        case XS_PARSE_ERR_DRIVE:
+
+            vuprintf(
+                "ERROR: Drive must be a or b\r\n");
+            break;
+
+        case XS_PARSE_ERR_SIZE_FORMAT:
+
+            vuprintf(
+                "ERROR: SIZE must be decimal\r\n");
+            break;
+
+        case XS_PARSE_ERR_SIZE_RANGE:
+
+            vuprintf(
+                "ERROR: SIZE out of range\r\n");
+            break;
+
+        case XS_PARSE_ERR_SIZE_ALIGNMENT:
+
+            vuprintf(
+                "ERROR: SIZE must be a multiple of %lu\r\n",
+                (unsigned long)DISK_IMAGE_SIZE_UNIT);
+            break;
+
+        case XS_PARSE_ERR_FILENAME_LENGTH:
+
+            vuprintf(
+                "ERROR: FILENAME maximum length is %lu\r\n",
+                (unsigned long)DISK_METADATA_FILENAME_MAX);
+            break;
+
+        case XS_PARSE_ERR_FILENAME_CHAR:
+
+            vuprintf(
+                "ERROR: Invalid FILENAME character\r\n");
+            break;
+
+        default:
+
+            vuprintf(
+                "ERROR: xs argument error (%u)\r\n",
+                (unsigned)parse_result);
+            break;
+        }
+
+        return false;
+    }
+
+    const bool display_only =
+        !args.size_specified &&
+        !args.filename_specified;
+
+    const char drive_name =
+        (char)('A' + args.drive);
+
+    //
+    // Acquire RAW session.
+    //
+    uint32_t acquire_error =
+        raw_acquire(args.drive);
+
+    if (acquire_error != RAW_ERR_OK) {
+
+        uint32_t acquire_detail =
+            raw_get_detail();
+
+        vuprintf(
+            "ERROR: RAW ACQUIRE=%lu DETAIL=%lu\r\n",
+            (unsigned long)acquire_error,
+            (unsigned long)acquire_detail);
+
+        return false;
+    }
+
+    //
+    // From here, always release the RAW session.
+    //
+    disk_metadata_t old_metadata = {0};
+    disk_metadata_t new_metadata = {0};
+
+    disk_metadata_error_t read_error = {0};
+    disk_metadata_error_t write_error = {0};
+
+    xs_build_result_t build_result =
+        XS_BUILD_OK;
+
+    disk_metadata_result_t write_result =
+        DISK_METADATA_OK;
+
+    //
+    // Read existing metadata.
+    //
+    disk_metadata_result_t old_result =
+        disk_metadata_read(
+            args.drive,
+            &old_metadata,
+            &read_error);
+
+    const bool read_ok =
+        old_result == DISK_METADATA_OK ||
+        old_result == DISK_METADATA_EMPTY ||
+        old_result == DISK_METADATA_INVALID;
+
+    //
+    // Build and write only for update requests.
+    //
+    if (read_ok && !display_only) {
+
+        build_result =
+            bm_xs_build_metadata(
+                &args,
+                old_result,
+                &old_metadata,
+                &new_metadata);
+
+        if (build_result == XS_BUILD_OK) {
+
+            write_result =
+                disk_metadata_write(
+                    args.drive,
+                    &new_metadata,
+                    &write_error);
+        }
+    }
+
+    //
+    // Release RAW session.
+    //
+    uint32_t release_error =
+        raw_release();
+
+    uint32_t release_detail =
+        raw_get_detail();
+
+    if (release_error != RAW_ERR_OK)
+        raw_release_failed = true;
+
+    //
+    // Report results after release.
+    //
+    bool operation_ok = false;
+
+    if (!read_ok) {
+
+        vuprintf(
+            "ERROR: Metadata READ=%u"
+            " RAW=%lu DETAIL=%lu\r\n",
+            (unsigned)old_result,
+            (unsigned long)read_error.raw_error,
+            (unsigned long)read_error.raw_detail);
+
+    } else {
+
+        //
+        // Display current / previous metadata.
+        //
+        vuprintf(
+            "Drive %c metadata:\r\n",
+            drive_name);
+
+        if (!display_only)
+            vuprintf("Before:\r\n");
+
+        switch (old_result) {
+
+        case DISK_METADATA_OK:
+
+            vuprintf(
+                "Status   : VALID\r\n"
+                "SIZE     : %lu bytes\r\n"
+                "FILENAME : %s\r\n",
+                (unsigned long)old_metadata.size,
+                old_metadata.filename[0] != '\0'
+                    ? old_metadata.filename
+                    : "(none)");
+            break;
+
+        case DISK_METADATA_EMPTY:
+
+            vuprintf(
+                "Status   : EMPTY\r\n");
+            break;
+
+        case DISK_METADATA_INVALID:
+
+            vuprintf(
+                "Status   : INVALID\r\n");
+            break;
+
+        default:
+
+            break;
+        }
+
+        if (display_only) {
+
+            operation_ok = true;
+
+        } else if (build_result != XS_BUILD_OK) {
+
+            if (build_result ==
+                    XS_BUILD_ERR_SIZE_REQUIRED) {
+
+                vuprintf(
+                    "ERROR: SIZE required"
+                    " for EMPTY or INVALID metadata\r\n");
+
+            } else {
+
+                vuprintf(
+                    "ERROR: Metadata build=%u\r\n",
+                    (unsigned)build_result);
+            }
+
+        } else if (write_result != DISK_METADATA_OK) {
+
+            vuprintf(
+                "ERROR: Metadata WRITE=%u"
+                " RAW=%lu DETAIL=%lu\r\n",
+                (unsigned)write_result,
+                (unsigned long)write_error.raw_error,
+                (unsigned long)write_error.raw_detail);
+
+            if (write_result ==
+                    DISK_METADATA_ERR_WRITE) {
+
+                vuprintf(
+                    "WARNING: Last 4 KiB block"
+                    " integrity not guaranteed.\r\n");
+            }
+
+        } else {
+
+            //
+            // Metadata update succeeded.
+            //
+            vuprintf(
+                "After:\r\n"
+                "Status   : VALID\r\n"
+                "SIZE     : %lu bytes\r\n"
+                "FILENAME : %s\r\n"
+                "Metadata update: OK\r\n",
+                (unsigned long)new_metadata.size,
+                new_metadata.filename[0] != '\0'
+                    ? new_metadata.filename
+                    : "(none)");
+
+            operation_ok = true;
+        }
+    }
+
+    //
+    // Report release failure independently
+    // of the metadata operation result.
+    //
+    if (release_error != RAW_ERR_OK) {
+
+        vuprintf(
+            "ERROR: RAW RELEASE=%lu DETAIL=%lu\r\n"
+            "WARNING: RAW ownership release"
+            " not confirmed.\r\n"
+            "Flash access and Z80 startup disabled.\r\n",
+            (unsigned long)release_error,
+            (unsigned long)release_detail);
+    }
+
+    return operation_ok &&
+           release_error == RAW_ERR_OK;
+}
+
 xs_build_result_t bm_test_xs_build_metadata(
     const xs_args_t *args,
     disk_metadata_result_t old_result,
@@ -510,6 +836,27 @@ xs_build_result_t bm_test_xs_build_metadata(
         old_result,
         old_metadata,
         new_metadata);
+}
+
+//
+// MODE 35 test wrappers.
+//
+// Core1 only.
+//
+bool bm_test_xs_execute(char *text)
+{
+    return bm_xs_execute(text);
+}
+
+bool bm_test_raw_release_failed(void)
+{
+    return raw_release_failed;
+}
+
+xs_parse_result_t bm_test_xs_parse_args(
+    char *text,
+    xs_args_t *args) {
+    return bm_xs_parse_args(text, args);
 }
 
 #endif // MODE 35

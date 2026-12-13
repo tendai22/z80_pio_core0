@@ -43,12 +43,13 @@
 //
 // 1: xs argument parsing
 // 2: xs metadata building
+// 3: xs Flash integration
 //
-#define XS35_SUBTEST 2
+#define XS35_SUBTEST 3
 
 #if Z80_TEST_8_3_MODE == 35
 
-#if XS35_SUBTEST < 1 || XS35_SUBTEST > 2
+#if XS35_SUBTEST < 1 || XS35_SUBTEST > 3
 #error "Invalid XS35_SUBTEST"
 #endif
 

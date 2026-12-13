@@ -67,6 +67,8 @@ void boot_monitor_run(void);
 xs_parse_result_t bm_test_xs_parse_args(char *line, xs_args_t *args);
 xs_build_result_t bm_test_xs_build_metadata(const xs_args_t *args, disk_metadata_result_t old_result,
     const disk_metadata_t *old_metadata, disk_metadata_t *new_metadata);
+bool bm_test_xs_execute(char *text);
+bool bm_test_raw_release_failed(void);
 
 #endif
 
