@@ -32,6 +32,7 @@
 // 31: CP/M Step 7-5-3-5: RAW abnormal / exclusion test
 // 32: CP/M Step 7-5-4-2: CRC16 / decimal parsing test
 // 33: CP/M Step 7-5-4-3: Disk metadata pure function test
+// 34: CP/M Step 7-5-4-4: Disk metadata Flash test
 
 #define Z80_TEST_8_3_MODE 28
 #define TEST_8_8_SUBTEST 1
@@ -42,13 +43,84 @@
 // 2: Non-destructive fault injection
 // 3: Destructive fault injection
 //
-#define RAW31_SUBTEST 3
+#define RAW31_SUBTEST 1
+
+//
+// MODE 34 subtest selection.
+//
+// 1: Non-destructive metadata READ / parameters
+// 2: Metadata WRITE / INVALIDATE / write skip
+// 3: FLOPPY boundary / metadata protection
+// 4: Metadata fault injection / restoration
+//
+#define RAW34_SUBTEST 1
 
 #define CPM18_FAULT_CASE 0
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 33
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 34
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
+
+//
+// RAW test feature selection.
+//
+// Statistics and fault injection are selected
+// independently of destructive test guards.
+//
+
+//
+// RAW operation statistics.
+//
+#if (Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2) || \
+    (Z80_TEST_8_3_MODE == 34)
+
+#define RAW_TEST_ENABLE_STATS 1
+
+#else
+
+#define RAW_TEST_ENABLE_STATS 0
+
+#endif
+
+//
+// One-shot fault injection.
+//
+#if (Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2) || \
+    (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 4)
+
+#define RAW_TEST_ENABLE_FAULT 1
+
+#else
+
+#define RAW_TEST_ENABLE_FAULT 0
+
+#endif
+
+//
+// Destructive fault injection.
+//
+#if (Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 3) || \
+    (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 4)
+
+#define RAW_TEST_ENABLE_DESTRUCTIVE_FAULT 1
+
+#else
+
+#define RAW_TEST_ENABLE_DESTRUCTIVE_FAULT 0
+
+#endif
+
+//
+// RAW test feature consistency checks.
+//
+#if RAW_TEST_ENABLE_FAULT && !RAW_TEST_ENABLE_STATS
+#error "RAW fault injection requires statistics"
+#endif
+
+#if RAW_TEST_ENABLE_DESTRUCTIVE_FAULT && !RAW_TEST_ENABLE_FAULT
+#error "Destructive RAW fault injection requires fault injection"
+#endif
+
 
 #if Z80_TEST_8_3_MODE == 31
 

@@ -132,33 +132,21 @@ typedef struct {
 
 static raw_context_t raw;
 
-#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2
-#define RAW_TEST_FAULT_MASK 0xFFu
-#define RAW_TEST_PAGE_SHIFT 8u
-
-#define RAW_TEST_NUM_PAGES \
-    (RAW_BLOCK_SIZE / PAGE_SIZE)
-
-static uint32_t raw_test_encode(
-    raw_test_fault_t fault,
-    uint32_t page) {
-    return (uint32_t)fault |
-           (page << RAW_TEST_PAGE_SHIFT);
-}
-
 //
-// Fault selection:
-//   Core1 arms.
-//   Core0 consumes.
+// -----------------------------------------------------------------------------
+// RAW service test instrumentation.
 //
 // Statistics:
 //   Core0 writes.
 //   Core1 reads between RAW requests.
 //
-static atomic_uint raw_test_fault =
-    ATOMIC_VAR_INIT(RAW_TEST_FAULT_NONE);
+// Fault injection:
+//   Core1 arms.
+//   Core0 consumes.
+// -----------------------------------------------------------------------------
+//
 
-static atomic_uint raw_test_fault_hits;
+#if RAW_TEST_ENABLE_STATS
 
 static atomic_uint raw_test_read_issues;
 static atomic_uint raw_test_tail_read_issues;
@@ -173,25 +161,51 @@ static atomic_uint raw_test_verify_read_issues;
     ((void)atomic_fetch_add_explicit( \
         &(counter), 1u, memory_order_relaxed))
 
+#else
+
+#define RAW_TEST_COUNT(counter) ((void)0)
+
+#endif // RAW_TEST_ENABLE_STATS
+
+
+#if RAW_TEST_ENABLE_FAULT
+
+#define RAW_TEST_PAGE_SHIFT 8u
+
+static atomic_uint raw_test_fault =
+    ATOMIC_VAR_INIT(RAW_TEST_FAULT_NONE);
+
+static atomic_uint raw_test_fault_hits;
+
+static uint32_t raw_test_encode(
+    raw_test_fault_t fault,
+    uint32_t page)
+{
+    return (uint32_t)fault |
+           (page << RAW_TEST_PAGE_SHIFT);
+}
+
 //
-// Arm one-shot fault.
+// Check that no RAW request is outstanding.
 //
 // Core1 only.
-// No outstanding RAW request is allowed.
 //
-//
-// Core1 only.
-// No outstanding RAW request is allowed.
-//
-static bool raw_test_request_idle(void) {
+static bool raw_test_request_idle(void)
+{
     return raw_flag_load(&raw_shared.trigger) == 0u &&
            raw_flag_load(&raw_shared.ack) == 0u &&
            raw_flag_load(&raw_shared.result) == 0u;
 }
 
+//
+// Arm an encoded one-shot fault.
+//
+// Core1 only.
+//
 static bool raw_test_arm_encoded(
     raw_test_fault_t fault,
-    uint32_t page) {
+    uint32_t page)
+{
     if (!raw_test_request_idle())
         return false;
 
@@ -209,13 +223,19 @@ static bool raw_test_arm_encoded(
         memory_order_acquire);
 }
 
-bool raw_test_arm(raw_test_fault_t fault) {
+//
+// Arm a one-shot fault.
+//
+// Core1 only.
+//
+bool raw_test_arm(raw_test_fault_t fault)
+{
     switch (fault) {
 
     case RAW_TEST_FAULT_READ:
     case RAW_TEST_FAULT_TAIL_READ:
 
-#if RAW31_SUBTEST == 3
+#if RAW_TEST_ENABLE_DESTRUCTIVE_FAULT
 
     case RAW_TEST_FAULT_ERASE:
     case RAW_TEST_FAULT_VERIFY_READ:
@@ -237,9 +257,19 @@ bool raw_test_arm(raw_test_fault_t fault) {
     return raw_test_arm_encoded(fault, 0u);
 }
 
-#if RAW31_SUBTEST == 3
 
-bool raw_test_arm_program(uint32_t page) {
+#if RAW_TEST_ENABLE_DESTRUCTIVE_FAULT
+
+#define RAW_TEST_NUM_PAGES \
+    (RAW_BLOCK_SIZE / PAGE_SIZE)
+
+//
+// Arm PROGRAM completion fault.
+//
+// Core1 only.
+//
+bool raw_test_arm_program(uint32_t page)
+{
     if (page == 0u ||
         page > RAW_TEST_NUM_PAGES)
         return false;
@@ -249,7 +279,13 @@ bool raw_test_arm_program(uint32_t page) {
         page);
 }
 
-bool raw_test_disarm(void) {
+//
+// Cancel an unconsumed fault.
+//
+// Core1 only.
+//
+bool raw_test_disarm(void)
+{
     if (!raw_test_request_idle())
         return false;
 
@@ -261,68 +297,18 @@ bool raw_test_disarm(void) {
     return true;
 }
 
-#endif
+#endif // RAW_TEST_ENABLE_DESTRUCTIVE_FAULT
+
 
 //
-// Snapshot statistics.
+// Consume a matching one-shot fault.
 //
-// Core1 calls this after a synchronous RAW
-// request has returned.
-//
-void raw_test_get_stats(raw_test_stats_t *stats) {
-    stats->fault_pending =
-        atomic_load_explicit(
-            &raw_test_fault,
-            memory_order_acquire);
-
-    stats->fault_hit_count =
-        atomic_load_explicit(
-            &raw_test_fault_hits,
-            memory_order_relaxed);
-
-    stats->read_issue_count =
-        atomic_load_explicit(
-            &raw_test_read_issues,
-            memory_order_relaxed);
-
-    stats->tail_read_issue_count =
-        atomic_load_explicit(
-            &raw_test_tail_read_issues,
-            memory_order_relaxed);
-
-    stats->erase_enter_count =
-        atomic_load_explicit(
-            &raw_test_erase_enters,
-            memory_order_relaxed);
-
-    stats->erase_issue_count =
-        atomic_load_explicit(
-            &raw_test_erase_issues,
-            memory_order_relaxed);
-
-    stats->program_issue_count =
-        atomic_load_explicit(
-            &raw_test_program_issues,
-            memory_order_relaxed);
-
-    stats->verify_read_issue_count =
-        atomic_load_explicit(
-            &raw_test_verify_read_issues,
-            memory_order_relaxed);
-}
-
-//
-// Consume one-shot fault.
-//
-// Core0 only.
-//
-//
-// Consume matching one-shot fault.
 // Core0 only.
 //
 static bool raw_test_take_fault(
     raw_test_fault_t fault,
-    uint32_t page) {
+    uint32_t page)
+{
     unsigned int expected =
         raw_test_encode(fault, page);
 
@@ -344,11 +330,11 @@ static bool raw_test_take_fault(
 //
 // Inject a lower-layer completion error.
 //
-//
-// Inject a lower-layer completion error.
+// Core0 only.
 //
 static void raw_test_inject_error(
-    uint32_t *detail) {
+    uint32_t *detail)
+{
     //
     // Actual lower errors take precedence.
     //
@@ -370,7 +356,7 @@ static void raw_test_inject_error(
         fault = RAW_TEST_FAULT_TAIL_READ;
         break;
 
-#if RAW31_SUBTEST == 3
+#if RAW_TEST_ENABLE_DESTRUCTIVE_FAULT
 
     case RAW_EXEC_ERASE_WAIT:
 
@@ -411,9 +397,73 @@ static void raw_test_inject_error(
     }
 }
 
+#endif // RAW_TEST_ENABLE_FAULT
+
+
+#if RAW_TEST_ENABLE_STATS
+
+//
+// Snapshot statistics.
+//
+// Core1 calls this after a synchronous RAW
+// request has returned.
+//
+void raw_test_get_stats(raw_test_stats_t *stats)
+{
+#if RAW_TEST_ENABLE_FAULT
+
+    stats->fault_pending =
+        atomic_load_explicit(
+            &raw_test_fault,
+            memory_order_acquire);
+
+    stats->fault_hit_count =
+        atomic_load_explicit(
+            &raw_test_fault_hits,
+            memory_order_relaxed);
+
 #else
-#define RAW_TEST_COUNT(counter) ((void)0)
+
+    //
+    // Fault injection is not compiled in.
+    //
+    stats->fault_pending = 0u;
+    stats->fault_hit_count = 0u;
+
 #endif
+
+    stats->read_issue_count =
+        atomic_load_explicit(
+            &raw_test_read_issues,
+            memory_order_relaxed);
+
+    stats->tail_read_issue_count =
+        atomic_load_explicit(
+            &raw_test_tail_read_issues,
+            memory_order_relaxed);
+
+    stats->erase_enter_count =
+        atomic_load_explicit(
+            &raw_test_erase_enters,
+            memory_order_relaxed);
+
+    stats->erase_issue_count =
+        atomic_load_explicit(
+            &raw_test_erase_issues,
+            memory_order_relaxed);
+
+    stats->program_issue_count =
+        atomic_load_explicit(
+            &raw_test_program_issues,
+            memory_order_relaxed);
+
+    stats->verify_read_issue_count =
+        atomic_load_explicit(
+            &raw_test_verify_read_issues,
+            memory_order_relaxed);
+}
+
+#endif // RAW_TEST_ENABLE_STATS
 
 //
 // MODE 29 destructive test guard.
@@ -745,7 +795,7 @@ static bool raw_lower_completed(
         return false;
 
     *detail = (uint32_t)pt_error_code();
-#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2
+#if RAW_TEST_ENABLE_FAULT
 
     raw_test_inject_error(detail);
 
@@ -1219,7 +1269,7 @@ static void raw_execute_poll(void) {
             break;
         }
 
-#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 3
+#if RAW_TEST_ENABLE_DESTRUCTIVE_FAULT
 
         if (raw_test_take_fault(
                 RAW_TEST_FAULT_VERIFY_CRC,
