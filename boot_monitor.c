@@ -5,9 +5,11 @@
 #include <string.h>
 
 #include "boot_monitor.h"
+#include "disk_metadata.h"
 #include "flp_protocol.h"
 #include "hardware/sync.h"
 #include "io_shared.h"
+#include "parse_utils.h"
 #include "pico/stdlib.h"
 #include "vuart.h"
 #include "z80_pio_internal.h"
@@ -162,6 +164,238 @@ static bool bm_getline(void) {
         }
     }
 }
+
+#if Z80_TEST_8_3_MODE == 35
+
+//
+// Split command line into arguments.
+//
+// ASCII space is the only delimiter.
+// Leading, trailing and repeated spaces are ignored.
+//
+// The input buffer is modified.
+// Returns -1 if too many arguments are found.
+//
+static int bm_split_args(
+    char *text,
+    char *argv[],
+    size_t max_args) {
+    size_t argc = 0u;
+    char *p = text;
+
+    while (*p != '\0') {
+
+        // Skip delimiters.
+        while (*p == ' ')
+            ++p;
+
+        if (*p == '\0')
+            break;
+
+        if (argc >= max_args)
+            return -1;
+
+        argv[argc++] = p;
+
+        // Find the end of this argument.
+        while (*p != '\0' && *p != ' ')
+            ++p;
+
+        if (*p != '\0')
+            *p++ = '\0';
+    }
+
+    return (int)argc;
+}
+
+//
+// Check whether a string consists only
+// of ASCII decimal digits.
+//
+static bool bm_is_decimal_string(const char *text) {
+    if (text == NULL || *text == '\0')
+        return false;
+
+    while (*text != '\0') {
+
+        if (*text < '0' || *text > '9')
+            return false;
+
+        ++text;
+    }
+
+    return true;
+}
+
+//
+// Maximum logical disk image size.
+//
+static uint32_t bm_max_image_size(uint32_t drive) {
+    uint32_t capacity =
+        (drive == 0u) ? DRIVE_A_SIZE : DRIVE_B_SIZE;
+
+    return ((capacity - DISK_METADATA_SIZE) / DISK_IMAGE_SIZE_UNIT) * DISK_IMAGE_SIZE_UNIT;
+}
+
+//
+// Validate and parse SIZE.
+//
+static xs_parse_result_t bm_xs_parse_size(
+    const char *text,
+    uint32_t drive,
+    uint32_t *size) {
+    uint32_t value;
+
+    if (!parse_decimal_u32(
+            text, strlen(text), &value))
+        return XS_PARSE_ERR_SIZE_FORMAT;
+
+    if (value == 0u ||
+        value > bm_max_image_size(drive))
+        return XS_PARSE_ERR_SIZE_RANGE;
+
+    if (value % DISK_IMAGE_SIZE_UNIT != 0u)
+        return XS_PARSE_ERR_SIZE_ALIGNMENT;
+
+    *size = value;
+
+    return XS_PARSE_OK;
+}
+
+//
+// Validate and parse FILENAME.
+//
+// A single '*' clears the filename.
+//
+static xs_parse_result_t bm_xs_parse_filename(
+    const char *text,
+    const char **filename) {
+    if (strcmp(text, "*") == 0) {
+
+        *filename = "";
+
+        return XS_PARSE_OK;
+    }
+
+    if (strlen(text) > DISK_METADATA_FILENAME_MAX)
+        return XS_PARSE_ERR_FILENAME_LENGTH;
+
+    for (const char *p = text; *p != '\0'; ++p) {
+
+        char ch = *p;
+
+        if ((ch >= 'A' && ch <= 'Z') ||
+            (ch >= 'a' && ch <= 'z') ||
+            (ch >= '0' && ch <= '9') ||
+            ch == '.' ||
+            ch == '-' ||
+            ch == '_')
+            continue;
+
+        return XS_PARSE_ERR_FILENAME_CHAR;
+    }
+
+    *filename = text;
+
+    return XS_PARSE_OK;
+}
+
+//
+// Parse xs command.
+//
+// xs drive [SIZE] [FILENAME]
+//
+// On failure, args remains unchanged.
+// The input buffer may be modified.
+//
+static xs_parse_result_t bm_xs_parse_args(char *text, xs_args_t *args) {
+    if (text == NULL || args == NULL)
+        return XS_PARSE_ERR_PARAM;
+
+    char *argv[4];
+    int argc = bm_split_args(text, argv, sizeof(argv) / sizeof(argv[0]));
+
+    if (argc < 0)
+        return XS_PARSE_ERR_ARG_COUNT;
+
+    if (argc == 0)
+        return XS_PARSE_ERR_COMMAND;
+
+    if (strcmp(argv[0], "xs") != 0)
+        return XS_PARSE_ERR_COMMAND;
+
+    if (argc < 2)
+        return XS_PARSE_ERR_ARG_COUNT;
+
+    xs_args_t parsed = {0};
+
+    //
+    // Drive.
+    //
+    if (strcmp(argv[1], "a") == 0)
+        parsed.drive = 0u;
+    else if (strcmp(argv[1], "b") == 0)
+        parsed.drive = 1u;
+    else
+        return XS_PARSE_ERR_DRIVE;
+
+    xs_parse_result_t result;
+
+    //
+    // SIZE or FILENAME.
+    //
+    if (argc == 3) {
+
+        if (bm_is_decimal_string(argv[2])) {
+            result = bm_xs_parse_size(argv[2], parsed.drive, &parsed.size);
+            if (result != XS_PARSE_OK)
+                return result;
+
+            parsed.size_specified = true;
+
+        } else {
+            result = bm_xs_parse_filename(argv[2], &parsed.filename);
+            if (result != XS_PARSE_OK)
+                return result;
+
+            parsed.filename_specified = true;
+        }
+    }
+
+    //
+    // Explicit SIZE and FILENAME.
+    //
+    if (argc == 4) {
+        result = bm_xs_parse_size(argv[2], parsed.drive, &parsed.size);
+
+        if (result != XS_PARSE_OK)
+            return result;
+
+        parsed.size_specified = true;
+        result = bm_xs_parse_filename(argv[3], &parsed.filename);
+        if (result != XS_PARSE_OK)
+            return result;
+
+        parsed.filename_specified = true;
+    }
+
+    //
+    // Publish only on success.
+    //
+    *args = parsed;
+    return XS_PARSE_OK;
+}
+
+//
+// MODE 35 test wrapper.
+//
+xs_parse_result_t bm_test_xs_parse_args(
+    char *text,
+    xs_args_t *args) {
+    return bm_xs_parse_args(text, args);
+}
+
+#endif // MODE 35
 
 // No handshake timeout: a stopped Core0 is a fatal system error.
 static bool bm_floppy_transfer(uint8_t command, uint32_t lba) {

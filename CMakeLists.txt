@@ -59,6 +59,7 @@ target_sources(z80_pio_core0 PRIVATE
 target_sources(z80_pio_core0 PRIVATE
     z80_test.c
     z80_test2.c
+    z80_test3.c
     z80_test_code.c
 )
 

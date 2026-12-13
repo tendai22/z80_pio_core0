@@ -2,7 +2,7 @@
 // z80_test2.c: Core0 test control and verification
 //
 // CP/M Step 4 and later.
-// MODE 19 and later.
+// MODE 19-34.
 //
 
 #include <inttypes.h>
@@ -44,7 +44,7 @@
 #include "vuart.h"
 #include "z80_test.h"
 
-#if Z80_TEST_8_3_MODE >= 19
+#if Z80_TEST_8_3_MODE >= 19 && Z80_TEST_8_3_MODE <= 34
 
 //
 // Common test service functions.
