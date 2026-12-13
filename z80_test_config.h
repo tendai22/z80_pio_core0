@@ -36,7 +36,7 @@
 // 35: CP/M Step 7-5-4-5: xs command test
 
 
-#define Z80_TEST_8_3_MODE 26
+#define Z80_TEST_8_3_MODE 35
 
 //
 // MODE 35 subtest selection.
@@ -44,12 +44,13 @@
 // 1: xs argument parsing
 // 2: xs metadata building
 // 3: xs Flash integration
+// 4: xs fault injection / restoration
 //
-#define XS35_SUBTEST 3
+#define XS35_SUBTEST 4
 
 #if Z80_TEST_8_3_MODE == 35
 
-#if XS35_SUBTEST < 1 || XS35_SUBTEST > 3
+#if XS35_SUBTEST < 1 || XS35_SUBTEST > 4
 #error "Invalid XS35_SUBTEST"
 #endif
 
@@ -143,7 +144,8 @@
 // One-shot fault injection.
 //
 #if (Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2) || \
-    (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 4)
+    (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 4) || \
+    (Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 4)
 
 #define RAW_TEST_ENABLE_FAULT 1
 
@@ -157,7 +159,8 @@
 // Destructive fault injection.
 //
 #if (Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 3) || \
-    (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 4)
+    (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 4) || \
+    (Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 4)
 
 #define RAW_TEST_ENABLE_DESTRUCTIVE_FAULT 1
 

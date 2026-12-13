@@ -8,20 +8,18 @@
 
 #if Z80_TEST_8_3_MODE >= 35
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <stdatomic.h>
 
-#include "pico/stdlib.h"
 #include "pico/multicore.h"
+#include "pico/stdlib.h"
 #include "tusb.h"
 
 #include "boot_monitor.h"
 #include "cdc_console.h"
-#include "z80_pio_internal.h"
-#include "z80_test.h"
 #include "conf.h"
 #include "crc32.h"
 #include "flash_owner.h"
@@ -34,6 +32,8 @@
 #include "raw_service.h"
 #include "raw_test.h"
 #include "vuart.h"
+#include "z80_pio_internal.h"
+#include "z80_test.h"
 
 #if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 1
 
@@ -70,83 +70,83 @@ static const m351_case_t cases[] = {
     // A: Display only.
     //
     {"xs a", XS_PARSE_OK,
-        0, false, false, 0, NULL},
+     0, false, false, 0, NULL},
 
     {"xs b", XS_PARSE_OK,
-        1, false, false, 0, NULL},
+     1, false, false, 0, NULL},
 
     //
     // B: SIZE only.
     //
     {"xs a 128", XS_PARSE_OK,
-        0, true, false, 128, NULL},
+     0, true, false, 128, NULL},
 
     {"xs b 256256", XS_PARSE_OK,
-        1, true, false, 256256, NULL},
+     1, true, false, 256256, NULL},
 
     {"xs a 262016", XS_PARSE_OK,
-        0, true, false, 262016, NULL},
+     0, true, false, 262016, NULL},
 
     {"xs b 262016", XS_PARSE_OK,
-        1, true, false, 262016, NULL},
+     1, true, false, 262016, NULL},
 
     {"xs b 000128", XS_PARSE_OK,
-        1, true, false, 128, NULL},
+     1, true, false, 128, NULL},
 
     //
     // C: FILENAME only.
     //
     {"xs a test.dsk", XS_PARSE_OK,
-        0, false, true, 0, "test.dsk"},
+     0, false, true, 0, "test.dsk"},
 
     {"xs b Test.DSK", XS_PARSE_OK,
-        1, false, true, 0, "Test.DSK"},
+     1, false, true, 0, "Test.DSK"},
 
     {"xs b *", XS_PARSE_OK,
-        1, false, true, 0, ""},
+     1, false, true, 0, ""},
 
     {"xs b -128", XS_PARSE_OK,
-        1, false, true, 0, "-128"},
+     1, false, true, 0, "-128"},
 
     {"xs b 0x3E900", XS_PARSE_OK,
-        1, false, true, 0, "0x3E900"},
+     1, false, true, 0, "0x3E900"},
 
     {"xs b -", XS_PARSE_OK,
-        1, false, true, 0, "-"},
+     1, false, true, 0, "-"},
 
     {"xs b A-z_09.dsk", XS_PARSE_OK,
-        1, false, true, 0, "A-z_09.dsk"},
+     1, false, true, 0, "A-z_09.dsk"},
 
     {"xs b abcdefghijklmno", XS_PARSE_OK,
-        1, false, true, 0, "abcdefghijklmno"},
+     1, false, true, 0, "abcdefghijklmno"},
 
     //
     // D: SIZE and FILENAME.
     //
     {"xs b 256256 test.dsk", XS_PARSE_OK,
-        1, true, true, 256256, "test.dsk"},
+     1, true, true, 256256, "test.dsk"},
 
     {"xs b 256256 *", XS_PARSE_OK,
-        1, true, true, 256256, ""},
+     1, true, true, 256256, ""},
 
     {"xs b 256256 12345", XS_PARSE_OK,
-        1, true, true, 256256, "12345"},
+     1, true, true, 256256, "12345"},
 
     {"xs a 128 A.DSK", XS_PARSE_OK,
-        0, true, true, 128, "A.DSK"},
+     0, true, true, 128, "A.DSK"},
 
     //
     // E: Spaces.
     //
     {"  xs a", XS_PARSE_OK,
-        0, false, false, 0, NULL},
+     0, false, false, 0, NULL},
 
     {"xs b   ", XS_PARSE_OK,
-        1, false, false, 0, NULL},
+     1, false, false, 0, NULL},
 
     {"  xs   b  256256   test.dsk  ",
-        XS_PARSE_OK,
-        1, true, true, 256256, "test.dsk"},
+     XS_PARSE_OK,
+     1, true, true, 256256, "test.dsk"},
 
     //
     // F: Invalid command / argument count.
@@ -185,7 +185,7 @@ static const m351_case_t cases[] = {
     {"xs b 4294967296", XS_PARSE_ERR_SIZE_FORMAT},
     {"xs b 4294967296 a.dsk", XS_PARSE_ERR_SIZE_FORMAT},
     {"xs b 99999999999999999999",
-        XS_PARSE_ERR_SIZE_FORMAT},
+     XS_PARSE_ERR_SIZE_FORMAT},
 
     //
     // I: SIZE range.
@@ -211,10 +211,10 @@ static const m351_case_t cases[] = {
     // K: FILENAME length.
     //
     {"xs b abcdefghijklmnop",
-        XS_PARSE_ERR_FILENAME_LENGTH},
+     XS_PARSE_ERR_FILENAME_LENGTH},
 
     {"xs b 128 abcdefghijklmnop",
-        XS_PARSE_ERR_FILENAME_LENGTH},
+     XS_PARSE_ERR_FILENAME_LENGTH},
 
     //
     // L: FILENAME characters.
@@ -231,8 +231,7 @@ static const m351_case_t cases[] = {
     {"xs b 128 *.dsk", XS_PARSE_ERR_FILENAME_CHAR},
     {"xs b test\t.dsk", XS_PARSE_ERR_FILENAME_CHAR},
     {"xs b test\x7f", XS_PARSE_ERR_FILENAME_CHAR},
-    {"xs b test\x80", XS_PARSE_ERR_FILENAME_CHAR}
-};
+    {"xs b test\x80", XS_PARSE_ERR_FILENAME_CHAR}};
 
 //
 // Test counters.
@@ -240,8 +239,7 @@ static const m351_case_t cases[] = {
 static uint32_t checks;
 static uint32_t errors;
 
-static void m351_check(bool pass)
-{
+static void m351_check(bool pass) {
     ++checks;
 
     if (!pass)
@@ -253,8 +251,7 @@ static void m351_check(bool pass)
 //
 static void m351_run_case(
     size_t index,
-    const m351_case_t *test)
-{
+    const m351_case_t *test) {
     //
     // Guard bytes around the mutable input buffer.
     //
@@ -290,8 +287,7 @@ static void m351_run_case(
         .size_specified = true,
         .filename_specified = true,
         .size = 0x87654321u,
-        .filename = "sentinel"
-    };
+        .filename = "sentinel"};
 
     uint8_t saved[sizeof(args)];
 
@@ -382,15 +378,13 @@ static void m351_run_case(
 //
 // NULL parameter tests.
 //
-static void m351_test_params(void)
-{
+static void m351_test_params(void) {
     xs_args_t args = {
         .drive = 1u,
         .size_specified = true,
         .filename_specified = true,
         .size = 128u,
-        .filename = "sentinel"
-    };
+        .filename = "sentinel"};
 
     uint8_t saved[sizeof(args)];
 
@@ -424,8 +418,7 @@ static void m351_test_params(void)
 //
 // MODE 35 SUBTEST 1 entry.
 //
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     //
     // Keep Z80 in RESET.
     //
@@ -433,13 +426,20 @@ int z80_test_main(void)
 
     stdio_init_all();
     cdc_wait_connected();
-    printf("\r\n------ rp2350b start ---------------");
-    printf(
-        "\r\n"
-        "CP/M Step 35-2: xs argument parsing test\r\n"
-        "Test mode: 35\r\n"
-        "Subtest: 1\r\n"
-        "Core0 only / No Flash access\r\n\r\n");
+    printf("\r\n------ rp2350b start ---------------\r\n"
+#if XS35_SUBTEST == 3
+           "CP/M Step 35-4-3: xs Flash integration\r\n"
+           "Test mode: 35\r\n"
+           "Subtest: 3\r\n"
+           "Destructive test: Drive B only\r\n"
+#else
+           "CP/M Step 35-6-2: xs fault injection\r\n"
+           "Test mode: 35\r\n"
+           "Subtest: 4\r\n"
+           "Phase 1: Non-destructive tests\r\n"
+#endif
+           "Test address: %08lX\r\n",
+           (unsigned long)M353_ADDRESS);
 
     checks = 0u;
     errors = 0u;
@@ -462,11 +462,12 @@ int z80_test_main(void)
         "Checks: %lu\r\n"
         "Errors: %lu\r\n"
         "Elapsed: %lu us\r\n"
-        "MODE 35 SUBTEST 1: %s\r\n",
+        "MODE 35 SUBTEST %u: %s\r\n",
         (unsigned)count,
         (unsigned long)checks,
         (unsigned long)errors,
         (unsigned long)elapsed,
+        (unsigned)XS35_SUBTEST,
         errors == 0u ? "ALL PASS" : "FAIL");
 
     for (;;) {
@@ -512,8 +513,7 @@ typedef struct {
 static const disk_metadata_t m352_old = {
 
     .size = 256256u,
-    .filename = "original.dsk"
-};
+    .filename = "original.dsk"};
 
 //
 // Test table.
@@ -532,57 +532,50 @@ static const m352_case_t m352_cases[] = {
         DISK_METADATA_OK,
         {0, true, false, 262016, NULL},
         XS_BUILD_OK,
-        262016, "original.dsk"
-    },
-    {
-        "A2: Update FILENAME",
-        DISK_METADATA_OK,
-        {1, false, true, 0, "Test.DSK"},
-        XS_BUILD_OK,
-        256256, "Test.DSK"
-    },
-    {
-        "A3: Clear FILENAME",
-        DISK_METADATA_OK,
-        {1, false, true, 0, ""},
-        XS_BUILD_OK,
-        256256, ""
-    },
-    {
-        "A4: Update both",
-        DISK_METADATA_OK,
-        {1, true, true, 128, "new.dsk"},
-        XS_BUILD_OK,
-        128, "new.dsk"
-    },
-    {
-        "A5: SIZE and clear FILENAME",
-        DISK_METADATA_OK,
-        {1, true, true, 262016, ""},
-        XS_BUILD_OK,
-        262016, ""
-    },
-    {
-        "A6: Identical SIZE",
-        DISK_METADATA_OK,
-        {1, true, false, 256256, NULL},
-        XS_BUILD_OK,
-        256256, "original.dsk"
-    },
-    {
-        "A7: Numeric FILENAME",
-        DISK_METADATA_OK,
-        {1, true, true, 256256, "12345"},
-        XS_BUILD_OK,
-        256256, "12345"
-    },
-    {
-        "A8: Maximum FILENAME length",
-        DISK_METADATA_OK,
-        {1, false, true, 0, "abcdefghijklmno"},
-        XS_BUILD_OK,
-        256256, "abcdefghijklmno"
-    },
+        262016,
+        "original.dsk"},
+    {"A2: Update FILENAME",
+     DISK_METADATA_OK,
+     {1, false, true, 0, "Test.DSK"},
+     XS_BUILD_OK,
+     256256,
+     "Test.DSK"},
+    {"A3: Clear FILENAME",
+     DISK_METADATA_OK,
+     {1, false, true, 0, ""},
+     XS_BUILD_OK,
+     256256,
+     ""},
+    {"A4: Update both",
+     DISK_METADATA_OK,
+     {1, true, true, 128, "new.dsk"},
+     XS_BUILD_OK,
+     128,
+     "new.dsk"},
+    {"A5: SIZE and clear FILENAME",
+     DISK_METADATA_OK,
+     {1, true, true, 262016, ""},
+     XS_BUILD_OK,
+     262016,
+     ""},
+    {"A6: Identical SIZE",
+     DISK_METADATA_OK,
+     {1, true, false, 256256, NULL},
+     XS_BUILD_OK,
+     256256,
+     "original.dsk"},
+    {"A7: Numeric FILENAME",
+     DISK_METADATA_OK,
+     {1, true, true, 256256, "12345"},
+     XS_BUILD_OK,
+     256256,
+     "12345"},
+    {"A8: Maximum FILENAME length",
+     DISK_METADATA_OK,
+     {1, false, true, 0, "abcdefghijklmno"},
+     XS_BUILD_OK,
+     256256,
+     "abcdefghijklmno"},
 
     //
     // B: EMPTY metadata.
@@ -592,34 +585,28 @@ static const m352_case_t m352_cases[] = {
         DISK_METADATA_EMPTY,
         {1, true, false, 256256, NULL},
         XS_BUILD_OK,
-        256256, ""
-    },
-    {
-        "B2: FILENAME only",
-        DISK_METADATA_EMPTY,
-        {1, false, true, 0, "new.dsk"},
-        XS_BUILD_ERR_SIZE_REQUIRED
-    },
-    {
-        "B3: Clear FILENAME only",
-        DISK_METADATA_EMPTY,
-        {1, false, true, 0, ""},
-        XS_BUILD_ERR_SIZE_REQUIRED
-    },
-    {
-        "B4: SIZE and FILENAME",
-        DISK_METADATA_EMPTY,
-        {1, true, true, 128, "new.dsk"},
-        XS_BUILD_OK,
-        128, "new.dsk"
-    },
-    {
-        "B5: SIZE and clear FILENAME",
-        DISK_METADATA_EMPTY,
-        {1, true, true, 262016, ""},
-        XS_BUILD_OK,
-        262016, ""
-    },
+        256256,
+        ""},
+    {"B2: FILENAME only",
+     DISK_METADATA_EMPTY,
+     {1, false, true, 0, "new.dsk"},
+     XS_BUILD_ERR_SIZE_REQUIRED},
+    {"B3: Clear FILENAME only",
+     DISK_METADATA_EMPTY,
+     {1, false, true, 0, ""},
+     XS_BUILD_ERR_SIZE_REQUIRED},
+    {"B4: SIZE and FILENAME",
+     DISK_METADATA_EMPTY,
+     {1, true, true, 128, "new.dsk"},
+     XS_BUILD_OK,
+     128,
+     "new.dsk"},
+    {"B5: SIZE and clear FILENAME",
+     DISK_METADATA_EMPTY,
+     {1, true, true, 262016, ""},
+     XS_BUILD_OK,
+     262016,
+     ""},
 
     //
     // C: INVALID metadata.
@@ -629,34 +616,28 @@ static const m352_case_t m352_cases[] = {
         DISK_METADATA_INVALID,
         {1, true, false, 256256, NULL},
         XS_BUILD_OK,
-        256256, ""
-    },
-    {
-        "C2: FILENAME only",
-        DISK_METADATA_INVALID,
-        {1, false, true, 0, "new.dsk"},
-        XS_BUILD_ERR_SIZE_REQUIRED
-    },
-    {
-        "C3: Clear FILENAME only",
-        DISK_METADATA_INVALID,
-        {1, false, true, 0, ""},
-        XS_BUILD_ERR_SIZE_REQUIRED
-    },
-    {
-        "C4: SIZE and FILENAME",
-        DISK_METADATA_INVALID,
-        {1, true, true, 128, "new.dsk"},
-        XS_BUILD_OK,
-        128, "new.dsk"
-    },
-    {
-        "C5: SIZE and clear FILENAME",
-        DISK_METADATA_INVALID,
-        {1, true, true, 262016, ""},
-        XS_BUILD_OK,
-        262016, ""
-    },
+        256256,
+        ""},
+    {"C2: FILENAME only",
+     DISK_METADATA_INVALID,
+     {1, false, true, 0, "new.dsk"},
+     XS_BUILD_ERR_SIZE_REQUIRED},
+    {"C3: Clear FILENAME only",
+     DISK_METADATA_INVALID,
+     {1, false, true, 0, ""},
+     XS_BUILD_ERR_SIZE_REQUIRED},
+    {"C4: SIZE and FILENAME",
+     DISK_METADATA_INVALID,
+     {1, true, true, 128, "new.dsk"},
+     XS_BUILD_OK,
+     128,
+     "new.dsk"},
+    {"C5: SIZE and clear FILENAME",
+     DISK_METADATA_INVALID,
+     {1, true, true, 262016, ""},
+     XS_BUILD_OK,
+     262016,
+     ""},
 
     //
     // D: Metadata operation errors.
@@ -665,32 +646,23 @@ static const m352_case_t m352_cases[] = {
         "D1: Old READ error",
         DISK_METADATA_ERR_READ,
         {1, true, true, 256256, "new.dsk"},
-        XS_BUILD_ERR_OLD_STATUS
-    },
-    {
-        "D2: Old WRITE error",
-        DISK_METADATA_ERR_WRITE,
-        {1, true, true, 256256, "new.dsk"},
-        XS_BUILD_ERR_OLD_STATUS
-    },
-    {
-        "D3: Old SESSION error",
-        DISK_METADATA_ERR_SESSION,
-        {1, true, true, 256256, "new.dsk"},
-        XS_BUILD_ERR_OLD_STATUS
-    },
-    {
-        "D4: Old PARAM error",
-        DISK_METADATA_ERR_PARAM,
-        {1, true, true, 256256, "new.dsk"},
-        XS_BUILD_ERR_OLD_STATUS
-    },
-    {
-        "D5: Unknown old status",
-        (disk_metadata_result_t)99,
-        {1, true, true, 256256, "new.dsk"},
-        XS_BUILD_ERR_OLD_STATUS
-    },
+        XS_BUILD_ERR_OLD_STATUS},
+    {"D2: Old WRITE error",
+     DISK_METADATA_ERR_WRITE,
+     {1, true, true, 256256, "new.dsk"},
+     XS_BUILD_ERR_OLD_STATUS},
+    {"D3: Old SESSION error",
+     DISK_METADATA_ERR_SESSION,
+     {1, true, true, 256256, "new.dsk"},
+     XS_BUILD_ERR_OLD_STATUS},
+    {"D4: Old PARAM error",
+     DISK_METADATA_ERR_PARAM,
+     {1, true, true, 256256, "new.dsk"},
+     XS_BUILD_ERR_OLD_STATUS},
+    {"D5: Unknown old status",
+     (disk_metadata_result_t)99,
+     {1, true, true, 256256, "new.dsk"},
+     XS_BUILD_ERR_OLD_STATUS},
 
     //
     // E: Invalid build arguments.
@@ -699,69 +671,47 @@ static const m352_case_t m352_cases[] = {
         "E1: Invalid drive",
         DISK_METADATA_OK,
         {2, true, false, 128, NULL},
-        XS_BUILD_ERR_PARAM
-    },
-    {
-        "E2: Display-only request",
-        DISK_METADATA_OK,
-        {1, false, false, 0, NULL},
-        XS_BUILD_ERR_PARAM
-    },
-    {
-        "E3: NULL specified FILENAME",
-        DISK_METADATA_OK,
-        {1, false, true, 0, NULL},
-        XS_BUILD_ERR_PARAM
-    },
-    {
-        "E4: Zero SIZE",
-        DISK_METADATA_OK,
-        {1, true, false, 0, NULL},
-        XS_BUILD_ERR_METADATA
-    },
-    {
-        "E5: Unaligned SIZE",
-        DISK_METADATA_OK,
-        {1, true, false, 129, NULL},
-        XS_BUILD_ERR_METADATA
-    },
-    {
-        "E6: Oversized image",
-        DISK_METADATA_OK,
-        {1, true, false, 262144, NULL},
-        XS_BUILD_ERR_METADATA
-    },
-    {
-        "E7: UINT32_MAX SIZE",
-        DISK_METADATA_OK,
-        {1, true, false, UINT32_MAX, NULL},
-        XS_BUILD_ERR_METADATA
-    },
-    {
-        "E8: FILENAME too long",
-        DISK_METADATA_OK,
-        {1, false, true, 0, "abcdefghijklmnop"},
-        XS_BUILD_ERR_METADATA
-    },
-    {
-        "E9: Invalid FILENAME character",
-        DISK_METADATA_OK,
-        {1, false, true, 0, "test?.dsk"},
-        XS_BUILD_ERR_METADATA
-    },
-    {
-        "E10: Unconverted wildcard",
-        DISK_METADATA_OK,
-        {1, false, true, 0, "*"},
-        XS_BUILD_ERR_METADATA
-    },
-    {
-        "E11: EMPTY with invalid SIZE",
-        DISK_METADATA_EMPTY,
-        {1, true, false, 127, NULL},
-        XS_BUILD_ERR_METADATA
-    }
-};
+        XS_BUILD_ERR_PARAM},
+    {"E2: Display-only request",
+     DISK_METADATA_OK,
+     {1, false, false, 0, NULL},
+     XS_BUILD_ERR_PARAM},
+    {"E3: NULL specified FILENAME",
+     DISK_METADATA_OK,
+     {1, false, true, 0, NULL},
+     XS_BUILD_ERR_PARAM},
+    {"E4: Zero SIZE",
+     DISK_METADATA_OK,
+     {1, true, false, 0, NULL},
+     XS_BUILD_ERR_METADATA},
+    {"E5: Unaligned SIZE",
+     DISK_METADATA_OK,
+     {1, true, false, 129, NULL},
+     XS_BUILD_ERR_METADATA},
+    {"E6: Oversized image",
+     DISK_METADATA_OK,
+     {1, true, false, 262144, NULL},
+     XS_BUILD_ERR_METADATA},
+    {"E7: UINT32_MAX SIZE",
+     DISK_METADATA_OK,
+     {1, true, false, UINT32_MAX, NULL},
+     XS_BUILD_ERR_METADATA},
+    {"E8: FILENAME too long",
+     DISK_METADATA_OK,
+     {1, false, true, 0, "abcdefghijklmnop"},
+     XS_BUILD_ERR_METADATA},
+    {"E9: Invalid FILENAME character",
+     DISK_METADATA_OK,
+     {1, false, true, 0, "test?.dsk"},
+     XS_BUILD_ERR_METADATA},
+    {"E10: Unconverted wildcard",
+     DISK_METADATA_OK,
+     {1, false, true, 0, "*"},
+     XS_BUILD_ERR_METADATA},
+    {"E11: EMPTY with invalid SIZE",
+     DISK_METADATA_EMPTY,
+     {1, true, false, 127, NULL},
+     XS_BUILD_ERR_METADATA}};
 
 //
 // Test counters.
@@ -769,8 +719,7 @@ static const m352_case_t m352_cases[] = {
 static uint32_t m352_checks;
 static uint32_t m352_errors;
 
-static void m352_check(bool pass)
-{
+static void m352_check(bool pass) {
     ++m352_checks;
 
     if (!pass)
@@ -781,8 +730,7 @@ static void m352_check(bool pass)
 // Execute one build test.
 //
 static void m352_run_case(
-    const m352_case_t *test)
-{
+    const m352_case_t *test) {
     uint32_t errors_before = m352_errors;
 
     //
@@ -827,7 +775,8 @@ static void m352_run_case(
     //
     const disk_metadata_t *old_ptr =
         test->old_result == DISK_METADATA_OK
-        ? &old_metadata : NULL;
+            ? &old_metadata
+            : NULL;
 
     xs_build_result_t result =
         bm_test_xs_build_metadata(
@@ -855,8 +804,7 @@ static void m352_run_case(
             result == XS_BUILD_OK &&
             memchr(output.metadata.filename,
                    '\0',
-                   sizeof(output.metadata.filename))
-                != NULL &&
+                   sizeof(output.metadata.filename)) != NULL &&
             strcmp(output.metadata.filename,
                    test->expected_filename) == 0);
 
@@ -864,8 +812,7 @@ static void m352_run_case(
             result == XS_BUILD_OK &&
             disk_metadata_validate(
                 args.drive,
-                &output.metadata)
-                == DISK_METADATA_OK);
+                &output.metadata) == DISK_METADATA_OK);
 
     } else {
 
@@ -908,7 +855,8 @@ static void m352_run_case(
         (unsigned)test->expected,
         (unsigned)result,
         m352_errors == errors_before
-            ? "PASS" : "FAIL");
+            ? "PASS"
+            : "FAIL");
 
     tud_task();
 }
@@ -916,8 +864,7 @@ static void m352_run_case(
 //
 // F: NULL parameter tests.
 //
-static void m352_test_params(void)
-{
+static void m352_test_params(void) {
     uint32_t errors_before = m352_errors;
 
     const xs_args_t args = {
@@ -926,8 +873,7 @@ static void m352_test_params(void)
         .size_specified = true,
         .filename_specified = false,
         .size = 128u,
-        .filename = NULL
-    };
+        .filename = NULL};
 
     disk_metadata_t output;
 
@@ -945,8 +891,7 @@ static void m352_test_params(void)
             NULL,
             DISK_METADATA_OK,
             &m352_old,
-            &output)
-        == XS_BUILD_ERR_PARAM);
+            &output) == XS_BUILD_ERR_PARAM);
 
     m352_check(
         memcmp(&output, saved,
@@ -960,8 +905,7 @@ static void m352_test_params(void)
             &args,
             DISK_METADATA_OK,
             &m352_old,
-            NULL)
-        == XS_BUILD_ERR_PARAM);
+            NULL) == XS_BUILD_ERR_PARAM);
 
     //
     // F3: NULL old metadata with VALID status.
@@ -971,8 +915,7 @@ static void m352_test_params(void)
             &args,
             DISK_METADATA_OK,
             NULL,
-            &output)
-        == XS_BUILD_ERR_PARAM);
+            &output) == XS_BUILD_ERR_PARAM);
 
     m352_check(
         memcmp(&output, saved,
@@ -986,13 +929,13 @@ static void m352_test_params(void)
             NULL,
             DISK_METADATA_OK,
             NULL,
-            NULL)
-        == XS_BUILD_ERR_PARAM);
+            NULL) == XS_BUILD_ERR_PARAM);
 
     printf(
         "F: NULL parameter tests: %s\r\n",
         m352_errors == errors_before
-            ? "PASS" : "FAIL");
+            ? "PASS"
+            : "FAIL");
 
     tud_task();
 }
@@ -1000,8 +943,7 @@ static void m352_test_params(void)
 //
 // MODE 35 SUBTEST 2 entry.
 //
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     //
     // Keep Z80 in RESET.
     //
@@ -1048,7 +990,8 @@ int z80_test_main(void)
         (unsigned long)m352_errors,
         (unsigned long)elapsed,
         m352_errors == 0u
-            ? "ALL PASS" : "FAIL");
+            ? "ALL PASS"
+            : "FAIL");
 
     for (;;) {
 
@@ -1060,7 +1003,8 @@ int z80_test_main(void)
 
 #endif // MODE 35 SUBTEST 2
 
-#if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 3
+#if Z80_TEST_8_3_MODE == 35 && \
+    (XS35_SUBTEST == 3 || XS35_SUBTEST == 4)
 
 //
 // MODE 35 SUBTEST 3:
@@ -1072,11 +1016,11 @@ int z80_test_main(void)
 // Z80 remains in RESET.
 //
 
-#define M353_DRIVE       1u
-#define M353_OFFSET      0x0003F000u
-#define M353_ADDRESS     0x003FF000u
-#define M353_META_POS    (RAW_BLOCK_SIZE - DISK_METADATA_SIZE)
-#define M353_TIMEOUT_US  30000000u
+#define M353_DRIVE 1u
+#define M353_OFFSET 0x0003F000u
+#define M353_ADDRESS 0x003FF000u
+#define M353_META_POS (RAW_BLOCK_SIZE - DISK_METADATA_SIZE)
+#define M353_TIMEOUT_US 30000000u
 
 _Static_assert(NUM_DRIVE == 2u,
                "Invalid drive count");
@@ -1097,11 +1041,11 @@ _Static_assert(DISK_METADATA_SIZE == 32u,
                "Invalid metadata size");
 
 _Static_assert(M353_OFFSET ==
-               DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+                   DRIVE_B_SIZE - RAW_BLOCK_SIZE,
                "Invalid test offset");
 
 _Static_assert(M353_ADDRESS ==
-               FLASH_SIZE - RAW_BLOCK_SIZE,
+                   FLASH_SIZE - RAW_BLOCK_SIZE,
                "Invalid test address");
 
 //
@@ -1130,8 +1074,7 @@ static atomic_bool m353_done;
 //
 static bool m353_check(
     const char *name,
-    bool pass)
-{
+    bool pass) {
     ++m353_checks;
 
     if (!pass)
@@ -1148,55 +1091,46 @@ static bool m353_check(
 //
 // Shared RAW handshake state.
 //
-static bool m353_flags_idle(void)
-{
-    return
-        raw_flag_load(&raw_shared.trigger) == 0u &&
-        raw_flag_load(&raw_shared.ack) == 0u &&
-        raw_flag_load(&raw_shared.result) == 0u;
+static bool m353_flags_idle(void) {
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
 }
 
 //
 // Core1 session state checks.
 //
-static bool m353_session_safe(void)
-{
-    return
-        raw_session_matches(M353_DRIVE) &&
-        !raw_session_matches(0u) &&
-        flash_owner_get() == FLASH_OWNER_RAW &&
-        m353_flags_idle();
+static bool m353_session_safe(void) {
+    return raw_session_matches(M353_DRIVE) &&
+           !raw_session_matches(0u) &&
+           flash_owner_get() == FLASH_OWNER_RAW &&
+           m353_flags_idle();
 }
 
-static bool m353_session_released(void)
-{
-    return
-        !raw_session_matches(0u) &&
-        !raw_session_matches(M353_DRIVE) &&
-        flash_owner_get() == FLASH_OWNER_NONE &&
-        m353_flags_idle();
+static bool m353_session_released(void) {
+    return !raw_session_matches(0u) &&
+           !raw_session_matches(M353_DRIVE) &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           m353_flags_idle();
 }
 
 //
 // Core0-only idle check.
 //
-static bool m353_all_idle(void)
-{
-    return
-        raw_service_is_idle() &&
-        !raw_service_has_session() &&
-        flash_owner_get() == FLASH_OWNER_NONE &&
-        pt_issue_ready() &&
-        pt_floppy_issue_ready() &&
-        flp_service_is_idle() &&
-        m353_flags_idle();
+static bool m353_all_idle(void) {
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle() &&
+           m353_flags_idle();
 }
 
 //
 // Core1: acquire Drive B.
 //
-static bool m353_acquire(void)
-{
+static bool m353_acquire(void) {
     if (!m353_check(
             "RAW ACQUIRE",
             raw_acquire(M353_DRIVE) == RAW_ERR_OK))
@@ -1210,8 +1144,7 @@ static bool m353_acquire(void)
 //
 // Core1: release current RAW session.
 //
-static bool m353_release(void)
-{
+static bool m353_release(void) {
     if (!m353_check(
             "RAW RELEASE",
             raw_release() == RAW_ERR_OK))
@@ -1225,8 +1158,7 @@ static bool m353_release(void)
 //
 // Core1: independent physical block read.
 //
-static bool m353_read_block(void)
-{
+static bool m353_read_block(void) {
     if (!m353_session_safe())
         return m353_check(
             "READ session safety", false);
@@ -1235,8 +1167,7 @@ static bool m353_read_block(void)
 
     return m353_check(
         "Physical READ",
-        raw_read(M353_OFFSET, RAW_BLOCK_SIZE)
-            == RAW_ERR_OK);
+        raw_read(M353_OFFSET, RAW_BLOCK_SIZE) == RAW_ERR_OK);
 }
 
 //
@@ -1246,15 +1177,13 @@ static bool m353_read_block(void)
 // issuing any destructive operation.
 //
 static bool m353_write_block(
-    const uint8_t *block)
-{
+    const uint8_t *block) {
     if (!m353_check(
             "WRITE safety",
             m353_backup_valid &&
-            m353_session_safe() &&
-            crc32_compute(
-                m353_backup, RAW_BLOCK_SIZE)
-                == m353_original_crc))
+                m353_session_safe() &&
+                crc32_compute(
+                    m353_backup, RAW_BLOCK_SIZE) == m353_original_crc))
         return false;
 
     m353_restore_required = true;
@@ -1263,16 +1192,13 @@ static bool m353_write_block(
 
     return m353_check(
         "Physical WRITE",
-        raw_write(M353_OFFSET, RAW_BLOCK_SIZE)
-            == RAW_ERR_OK);
+        raw_write(M353_OFFSET, RAW_BLOCK_SIZE) == RAW_ERR_OK);
 }
-
 
 //
 // A: Backup original physical block.
 //
-static bool m353_backup_block(void)
-{
+static bool m353_backup_block(void) {
     vuprintf("\r\nA: Backup original block\r\n");
 
     if (!m353_acquire())
@@ -1308,8 +1234,7 @@ static bool m353_backup_block(void)
         "Backup CRC32",
         crc32_compute(
             raw_buffer,
-            RAW_BLOCK_SIZE)
-            == m353_original_crc);
+            RAW_BLOCK_SIZE) == m353_original_crc);
 
     if (!ok)
         return false;
@@ -1328,8 +1253,7 @@ static bool m353_backup_block(void)
 //
 // Core1 must not hold a session on entry.
 //
-static bool m353_verify_expected(void)
-{
+static bool m353_verify_expected(void) {
     if (!m353_acquire())
         return false;
 
@@ -1371,8 +1295,7 @@ static bool m353_verify_expected(void)
 // from the original backup.
 //
 static bool m353_prepare_status(
-    disk_metadata_result_t status)
-{
+    disk_metadata_result_t status) {
     memcpy(
         m353_expected,
         m353_backup,
@@ -1435,8 +1358,7 @@ static bool m353_prepare_status(
 //
 static bool m353_expect_valid(
     uint32_t size,
-    const char *filename)
-{
+    const char *filename) {
     disk_metadata_t metadata = {0};
 
     metadata.size = size;
@@ -1462,11 +1384,10 @@ static bool m353_expect_valid(
         disk_metadata_encode(
             M353_DRIVE,
             &metadata,
-            m353_expected + M353_META_POS)
-            == DISK_METADATA_OK);
+            m353_expected + M353_META_POS) == DISK_METADATA_OK);
 }
 
-
+#if XS35_SUBTEST == 3
 //
 // Execute one xs command and check RAW statistics.
 //
@@ -1474,8 +1395,7 @@ static bool m353_command(
     const char *command,
     bool expected_result,
     uint32_t reads,
-    uint32_t erases)
-{
+    uint32_t erases) {
     char text[128];
 
     size_t length = strlen(command);
@@ -1489,7 +1409,7 @@ static bool m353_command(
     if (!m353_check(
             "Initial session released",
             m353_session_released() &&
-            !bm_test_raw_release_failed()))
+                !bm_test_raw_release_failed()))
         return false;
 
     raw_test_stats_t before;
@@ -1521,33 +1441,38 @@ static bool m353_command(
     ok &= m353_check(
         "Normal READ count",
         after.read_issue_count -
-            before.read_issue_count == reads);
+                before.read_issue_count ==
+            reads);
 
     ok &= m353_check(
         "Tail READ count",
         after.tail_read_issue_count -
-            before.tail_read_issue_count == 0u);
+                before.tail_read_issue_count ==
+            0u);
 
     ok &= m353_check(
         "ERASE entry count",
         after.erase_enter_count -
-            before.erase_enter_count == erases);
+                before.erase_enter_count ==
+            erases);
 
     ok &= m353_check(
         "ERASE issue count",
         after.erase_issue_count -
-            before.erase_issue_count == erases);
+                before.erase_issue_count ==
+            erases);
 
     ok &= m353_check(
         "PROGRAM issue count",
         after.program_issue_count -
-            before.program_issue_count ==
-                erases * 16u);
+                before.program_issue_count ==
+            erases * 16u);
 
     ok &= m353_check(
         "Verify READ count",
         after.verify_read_issue_count -
-            before.verify_read_issue_count == erases);
+                before.verify_read_issue_count ==
+            erases);
 
     if (!ok)
         return false;
@@ -1562,8 +1487,7 @@ static bool m353_command(
 // Do not attempt destructive writes to an
 // unbacked-up address.
 //
-static bool m353_test_guard(void)
-{
+static bool m353_test_guard(void) {
     vuprintf(
         "\r\nI: Argument / safety checks\r\n");
 
@@ -1616,12 +1540,10 @@ static bool m353_test_guard(void)
     return m353_verify_expected();
 }
 
-
 //
 // Core1 integration test sequence.
 //
-static bool m353_run_tests(void)
-{
+static bool m353_run_tests(void) {
     //
     // A: Backup.
     //
@@ -1752,22 +1674,269 @@ static bool m353_run_tests(void)
     return m353_test_guard();
 }
 
+#endif // XS35_SUBTEST == 3
+#if XS35_SUBTEST == 4
+
+//
+// Check that no destructive operation
+// was issued during the command.
+//
+static bool m354_no_destructive_operation(
+    const raw_test_stats_t *before,
+    const raw_test_stats_t *after) {
+    bool ok = m353_check(
+        "No tail READ",
+        after->tail_read_issue_count ==
+            before->tail_read_issue_count);
+
+    ok &= m353_check(
+        "No ERASE entry",
+        after->erase_enter_count ==
+            before->erase_enter_count);
+
+    ok &= m353_check(
+        "No ERASE issue",
+        after->erase_issue_count ==
+            before->erase_issue_count);
+
+    ok &= m353_check(
+        "No PROGRAM issue",
+        after->program_issue_count ==
+            before->program_issue_count);
+
+    ok &= m353_check(
+        "No Verify READ",
+        after->verify_read_issue_count ==
+            before->verify_read_issue_count);
+
+    return ok;
+}
+
+//
+// A: RAW ACQUIRE conflict.
+//
+static bool m354_test_acquire_conflict(void) {
+    vuprintf(
+        "\r\nA: RAW ACQUIRE conflict\r\n");
+
+    if (!m353_acquire())
+        return false;
+
+    char text[] = "xs b";
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    vuprintf("] xs b\r\n");
+
+    bool result =
+        bm_test_xs_execute(text);
+
+    raw_test_get_stats(&after);
+
+    bool ok = m353_check(
+        "Command rejected",
+        !result);
+
+    ok &= m353_check(
+        "Existing session retained",
+        m353_session_safe());
+
+    ok &= m353_check(
+        "Release failure not latched",
+        !bm_test_raw_release_failed());
+
+    ok &= m353_check(
+        "No normal READ",
+        after.read_issue_count ==
+            before.read_issue_count);
+
+    ok &= m353_check(
+        "No fault consumed",
+        after.fault_hit_count ==
+            before.fault_hit_count);
+
+    ok &= m354_no_destructive_operation(
+        &before, &after);
+
+    //
+    // Release the original session explicitly.
+    //
+    if (!m353_session_safe())
+        return false;
+
+    bool released = m353_release();
+
+    if (!ok || !released)
+        return false;
+
+    return m353_verify_expected();
+}
+
+//
+// B/C: Metadata READ fault.
+//
+// The fault must be consumed by the first
+// metadata READ. No WRITE is permitted.
+//
+static bool m354_test_read_fault(
+    const char *command) {
+    char text[128];
+
+    size_t length = strlen(command);
+
+    if (!m353_check(
+            "Command length",
+            length < sizeof(text)))
+        return false;
+
+    memcpy(text, command, length + 1u);
+
+    if (!m353_check(
+            "Initial session released",
+            m353_session_released() &&
+                !bm_test_raw_release_failed()))
+        return false;
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    if (!m353_check(
+            "No pending fault",
+            before.fault_pending == 0u))
+        return false;
+
+    if (!m353_check(
+            "Arm READ fault",
+            raw_test_arm(RAW_TEST_FAULT_READ)))
+        return false;
+
+    vuprintf("\r\n] %s\r\n", command);
+
+    bool result =
+        bm_test_xs_execute(text);
+
+    raw_test_get_stats(&after);
+
+    bool ok = m353_check(
+        "Command rejected",
+        !result);
+
+    ok &= m353_check(
+        "Fault consumed",
+        after.fault_pending == 0u);
+
+    ok &= m353_check(
+        "Exactly one fault hit",
+        after.fault_hit_count -
+                before.fault_hit_count ==
+            1u);
+
+    ok &= m353_check(
+        "Exactly one normal READ",
+        after.read_issue_count -
+                before.read_issue_count ==
+            1u);
+
+    ok &= m353_check(
+        "RAW session released",
+        m353_session_released());
+
+    ok &= m353_check(
+        "Release failure not latched",
+        !bm_test_raw_release_failed());
+
+    ok &= m354_no_destructive_operation(
+        &before, &after);
+
+    //
+    // Never leave a pending fault for
+    // the independent verification READ.
+    //
+    if (after.fault_pending != 0u) {
+
+        m353_check(
+            "Disarm pending fault",
+            raw_test_disarm());
+
+        return false;
+    }
+
+    if (!ok)
+        return false;
+
+    return m353_verify_expected();
+}
+
+//
+// MODE 35 SUBTEST 4 test sequence.
+//
+// Phase 1: Non-destructive tests.
+//
+static bool m353_run_tests(void) {
+    //
+    // Backup original physical block.
+    //
+    if (!m353_backup_block())
+        return false;
+
+    memcpy(
+        m353_expected,
+        m353_backup,
+        RAW_BLOCK_SIZE);
+
+    //
+    // A: ACQUIRE conflict.
+    //
+    if (!m354_test_acquire_conflict())
+        return false;
+
+    //
+    // B: Display READ fault.
+    //
+    vuprintf(
+        "\r\nB: Display READ fault\r\n");
+
+    if (!m354_test_read_fault("xs b"))
+        return false;
+
+    //
+    // C: Update READ fault.
+    //
+    vuprintf(
+        "\r\nC: Update READ fault\r\n");
+
+    if (!m354_test_read_fault(
+            "xs b 256256 fault.dsk"))
+        return false;
+
+    //
+    // No destructive operation was required.
+    //
+    return m353_check(
+        "Restoration not required",
+        !m353_restore_required);
+}
+
+#endif // XS35_SUBTEST == 4
 
 //
 // J: Restore original physical block.
 //
 // Never retry a failed restoration automatically.
 //
-static bool m353_restore(void)
-{
+static bool m353_restore(void) {
     vuprintf("\r\nJ: Restore original block\r\n");
 
     if (!m353_check(
             "Backup integrity",
             m353_backup_valid &&
-            crc32_compute(
-                m353_backup, RAW_BLOCK_SIZE)
-                == m353_original_crc))
+                crc32_compute(
+                    m353_backup, RAW_BLOCK_SIZE) == m353_original_crc))
         return false;
 
     if (!m353_check(
@@ -1838,8 +2007,7 @@ static bool m353_restore(void)
 //
 // Core1 test entry.
 //
-static void m353_core1_entry(void)
-{
+static void m353_core1_entry(void) {
     bool ok = m353_run_tests();
 
     m353_check(
@@ -1897,12 +2065,10 @@ static void m353_core1_entry(void)
         tight_loop_contents();
 }
 
-
 //
 // Core0 service polling.
 //
-static void m353_poll(void)
-{
+static void m353_poll(void) {
     tud_task();
 
     cdc_send_poll();
@@ -1921,22 +2087,18 @@ static void m353_poll(void)
 // Memory retention sentinel.
 //
 static uint8_t m353_memory_pattern(
-    uint32_t address)
-{
-    return (uint8_t)(
-        address ^
-        (address >> 8) ^
-        0x96u);
+    uint32_t address) {
+    return (uint8_t)(address ^
+                     (address >> 8) ^
+                     0x96u);
 }
 
-static void m353_prepare_memory(void)
-{
+static void m353_prepare_memory(void) {
     for (uint32_t i = 0u; i < 65536u; ++i)
         mem[i] = m353_memory_pattern(i);
 }
 
-static bool m353_memory_retained(void)
-{
+static bool m353_memory_retained(void) {
     for (uint32_t i = 0u; i < 65536u; ++i) {
 
         if (mem[i] != m353_memory_pattern(i))
@@ -1951,8 +2113,7 @@ static bool m353_memory_retained(void)
 //
 static void m353_final_check(
     const char *name,
-    bool pass)
-{
+    bool pass) {
     ++m353_checks;
 
     if (!pass)
@@ -1967,8 +2128,7 @@ static void m353_final_check(
 //
 // MODE 35 SUBTEST 3 entry.
 //
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     //
     // Keep Z80 in RESET.
     //
@@ -2064,14 +2224,13 @@ int z80_test_main(void)
     bool timeout = false;
 
     while (!atomic_load_explicit(
-                &m353_done,
-                memory_order_acquire)) {
+        &m353_done,
+        memory_order_acquire)) {
 
         m353_poll();
 
         if (!timeout &&
-            (uint32_t)(time_us_32() - start)
-                >= M353_TIMEOUT_US) {
+            (uint32_t)(time_us_32() - start) >= M353_TIMEOUT_US) {
 
             timeout = true;
         }
@@ -2098,21 +2257,24 @@ int z80_test_main(void)
         "Backup CRC32 retained",
         crc32_compute(
             m353_backup,
-            RAW_BLOCK_SIZE)
-            == m353_original_crc);
+            RAW_BLOCK_SIZE) == m353_original_crc);
+
+#if XS35_SUBTEST == 3
 
     m353_final_check(
         "Restoration confirmed",
         m353_restore_confirmed);
 
     m353_final_check(
-        "Restoration not pending",
-        !m353_restore_required);
-
-    m353_final_check(
         "Original / restored CRC32",
         m353_original_crc ==
             m353_restored_crc);
+
+#elif XS35_SUBTEST == 4
+    m353_final_check(
+        "No restoration performed",
+        !m353_restore_confirmed);
+#endif
 
     m353_final_check(
         "64 KiB memory retained",
@@ -2132,7 +2294,7 @@ int z80_test_main(void)
         "Checks=%lu\r\n"
         "Errors=%lu\r\n"
         "Elapsed=%lu us\r\n"
-        "MODE 35 SUBTEST 3: %s\r\n",
+        "MODE 35 SUBTEST %u: %s\r\n",
         (unsigned long)m353_original_crc,
         (unsigned long)m353_restored_crc,
         (unsigned)m353_backup_valid,
@@ -2141,8 +2303,10 @@ int z80_test_main(void)
         (unsigned long)m353_checks,
         (unsigned long)m353_errors,
         (unsigned long)elapsed,
+        XS35_SUBTEST,
         m353_errors == 0u
-            ? "ALL PASS" : "FAIL");
+            ? "ALL PASS"
+            : "FAIL");
 
     if (m353_restore_required ||
         !m353_all_idle()) {
@@ -2164,6 +2328,5 @@ int z80_test_main(void)
 #undef M353_TIMEOUT_US
 
 #endif // MODE 35 SUBTEST 3
-
 
 #endif // MODE >= 35
