@@ -123,6 +123,138 @@ static bool valid_request(int drive, uint32_t lba, const uint8_t *buffer) {
            lba < drive_size[drive];
 }
 
+#if Z80_TEST_8_3_MODE == 34
+
+//
+// MODE34 destructive test limits.
+//
+#define M34_FLOPPY_TEST_DRIVE        1
+#define M34_FLOPPY_TEST_BASE         0x003C0000u
+#define M34_FLOPPY_TEST_ERASE_ADDR   0x003FF000u
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "MODE34 requires 4 MiB Flash");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "MODE34 requires 256 KiB Drive B");
+
+_Static_assert(DISK_METADATA_SIZE == 32u,
+               "MODE34 requires 32-byte metadata");
+
+
+//
+// Check whether a logical FLOPPY WRITE
+// is permitted in MODE34.
+//
+static bool m34_floppy_write_allowed(
+    int drive,
+    uint32_t lba)
+{
+#if RAW34_SUBTEST == 3
+
+    //
+    // Only Drive B is writable.
+    //
+    if (drive != M34_FLOPPY_TEST_DRIVE)
+        return false;
+
+    //
+    // Check the physical partition location.
+    //
+    if (drive_base[drive] != M34_FLOPPY_TEST_BASE)
+        return false;
+
+    //
+    // Reject a geometry change without
+    // reinitialization.
+    //
+    if (sector_size[drive] !=
+        initialized_sector_size[drive])
+        return false;
+
+    //
+    // Only the last valid logical sector
+    // is writable.
+    //
+    switch (sector_size[drive]) {
+
+    case 128u:
+
+        return drive_size[drive] == 2047u &&
+               lba == 2046u;
+
+    case 256u:
+
+        return drive_size[drive] == 1023u &&
+               lba == 1022u;
+
+    default:
+
+        return false;
+    }
+
+#else
+
+    //
+    // SUBTEST 1 / 2 / 4:
+    // No FLOPPY WRITE is permitted.
+    //
+    (void)drive;
+    (void)lba;
+
+    return false;
+
+#endif
+}
+
+
+//
+// Recheck the active WRITE context before
+// issuing a destructive lower-layer operation.
+//
+// Core0 only.
+//
+static bool m34_floppy_destructive_allowed(
+    uint32_t erase_address)
+{
+    if (load_command() != FLOPPY_CMD_WRITE)
+        return false;
+
+    if (flash_owner_get() != FLASH_OWNER_FLOPPY)
+        return false;
+
+    if (!m34_floppy_write_allowed(
+            pt->drive, pt->lba))
+        return false;
+
+    //
+    // The actual ERASE block must be the
+    // last physical block of Drive B.
+    //
+    if (erase_address != M34_FLOPPY_TEST_ERASE_ADDR ||
+        pt->erase_address != erase_address)
+        return false;
+
+    //
+    // Independently confirm the logical
+    // sector address and offset.
+    //
+    uint32_t expected_address;
+
+    if (sector_size[pt->drive] == 128u) {
+        expected_address = 0x003FFF00u;
+    } else if (sector_size[pt->drive] == 256u) {
+        expected_address = 0x003FFE00u;
+    } else {
+        return false;
+    }
+
+    return pt->address == expected_address &&
+           pt->offset == expected_address - erase_address;
+}
+
+#endif // MODE34
+
 static bool issue(int command, int drive, uint32_t lba, uint8_t *buffer) {
     // MODE24: Restrict destructive operations.
 #if Z80_TEST_8_3_MODE == 24
@@ -139,6 +271,21 @@ static bool issue(int command, int drive, uint32_t lba, uint8_t *buffer) {
 
     if (!valid_request(drive, lba, buffer))
         return false;
+
+#if Z80_TEST_8_3_MODE == 34
+
+    //
+    // Reject prohibited WRITE requests before
+    // acquiring ownership or issuing lower READ.
+    //
+    if (command == FLOPPY_CMD_WRITE &&
+        !m34_floppy_write_allowed(drive, lba)) {
+
+        return false;
+    }
+
+#endif
+
     if (load_command() != FLOPPY_CMD_NONE)
         return false;
 
@@ -207,6 +354,19 @@ static bool lower_erase(uint32_t address) {
         return true;
 #endif
 
+#if Z80_TEST_8_3_MODE == 34
+
+        //
+        // Independent ERASE safety guard.
+        //
+        if (!m34_floppy_destructive_allowed(address)) {
+
+            pt->error = PT_FLOPPY_RESULT_ISSUE;
+            return true;
+        }
+
+#endif
+
         if (!pt_issue_ready())
             return false;
         if (!pt_issue_erase(address)) {
@@ -236,7 +396,21 @@ static bool lower_program(uint32_t address, uint32_t offset) {
         pt->error = PT_FLOPPY_RESULT_ISSUE;
         return true;
 #endif
+#if Z80_TEST_8_3_MODE == 34
 
+        //
+        // Independent PROGRAM safety guard.
+        //
+        if (!m34_floppy_destructive_allowed(address) ||
+            offset > SECTOR_SIZE - PAGE_SIZE ||
+            offset % PAGE_SIZE != 0u ||
+            offset != pt->page_offset) {
+
+            pt->error = PT_FLOPPY_RESULT_ISSUE;
+            return true;
+        }
+
+#endif
         if (!pt_issue_ready())
             return false;
         if (!pt_issue_program(address + offset, &work_buffer[offset], PAGE_SIZE)) {

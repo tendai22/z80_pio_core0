@@ -466,9 +466,16 @@ void raw_test_get_stats(raw_test_stats_t *stats)
 #endif // RAW_TEST_ENABLE_STATS
 
 //
-// MODE 29 destructive test guard.
+// RAW destructive test guard.
 //
-#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30 || Z80_TEST_8_3_MODE == 31
+// MODE 29 / 30 / 31 / 34:
+// Restrict destructive operations to the
+// last 4 KiB block of Drive B.
+//
+#if Z80_TEST_8_3_MODE == 29 || \
+    Z80_TEST_8_3_MODE == 30 || \
+    Z80_TEST_8_3_MODE == 31 || \
+    Z80_TEST_8_3_MODE == 34
 
 #define RAW_M29_TEST_DRIVE 1u
 #define RAW_M29_TEST_OFFSET 0x0003F000u
@@ -843,8 +850,24 @@ static bool raw_crc_poll(void) {
 // validation performed by raw_validate_access().
 //
 static bool raw_write_allowed(void) {
-#if Z80_TEST_8_3_MODE == 29 || Z80_TEST_8_3_MODE == 30 || Z80_TEST_8_3_MODE == 31
 
+#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1
+
+    //
+    // MODE34 SUBTEST 1:
+    // Completely non-destructive.
+    //
+    return false;
+
+#elif Z80_TEST_8_3_MODE == 29 || \
+      Z80_TEST_8_3_MODE == 30 || \
+      Z80_TEST_8_3_MODE == 31 || \
+      Z80_TEST_8_3_MODE == 34
+
+    //
+    // Restrict destructive tests to the
+    // last physical block of Drive B.
+    //
     return raw.drive == RAW_M29_TEST_DRIVE &&
            raw.offset == RAW_M29_TEST_OFFSET &&
            raw.address == RAW_M29_TEST_ADDRESS;

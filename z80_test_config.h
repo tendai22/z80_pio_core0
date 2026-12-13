@@ -34,8 +34,7 @@
 // 33: CP/M Step 7-5-4-3: Disk metadata pure function test
 // 34: CP/M Step 7-5-4-4: Disk metadata Flash test
 
-#define Z80_TEST_8_3_MODE 28
-#define TEST_8_8_SUBTEST 1
+#define Z80_TEST_8_3_MODE 29
 //
 // MODE 31 subtest selection.
 //
@@ -44,6 +43,22 @@
 // 3: Destructive fault injection
 //
 #define RAW31_SUBTEST 1
+
+//
+//
+//
+#define TEST_8_8_SUBTEST 1
+
+//
+// Validate MODE 34 subtest selection.
+//
+#if Z80_TEST_8_3_MODE == 34
+
+#if RAW34_SUBTEST < 1 || RAW34_SUBTEST > 4
+#error "Invalid RAW34_SUBTEST"
+#endif
+
+#endif
 
 //
 // MODE 34 subtest selection.
