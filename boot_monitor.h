@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "z80_test_config.h"
+#include "disk_metadata.h"
 
 //
 // xs command arguments.
@@ -40,6 +41,19 @@ typedef enum {
 
 } xs_parse_result_t;
 
+//
+// xs metadata building result.
+//
+typedef enum {
+
+    XS_BUILD_OK = 0,
+    XS_BUILD_ERR_PARAM,
+    XS_BUILD_ERR_OLD_STATUS,
+    XS_BUILD_ERR_SIZE_REQUIRED,
+    XS_BUILD_ERR_METADATA
+
+} xs_build_result_t;
+
 // Core1 only. Z80 held in RESET, clock stopped.
 // Core0 must continuously poll CDC and floppy services.
 // Returns after successfully loading LBA 0 into mem[0x0000].
@@ -51,6 +65,8 @@ void boot_monitor_run(void);
 #if Z80_TEST_8_3_MODE == 35
 
 xs_parse_result_t bm_test_xs_parse_args(char *line, xs_args_t *args);
+xs_build_result_t bm_test_xs_build_metadata(const xs_args_t *args, disk_metadata_result_t old_result,
+    const disk_metadata_t *old_metadata, disk_metadata_t *new_metadata);
 
 #endif
 

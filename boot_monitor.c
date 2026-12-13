@@ -395,6 +395,123 @@ xs_parse_result_t bm_test_xs_parse_args(
     return bm_xs_parse_args(text, args);
 }
 
+
+//
+// Build new metadata from parsed xs arguments
+// and existing metadata.
+//
+// No Flash access.
+// No console output.
+//
+// old_metadata is required only when
+// old_result == DISK_METADATA_OK.
+//
+// On failure, new_metadata remains unchanged.
+//
+static xs_build_result_t bm_xs_build_metadata(
+    const xs_args_t *args,
+    disk_metadata_result_t old_result,
+    const disk_metadata_t *old_metadata,
+    disk_metadata_t *new_metadata) {
+
+    //
+    // Validate parameters.
+    //
+    if (args == NULL ||
+        new_metadata == NULL ||
+        args->drive >= NUM_DRIVE)
+        return XS_BUILD_ERR_PARAM;
+
+    // Display-only requests are not build requests.
+    if (!args->size_specified &&
+        !args->filename_specified)
+        return XS_BUILD_ERR_PARAM;
+
+    if (args->filename_specified &&
+        args->filename == NULL)
+        return XS_BUILD_ERR_PARAM;
+
+    disk_metadata_t metadata = {0};
+
+    //
+    // Initialize from existing metadata.
+    //
+    switch (old_result) {
+
+    case DISK_METADATA_OK:
+
+        if (old_metadata == NULL)
+            return XS_BUILD_ERR_PARAM;
+
+        metadata = *old_metadata;
+
+        break;
+
+    case DISK_METADATA_EMPTY:
+    case DISK_METADATA_INVALID:
+
+        if (!args->size_specified)
+            return XS_BUILD_ERR_SIZE_REQUIRED;
+
+        break;
+
+    default:
+
+        return XS_BUILD_ERR_OLD_STATUS;
+    }
+
+    //
+    // Apply explicitly specified SIZE.
+    //
+    if (args->size_specified)
+        metadata.size = args->size;
+
+    //
+    // Apply explicitly specified FILENAME.
+    //
+    if (args->filename_specified) {
+
+        size_t length = strlen(args->filename);
+
+        if (length > DISK_METADATA_FILENAME_MAX)
+            return XS_BUILD_ERR_METADATA;
+
+        memset(metadata.filename, 0,
+               sizeof(metadata.filename));
+
+        memcpy(metadata.filename,
+               args->filename, length);
+    }
+
+    //
+    // Validate the resulting metadata.
+    //
+    if (disk_metadata_validate(
+            args->drive, &metadata)
+        != DISK_METADATA_OK)
+        return XS_BUILD_ERR_METADATA;
+
+    //
+    // Publish only on success.
+    //
+    *new_metadata = metadata;
+
+    return XS_BUILD_OK;
+}
+
+xs_build_result_t bm_test_xs_build_metadata(
+    const xs_args_t *args,
+    disk_metadata_result_t old_result,
+    const disk_metadata_t *old_metadata,
+    disk_metadata_t *new_metadata) {
+
+    return bm_xs_build_metadata(
+        args,
+        old_result,
+        old_metadata,
+        new_metadata);
+}
+
 #endif // MODE 35
 
 // No handshake timeout: a stopped Core0 is a fatal system error.
