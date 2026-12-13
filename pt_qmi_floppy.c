@@ -123,7 +123,7 @@ static bool valid_request(int drive, uint32_t lba, const uint8_t *buffer) {
            lba < drive_size[drive];
 }
 
-#if Z80_TEST_8_3_MODE == 34
+#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
 
 //
 // MODE34 destructive test limits.
@@ -150,7 +150,7 @@ static bool m34_floppy_write_allowed(
     int drive,
     uint32_t lba)
 {
-#if RAW34_SUBTEST == 3
+#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 3
 
     //
     // Only Drive B is writable.
@@ -272,7 +272,7 @@ static bool issue(int command, int drive, uint32_t lba, uint8_t *buffer) {
     if (!valid_request(drive, lba, buffer))
         return false;
 
-#if Z80_TEST_8_3_MODE == 34
+#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
 
     //
     // Reject prohibited WRITE requests before
@@ -354,7 +354,7 @@ static bool lower_erase(uint32_t address) {
         return true;
 #endif
 
-#if Z80_TEST_8_3_MODE == 34
+#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
 
         //
         // Independent ERASE safety guard.
@@ -396,7 +396,7 @@ static bool lower_program(uint32_t address, uint32_t offset) {
         pt->error = PT_FLOPPY_RESULT_ISSUE;
         return true;
 #endif
-#if Z80_TEST_8_3_MODE == 34
+#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
 
         //
         // Independent PROGRAM safety guard.

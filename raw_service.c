@@ -468,14 +468,15 @@ void raw_test_get_stats(raw_test_stats_t *stats)
 //
 // RAW destructive test guard.
 //
-// MODE 29 / 30 / 31 / 34:
+// MODE 29 / 30 / 31 / 34 / 35:
 // Restrict destructive operations to the
 // last 4 KiB block of Drive B.
 //
 #if Z80_TEST_8_3_MODE == 29 || \
     Z80_TEST_8_3_MODE == 30 || \
     Z80_TEST_8_3_MODE == 31 || \
-    Z80_TEST_8_3_MODE == 34
+    Z80_TEST_8_3_MODE == 34 || \
+    Z80_TEST_8_3_MODE == 35
 
 #define RAW_M29_TEST_DRIVE 1u
 #define RAW_M29_TEST_OFFSET 0x0003F000u
@@ -849,20 +850,22 @@ static bool raw_crc_poll(void) {
 // Normal production modes use the partition
 // validation performed by raw_validate_access().
 //
+
 static bool raw_write_allowed(void) {
 
-#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1
+#if (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1) || \
+    (Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST <= 2)
 
     //
-    // MODE34 SUBTEST 1:
-    // Completely non-destructive.
+    // Non-destructive tests.
     //
     return false;
 
 #elif Z80_TEST_8_3_MODE == 29 || \
       Z80_TEST_8_3_MODE == 30 || \
       Z80_TEST_8_3_MODE == 31 || \
-      Z80_TEST_8_3_MODE == 34
+      Z80_TEST_8_3_MODE == 34 || \
+      Z80_TEST_8_3_MODE == 35
 
     //
     // Restrict destructive tests to the
@@ -878,6 +881,7 @@ static bool raw_write_allowed(void) {
 
 #endif
 }
+
 
 //
 // Start WRITE.

@@ -44,7 +44,7 @@
 // 1: xs argument parsing
 // 2: xs metadata building
 //
-#define XS35_SUBTEST 1
+#define XS35_SUBTEST 2
 
 #if Z80_TEST_8_3_MODE == 35
 
@@ -127,7 +127,8 @@
 // RAW operation statistics.
 //
 #if (Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2) || \
-    (Z80_TEST_8_3_MODE == 34)
+    (Z80_TEST_8_3_MODE == 34) || \
+    (Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST >= 3)
 
 #define RAW_TEST_ENABLE_STATS 1
 
