@@ -8,6 +8,7 @@
 #define RAW_CLIENT_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 #include "raw_protocol.h"
 
@@ -37,5 +38,13 @@ uint32_t raw_write(uint32_t offset,
 // Get detail of the last API result.
 //
 uint32_t raw_get_detail(void);
+
+//
+// Check whether the active RAW session
+// belongs to the specified drive.
+//
+// Core1 only. No state changes.
+//
+bool raw_session_matches(uint32_t drive);
 
 #endif // RAW_CLIENT_H

@@ -13,6 +13,7 @@
 #include "crc16.h"
 #include "parse_utils.h"
 #include "raw_protocol.h"
+#include "raw_client.h"
 
 #define METADATA_MAGIC       "FD1:"
 #define METADATA_MAGIC_LEN   (sizeof(METADATA_MAGIC) - 1u)
@@ -598,6 +599,310 @@ disk_metadata_result_t disk_metadata_decode(
     *metadata = decoded;
 
     return DISK_METADATA_OK;
+}
+
+//
+// -----------------------------------------------------------------------------
+// Flash metadata access.
+//
+// Core1 only.
+// The caller owns the RAW session.
+// Not reentrant.
+// -----------------------------------------------------------------------------
+//
+
+//
+// Initialize optional error information.
+//
+static void metadata_error_init(
+    disk_metadata_error_t *error)
+{
+    if (error != NULL) {
+
+        error->raw_error = 0u;
+        error->raw_detail = 0u;
+    }
+}
+
+//
+// Capture RAW error information.
+//
+// Call immediately after a failed RAW operation,
+// before issuing another RAW request.
+//
+static void metadata_error_capture(
+    disk_metadata_error_t *error,
+    uint32_t raw_error)
+{
+    if (error != NULL) {
+
+        error->raw_error = raw_error;
+        error->raw_detail = raw_get_detail();
+    }
+}
+
+//
+// Return the offset of the final RAW block.
+//
+// The drive number must already be validated.
+//
+static uint32_t metadata_block_offset(
+    uint32_t drive)
+{
+    return drive_capacity[drive]
+           - RAW_BLOCK_SIZE;
+}
+
+//
+// Return the metadata position within
+// the final RAW block.
+//
+static uint32_t metadata_block_position(void)
+{
+    return RAW_BLOCK_SIZE
+           - DISK_METADATA_SIZE;
+}
+
+//
+// Replace the metadata record.
+//
+// Preconditions:
+//   - drive is valid.
+//   - matching RAW session is active.
+//   - data points to DISK_METADATA_SIZE bytes.
+//   - data does not overlap raw_buffer.
+//   - error information is initialized.
+//
+// Preserve all bytes outside the metadata area
+// on successful completion.
+//
+// No session acquisition or release is performed.
+//
+static disk_metadata_result_t metadata_replace(
+    uint32_t drive,
+    const uint8_t data[DISK_METADATA_SIZE],
+    disk_metadata_error_t *error)
+{
+    uint32_t block_offset =
+        metadata_block_offset(drive);
+
+    uint32_t metadata_pos =
+        metadata_block_position();
+
+    //
+    // Read the entire final block.
+    //
+    uint32_t raw_error =
+        raw_read(
+            block_offset,
+            RAW_BLOCK_SIZE);
+
+    if (raw_error != RAW_ERR_OK) {
+
+        metadata_error_capture(
+            error, raw_error);
+
+        return DISK_METADATA_ERR_READ;
+    }
+
+    //
+    // Skip ERASE / PROGRAM / VERIFY
+    // if the complete metadata record
+    // is already identical.
+    //
+    if (memcmp(
+            &raw_buffer[metadata_pos],
+            data,
+            DISK_METADATA_SIZE) == 0) {
+
+        return DISK_METADATA_OK;
+    }
+
+    //
+    // Replace only the metadata area.
+    //
+    memcpy(
+        &raw_buffer[metadata_pos],
+        data,
+        DISK_METADATA_SIZE);
+
+    //
+    // Write the entire final block.
+    //
+    // The RAW service performs:
+    //   ERASE
+    //   PROGRAM
+    //   READ-back
+    //   CRC32 verification
+    //
+    raw_error =
+        raw_write(
+            block_offset,
+            RAW_BLOCK_SIZE);
+
+    if (raw_error != RAW_ERR_OK) {
+
+        metadata_error_capture(
+            error, raw_error);
+
+        return DISK_METADATA_ERR_WRITE;
+    }
+
+    return DISK_METADATA_OK;
+}
+
+//
+// Read disk metadata.
+//
+disk_metadata_result_t disk_metadata_read(
+    uint32_t drive,
+    disk_metadata_t *metadata,
+    disk_metadata_error_t *error)
+{
+    metadata_error_init(error);
+
+    //
+    // Validate parameters.
+    //
+    if (!metadata_drive_valid(drive) ||
+        metadata == NULL) {
+
+        return DISK_METADATA_ERR_PARAM;
+    }
+
+    //
+    // Check the caller's RAW session.
+    //
+    if (!raw_session_matches(drive)) {
+
+        return DISK_METADATA_ERR_SESSION;
+    }
+
+    //
+    // Read the final RAW block.
+    //
+    uint32_t raw_error =
+        raw_read(
+            metadata_block_offset(drive),
+            RAW_BLOCK_SIZE);
+
+    if (raw_error != RAW_ERR_OK) {
+
+        metadata_error_capture(
+            error, raw_error);
+
+        return DISK_METADATA_ERR_READ;
+    }
+
+    //
+    // Decode directly from raw_buffer.
+    //
+    // The existing Decode function preserves
+    // the output metadata on failure.
+    //
+    return disk_metadata_decode(
+        drive,
+        &raw_buffer[metadata_block_position()],
+        metadata);
+}
+
+//
+// Write disk metadata.
+//
+disk_metadata_result_t disk_metadata_write(
+    uint32_t drive,
+    const disk_metadata_t *metadata,
+    disk_metadata_error_t *error)
+{
+    metadata_error_init(error);
+
+    //
+    // Validate parameters.
+    //
+    if (!metadata_drive_valid(drive) ||
+        metadata == NULL) {
+
+        return DISK_METADATA_ERR_PARAM;
+    }
+
+    //
+    // Check the caller's RAW session.
+    //
+    if (!raw_session_matches(drive)) {
+
+        return DISK_METADATA_ERR_SESSION;
+    }
+
+    //
+    // Encode before accessing Flash.
+    //
+    // Invalid metadata must not cause
+    // any RAW operation.
+    //
+    uint8_t encoded[DISK_METADATA_SIZE];
+
+    disk_metadata_result_t result =
+        disk_metadata_encode(
+            drive,
+            metadata,
+            encoded);
+
+    if (result != DISK_METADATA_OK) {
+
+        return result;
+    }
+
+    //
+    // Replace the metadata record.
+    //
+    return metadata_replace(
+        drive,
+        encoded,
+        error);
+}
+
+//
+// Invalidate disk metadata.
+//
+disk_metadata_result_t disk_metadata_invalidate(
+    uint32_t drive,
+    disk_metadata_error_t *error)
+{
+    metadata_error_init(error);
+
+    //
+    // Validate parameters.
+    //
+    if (!metadata_drive_valid(drive)) {
+
+        return DISK_METADATA_ERR_PARAM;
+    }
+
+    //
+    // Check the caller's RAW session.
+    //
+    if (!raw_session_matches(drive)) {
+
+        return DISK_METADATA_ERR_SESSION;
+    }
+
+    //
+    // Construct an erased metadata record.
+    //
+    uint8_t erased[DISK_METADATA_SIZE];
+
+    memset(
+        erased,
+        METADATA_PADDING,
+        sizeof(erased));
+
+    //
+    // Replace the metadata record.
+    //
+    return metadata_replace(
+        drive,
+        erased,
+        error);
 }
 
 #undef METADATA_MAX_IMAGE_SIZE

@@ -26,23 +26,23 @@
 #include "cdc_console.h"
 #include "conf.h"
 #include "cpm_io.h"
+#include "crc16.h"
 #include "crc32.h"
+#include "disk_metadata.h"
 #include "flash_owner.h"
 #include "flp_protocol.h"
 #include "flp_service.h"
 #include "io_shared.h"
+#include "parse_utils.h"
 #include "pt_qmi.h"
 #include "pt_qmi_floppy.h"
 #include "qmi_flash.h"
+#include "raw_client.h"
 #include "raw_protocol.h"
 #include "raw_service.h"
+#include "raw_test.h"
 #include "vuart.h"
 #include "z80_test.h"
-#include "raw_client.h"
-#include "raw_test.h"
-#include "crc16.h"
-#include "parse_utils.h"
-#include "disk_metadata.h"
 
 #if Z80_TEST_8_3_MODE >= 19
 
@@ -1728,7 +1728,7 @@ int z80_test_main(void) {
         bool stop = qmi_direct_mode_stop();
         ok = r && stop && id[2] == 0x16u;
     }
-    ok = ok && flp_service_init() && drive_size[1] == 2048u && sector_size[1] == 128u;
+    ok = ok && flp_service_init() && drive_size[1] == 2047u && sector_size[1] == 128u;
     ok = ok && m24_block_read(m24_before);
     if (!ok) {
         if (pt_issue_ready())
@@ -2264,8 +2264,8 @@ int z80_test_main(void) {
     //
 
     bool geometry_ok =
-        drive_size[0] == 2048u &&
-        drive_size[1] == 2048u &&
+        drive_size[0] == 2047u &&
+        drive_size[1] == 2047u &&
         sector_size[0] == 128u &&
         sector_size[1] == 128u;
 
@@ -3352,10 +3352,9 @@ int z80_test_main(void) {
             sector_size[0] == M27_FLOPPY_SIZE &&
                 sector_size[1] == M27_FLOPPY_SIZE &&
                 drive_size[0] ==
-                    DRIVE_A_SIZE / M27_FLOPPY_SIZE &&
+                    (DRIVE_A_SIZE - DISK_METADATA_SIZE) / M27_FLOPPY_SIZE &&
                 drive_size[1] ==
-                    DRIVE_B_SIZE / M27_FLOPPY_SIZE);
-
+                    (DRIVE_B_SIZE - DISK_METADATA_SIZE) / M27_FLOPPY_SIZE);
         ok &= m27_check(
             "Initial service idle",
             m27_all_idle());
@@ -5077,14 +5076,14 @@ int z80_test_main(void) {
 #endif // MODE 29
 #if Z80_TEST_8_3_MODE == 30
 
-#define M30_DRIVE          1u
-#define M30_OFFSET         0x0003F000u
-#define M30_ADDRESS        0x003FF000u
-#define M30_METADATA_SIZE  32u
-#define M30_DATA_SIZE      (RAW_BLOCK_SIZE - M30_METADATA_SIZE)
-#define M30_TIMEOUT_US     30000000u
-#define M30_REPEAT         100u
-#define M30_LOG_MAX        128u
+#define M30_DRIVE 1u
+#define M30_OFFSET 0x0003F000u
+#define M30_ADDRESS 0x003FF000u
+#define M30_METADATA_SIZE 32u
+#define M30_DATA_SIZE (RAW_BLOCK_SIZE - M30_METADATA_SIZE)
+#define M30_TIMEOUT_US 30000000u
+#define M30_REPEAT 100u
+#define M30_LOG_MAX 128u
 
 _Static_assert(FLASH_SIZE == 0x00400000u,
                "MODE30 requires 4 MiB Flash");
@@ -5093,8 +5092,7 @@ _Static_assert(DRIVE_B_SIZE == 0x00040000u,
                "MODE30 requires 256 KiB Drive B");
 
 _Static_assert(
-    FLASH_SIZE - DRIVE_B_SIZE + M30_OFFSET
-        == M30_ADDRESS,
+    FLASH_SIZE - DRIVE_B_SIZE + M30_OFFSET == M30_ADDRESS,
     "Invalid MODE30 test address");
 
 //
@@ -5148,8 +5146,7 @@ static bool m30_record(
     bool api_result,
     uint32_t error,
     uint32_t detail,
-    uint32_t elapsed)
-{
+    uint32_t elapsed) {
     if (m30_checks >= M30_LOG_MAX) {
         ++m30_errors;
         return false;
@@ -5173,8 +5170,7 @@ static bool m30_record(
 
 static bool m30_check(
     const char *label,
-    bool pass)
-{
+    bool pass) {
     return m30_record(
         label, pass, false,
         0u, 0u, 0u);
@@ -5184,8 +5180,7 @@ static bool m30_check(
 // Shared handshake idle.
 // Safe to inspect from Core1.
 //
-static bool m30_flags_idle(void)
-{
+static bool m30_flags_idle(void) {
     return raw_flag_load(&raw_shared.trigger) == 0u &&
            raw_flag_load(&raw_shared.ack) == 0u &&
            raw_flag_load(&raw_shared.result) == 0u;
@@ -5198,8 +5193,7 @@ static bool m30_api_result(
     const char *label,
     uint32_t error,
     uint32_t expected_error,
-    uint32_t start)
-{
+    uint32_t start) {
     uint32_t elapsed =
         (uint32_t)(time_us_32() - start);
 
@@ -5221,8 +5215,7 @@ static bool m30_api_result(
 static bool m30_acquire(
     const char *label,
     uint32_t drive,
-    uint32_t expected_error)
-{
+    uint32_t expected_error) {
     uint32_t start = time_us_32();
 
     uint32_t error = raw_acquire(drive);
@@ -5237,8 +5230,7 @@ static bool m30_acquire(
 
 static bool m30_release(
     const char *label,
-    uint32_t expected_error)
-{
+    uint32_t expected_error) {
     uint32_t start = time_us_32();
 
     uint32_t error = raw_release();
@@ -5255,8 +5247,7 @@ static bool m30_read(
     const char *label,
     uint32_t offset,
     uint32_t length,
-    uint32_t expected_error)
-{
+    uint32_t expected_error) {
     uint32_t start = time_us_32();
 
     uint32_t error =
@@ -5271,8 +5262,7 @@ static bool m30_write(
     const char *label,
     uint32_t offset,
     uint32_t length,
-    uint32_t expected_error)
-{
+    uint32_t expected_error) {
     uint32_t start = time_us_32();
 
     uint32_t error =
@@ -5286,20 +5276,18 @@ static bool m30_write(
 //
 // A: Core1 initial state.
 //
-static bool m30_test_a(void)
-{
+static bool m30_test_a(void) {
     return m30_check(
         "A: Core1 initial state",
         m30_flags_idle() &&
-        raw_get_detail() == 0u &&
-        flash_owner_get() == FLASH_OWNER_NONE);
+            raw_get_detail() == 0u &&
+            flash_owner_get() == FLASH_OWNER_NONE);
 }
 
 //
 // B: API calls without session.
 //
-static bool m30_test_b(void)
-{
+static bool m30_test_b(void) {
     if (!m30_read(
             "B: READ without session",
             0u, 128u,
@@ -5320,8 +5308,7 @@ static bool m30_test_b(void)
 //
 // C: Acquire Drive A.
 //
-static bool m30_test_c(void)
-{
+static bool m30_test_c(void) {
     if (!m30_acquire(
             "C: Invalid drive rejected",
             2u, RAW_ERR_DRIVE))
@@ -5348,11 +5335,9 @@ static bool m30_test_c(void)
 // Full READ provides the reference data.
 // Partial READ must not modify the buffer tail.
 //
-static bool m30_test_d(void)
-{
+static bool m30_test_d(void) {
     static const uint32_t lengths[] = {
-        2304u, 257u, 128u, 1u
-    };
+        2304u, 257u, 128u, 1u};
 
     if (!m30_read(
             "D: Drive A full READ",
@@ -5442,8 +5427,7 @@ static bool m30_test_d(void)
 //
 // E: Switch to Drive B.
 //
-static bool m30_test_e(void)
-{
+static bool m30_test_e(void) {
     if (!m30_release(
             "E: RELEASE Drive A",
             RAW_ERR_OK))
@@ -5462,8 +5446,7 @@ static bool m30_test_e(void)
 //
 // F: Backup original test block.
 //
-static bool m30_test_f(void)
-{
+static bool m30_test_f(void) {
     if (!m30_read(
             "F: Original block READ",
             M30_OFFSET, RAW_BLOCK_SIZE,
@@ -5516,8 +5499,7 @@ static bool m30_test_f(void)
 //
 static bool m30_write_case(
     uint32_t length,
-    uint8_t mask)
-{
+    uint8_t mask) {
     if (!m30_backup_valid ||
         !m30_session ||
         !m30_flags_idle()) {
@@ -5528,8 +5510,8 @@ static bool m30_write_case(
 
     uint32_t changed_length =
         length == RAW_BLOCK_SIZE
-        ? M30_DATA_SIZE
-        : length;
+            ? M30_DATA_SIZE
+            : length;
 
     for (uint32_t i = 0;
          i < changed_length;
@@ -5632,8 +5614,7 @@ static bool m30_write_case(
 //
 // I: Restore original block.
 //
-static bool m30_restore(void)
-{
+static bool m30_restore(void) {
     if (!m30_backup_valid ||
         !m30_session ||
         !m30_flags_idle() ||
@@ -5692,8 +5673,7 @@ static bool m30_restore(void)
 // Do not record every successful transaction.
 // Record only the overall result.
 //
-static bool m30_test_j(void)
-{
+static bool m30_test_j(void) {
     uint32_t start = time_us_32();
 
     for (uint32_t i = 0;
@@ -5744,8 +5724,7 @@ static bool m30_test_j(void)
 //
 // Never call printf or Core0 service functions.
 //
-static void m30_core1_entry(void)
-{
+static void m30_core1_entry(void) {
     atomic_store_explicit(
         &m30_started,
         true,
@@ -5798,7 +5777,7 @@ static void m30_core1_entry(void)
     m30_check(
         "Core1 test completion",
         ok && !m30_session &&
-        !m30_write_attempted);
+            !m30_write_attempted);
 
     //
     // Publish all test results.
@@ -5818,8 +5797,7 @@ static void m30_core1_entry(void)
 //
 // Core0 service poll.
 //
-static void m30_poll(void)
-{
+static void m30_poll(void) {
     tud_task();
 
     cdc_send_poll();
@@ -5837,8 +5815,7 @@ static void m30_poll(void)
 //
 // Core0-only final idle check.
 //
-static bool m30_all_idle(void)
-{
+static bool m30_all_idle(void) {
     return raw_service_is_idle() &&
            !raw_service_has_session() &&
            flash_owner_get() == FLASH_OWNER_NONE &&
@@ -5850,8 +5827,7 @@ static bool m30_all_idle(void)
 //
 // Main memory retention.
 //
-static void m30_prepare_memory(void)
-{
+static void m30_prepare_memory(void) {
     for (uint32_t i = 0;
          i < 65536u;
          ++i) {
@@ -5861,8 +5837,7 @@ static void m30_prepare_memory(void)
     }
 }
 
-static bool m30_memory_retained(void)
-{
+static bool m30_memory_retained(void) {
     for (uint32_t i = 0;
          i < 65536u;
          ++i) {
@@ -5880,8 +5855,7 @@ static bool m30_memory_retained(void)
 //
 // Print only after acquiring DONE.
 //
-static void m30_print_results(void)
-{
+static void m30_print_results(void) {
     for (uint32_t i = 0;
          i < m30_checks;
          ++i) {
@@ -5934,7 +5908,7 @@ static void m30_print_results(void)
     printf(
         "MODE 30: %s\n",
         m30_errors == 0u &&
-        !m30_write_attempted
+                !m30_write_attempted
             ? "ALL PASS"
             : "FAIL");
 }
@@ -5942,8 +5916,7 @@ static void m30_print_results(void)
 //
 // MODE30 main: Core0.
 //
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
@@ -6021,13 +5994,12 @@ int z80_test_main(void)
     bool timeout = false;
 
     while (!atomic_load_explicit(
-               &m30_done,
-               memory_order_acquire)) {
+        &m30_done,
+        memory_order_acquire)) {
 
         m30_poll();
 
-        if ((uint32_t)(time_us_32() - start)
-                >= M30_TIMEOUT_US) {
+        if ((uint32_t)(time_us_32() - start) >= M30_TIMEOUT_US) {
 
             timeout = true;
             break;
@@ -6105,10 +6077,10 @@ int z80_test_main(void)
 #endif // MODE 30
 #if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 1
 
-#define M31_TIMEOUT_US  30000000u
-#define M31_REPEAT      1000u
-#define M31_LOG_MAX     256u
-#define M31_DMA         0x4000u
+#define M31_TIMEOUT_US 30000000u
+#define M31_REPEAT 1000u
+#define M31_LOG_MAX 256u
+#define M31_DMA 0x4000u
 
 static uint8_t m31_reference[RAW_BLOCK_SIZE];
 static uint8_t m31_sector[128];
@@ -6152,8 +6124,7 @@ static uint32_t m31_race_elapsed;
 static bool m31_check_value(
     const char *label,
     uint32_t actual,
-    uint32_t expected)
-{
+    uint32_t expected) {
     bool pass = actual == expected;
 
     if (m31_checks >= M31_LOG_MAX) {
@@ -6176,45 +6147,42 @@ static bool m31_check_value(
 
 static bool m31_check(
     const char *label,
-    bool pass)
-{
+    bool pass) {
     return m31_check_value(
         label, pass ? 1u : 0u, 1u);
 }
 
-static bool m31_flags_idle(void)
-{
-    return
-        raw_flag_load(&raw_shared.trigger) == 0u &&
-        raw_flag_load(&raw_shared.ack) == 0u &&
-        raw_flag_load(&raw_shared.result) == 0u;
+static bool m31_flags_idle(void) {
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
 }
 
 static bool m31_raw_result(
     const char *label,
     uint32_t error,
-    uint32_t expected)
-{
+    uint32_t expected) {
     bool ok = m31_check_value(
         label, error, expected);
 
     ok = m31_check(
-        "RAW detail zero",
-        raw_get_detail() == 0u) && ok;
+             "RAW detail zero",
+             raw_get_detail() == 0u) &&
+         ok;
 
     ok = m31_check(
-        "RAW handshake idle",
-        m31_flags_idle()) && ok;
+             "RAW handshake idle",
+             m31_flags_idle()) &&
+         ok;
 
     return ok;
 }
 
-static bool m31_buffer_retained(void)
-{
+static bool m31_buffer_retained(void) {
     return memcmp(
-        raw_buffer,
-        m31_reference,
-        RAW_BLOCK_SIZE) == 0;
+               raw_buffer,
+               m31_reference,
+               RAW_BLOCK_SIZE) == 0;
 }
 
 //
@@ -6225,8 +6193,7 @@ static bool m31_rejected(
     bool write,
     uint32_t offset,
     uint32_t length,
-    uint32_t expected)
-{
+    uint32_t expected) {
     memcpy(
         m31_reference,
         raw_buffer,
@@ -6234,31 +6201,30 @@ static bool m31_rejected(
 
     uint32_t error =
         write
-        ? raw_write(offset, length)
-        : raw_read(offset, length);
+            ? raw_write(offset, length)
+            : raw_read(offset, length);
 
     bool ok = m31_raw_result(
         label, error, expected);
 
     ok = m31_check(
-        "RAW buffer retained",
-        m31_buffer_retained()) && ok;
+             "RAW buffer retained",
+             m31_buffer_retained()) &&
+         ok;
 
     ok = m31_check(
-        "RAW owner retained",
-        flash_owner_get() == FLASH_OWNER_RAW)
-        && ok;
+             "RAW owner retained",
+             flash_owner_get() == FLASH_OWNER_RAW) &&
+         ok;
 
     return ok;
 }
 
-static uint8_t m31_memory_pattern(uint32_t i)
-{
+static uint8_t m31_memory_pattern(uint32_t i) {
     return (uint8_t)(i ^ (i >> 8) ^ 0x69u);
 }
 
-static bool m31_test_a(void)
-{
+static bool m31_test_a(void) {
     if (!m31_raw_result(
             "A: ACQUIRE Drive A",
             raw_acquire(0u),
@@ -6384,8 +6350,7 @@ static bool m31_test_a(void)
         RAW_ERR_OK);
 }
 
-static bool m31_test_b(void)
-{
+static bool m31_test_b(void) {
     atomic_store_explicit(
         &m31_floppy_started,
         false,
@@ -6406,8 +6371,8 @@ static bool m31_test_b(void)
     // lower Flash operation.
     //
     while (!atomic_load_explicit(
-               &m31_floppy_started,
-               memory_order_acquire)) {
+        &m31_floppy_started,
+        memory_order_acquire)) {
 
         tight_loop_contents();
     }
@@ -6478,8 +6443,7 @@ static bool m31_test_b(void)
 }
 
 static uint32_t m31_fdc_request(
-    uint8_t command)
-{
+    uint8_t command) {
     if (IO_VOLATILE(FLP_TRIGGER) != 0u ||
         IO_VOLATILE(FLP_ACK) != 0u ||
         IO_VOLATILE(FLP_RESULT) != 0u) {
@@ -6530,20 +6494,18 @@ static uint32_t m31_fdc_request(
     return error;
 }
 
-static bool m31_dma_retained(void)
-{
+static bool m31_dma_retained(void) {
     for (uint32_t i = 0; i < 128u; ++i) {
 
         if (mem[M31_DMA + i] !=
-                m31_memory_pattern(M31_DMA + i))
+            m31_memory_pattern(M31_DMA + i))
             return false;
     }
 
     return true;
 }
 
-static bool m31_test_c(void)
-{
+static bool m31_test_c(void) {
     if (!m31_raw_result(
             "C: ACQUIRE Drive A",
             raw_acquire(0u),
@@ -6687,8 +6649,7 @@ static bool m31_test_c(void)
         flash_owner_get() == FLASH_OWNER_NONE);
 }
 
-static void m31_race_core1(void)
-{
+static void m31_race_core1(void) {
     atomic_store_explicit(
         &m31_race_ready,
         true,
@@ -6749,8 +6710,7 @@ static void m31_race_core1(void)
 
 static bool m31_race_wait(
     atomic_uint *flag,
-    uint32_t expected)
-{
+    uint32_t expected) {
     uint32_t start = time_us_32();
 
     while (atomic_load_explicit(
@@ -6761,16 +6721,14 @@ static bool m31_race_wait(
 
         tight_loop_contents();
 
-        if ((uint32_t)(time_us_32() - start)
-                >= M31_TIMEOUT_US)
+        if ((uint32_t)(time_us_32() - start) >= M31_TIMEOUT_US)
             return false;
     }
 
     return true;
 }
 
-static bool m31_race_core0(void)
-{
+static bool m31_race_core0(void) {
     uint32_t start = time_us_32();
 
     for (uint32_t n = 1u;
@@ -6778,7 +6736,7 @@ static bool m31_race_core0(void)
          ++n) {
 
         if (flash_owner_get() !=
-                FLASH_OWNER_NONE) {
+            FLASH_OWNER_NONE) {
 
             ++m31_race_errors;
         }
@@ -6829,8 +6787,8 @@ static bool m31_race_core0(void)
 
             flash_owner_t expected =
                 core0_won
-                ? FLASH_OWNER_RAW
-                : FLASH_OWNER_FLOPPY;
+                    ? FLASH_OWNER_RAW
+                    : FLASH_OWNER_FLOPPY;
 
             if (flash_owner_get() != expected)
                 ++m31_race_errors;
@@ -6862,7 +6820,7 @@ static bool m31_race_core0(void)
             ++m31_race_errors;
 
         if (flash_owner_get() !=
-                FLASH_OWNER_NONE) {
+            FLASH_OWNER_NONE) {
 
             ++m31_race_errors;
         }
@@ -6876,8 +6834,7 @@ static bool m31_race_core0(void)
     return true;
 }
 
-static void m31_core1_entry(void)
-{
+static void m31_core1_entry(void) {
     bool ok =
         m31_test_a() &&
         m31_test_b() &&
@@ -6905,8 +6862,7 @@ static void m31_core1_entry(void)
         tight_loop_contents();
 }
 
-static void m31_poll(void)
-{
+static void m31_poll(void) {
     tud_task();
 
     cdc_send_poll();
@@ -6936,8 +6892,7 @@ static void m31_poll(void)
     tight_loop_contents();
 }
 
-static bool m31_all_idle(void)
-{
+static bool m31_all_idle(void) {
     return raw_service_is_idle() &&
            !raw_service_has_session() &&
            flash_owner_get() == FLASH_OWNER_NONE &&
@@ -6946,8 +6901,7 @@ static bool m31_all_idle(void)
            flp_service_is_idle();
 }
 
-static void m31_prepare_memory(void)
-{
+static void m31_prepare_memory(void) {
     for (uint32_t i = 0;
          i < 65536u;
          ++i) {
@@ -6956,8 +6910,7 @@ static void m31_prepare_memory(void)
     }
 }
 
-static bool m31_memory_retained(void)
-{
+static bool m31_memory_retained(void) {
     for (uint32_t i = 0;
          i < 65536u;
          ++i) {
@@ -6969,8 +6922,7 @@ static bool m31_memory_retained(void)
     return true;
 }
 
-static void m31_print_results(void)
-{
+static void m31_print_results(void) {
     for (uint32_t i = 0;
          i < m31_checks;
          ++i) {
@@ -7009,8 +6961,7 @@ static void m31_print_results(void)
             : "FAIL");
 }
 
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
@@ -7086,8 +7037,8 @@ int z80_test_main(void)
     bool race_ok = false;
 
     while (!atomic_load_explicit(
-               &m31_done,
-               memory_order_acquire)) {
+        &m31_done,
+        memory_order_acquire)) {
 
         m31_poll();
 
@@ -7120,8 +7071,7 @@ int z80_test_main(void)
             }
         }
 
-        if ((uint32_t)(time_us_32() - start)
-                >= M31_TIMEOUT_US) {
+        if ((uint32_t)(time_us_32() - start) >= M31_TIMEOUT_US) {
 
             timeout = true;
             break;
@@ -7216,13 +7166,13 @@ int z80_test_main(void)
 #endif // MODE 31 SUBTEST 1
 #if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 2
 
-#define M312_TIMEOUT_US  30000000u
-#define M312_LOG_MAX     256u
+#define M312_TIMEOUT_US 30000000u
+#define M312_LOG_MAX 256u
 
-#define M312_DRIVE       1u
-#define M312_OFFSET      0x0003F000u
-#define M312_ADDRESS     0x003FF000u
-#define M312_LENGTH      2304u
+#define M312_DRIVE 1u
+#define M312_OFFSET 0x0003F000u
+#define M312_ADDRESS 0x003FF000u
+#define M312_LENGTH 2304u
 
 _Static_assert(
     FLASH_SIZE == 0x00400000u,
@@ -7237,8 +7187,7 @@ _Static_assert(
     "Invalid test offset");
 
 _Static_assert(
-    FLASH_SIZE - DRIVE_B_SIZE + M312_OFFSET
-        == M312_ADDRESS,
+    FLASH_SIZE - DRIVE_B_SIZE + M312_OFFSET == M312_ADDRESS,
     "Invalid test address");
 
 static uint8_t m312_original[RAW_BLOCK_SIZE];
@@ -7269,8 +7218,7 @@ static raw_test_stats_t m312_final_stats;
 static bool m312_check_value(
     const char *label,
     uint32_t actual,
-    uint32_t expected)
-{
+    uint32_t expected) {
     bool pass = actual == expected;
 
     if (m312_checks >= M312_LOG_MAX) {
@@ -7295,56 +7243,52 @@ static bool m312_check_value(
 
 static bool m312_check(
     const char *label,
-    bool pass)
-{
+    bool pass) {
     return m312_check_value(
         label, pass ? 1u : 0u, 1u);
 }
 
-static bool m312_flags_idle(void)
-{
-    return
-        raw_flag_load(&raw_shared.trigger) == 0u &&
-        raw_flag_load(&raw_shared.ack) == 0u &&
-        raw_flag_load(&raw_shared.result) == 0u;
+static bool m312_flags_idle(void) {
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
 }
 
 static bool m312_result(
     const char *label,
     uint32_t error,
     uint32_t expected_error,
-    uint32_t expected_detail)
-{
+    uint32_t expected_detail) {
     bool ok = m312_check_value(
         label,
         error,
         expected_error);
 
     ok = m312_check_value(
-        "RAW detail",
-        raw_get_detail(),
-        expected_detail) && ok;
+             "RAW detail",
+             raw_get_detail(),
+             expected_detail) &&
+         ok;
 
     ok = m312_check(
-        "RAW handshake idle",
-        m312_flags_idle()) && ok;
+             "RAW handshake idle",
+             m312_flags_idle()) &&
+         ok;
 
     return ok;
 }
 
-static bool m312_owner_raw(void)
-{
+static bool m312_owner_raw(void) {
     return m312_check(
         "RAW owner retained",
         flash_owner_get() == FLASH_OWNER_RAW);
 }
 
-static bool m312_compare_original(void)
-{
+static bool m312_compare_original(void) {
     return memcmp(
-        raw_buffer,
-        m312_original,
-        RAW_BLOCK_SIZE) == 0;
+               raw_buffer,
+               m312_original,
+               RAW_BLOCK_SIZE) == 0;
 }
 
 //
@@ -7357,54 +7301,60 @@ static bool m312_check_delta(
     const raw_test_stats_t *after,
     uint32_t expected_hits,
     uint32_t expected_reads,
-    uint32_t expected_tail_reads)
-{
+    uint32_t expected_tail_reads) {
     bool ok = m312_check_value(
         "Fault pending",
         after->fault_pending,
         RAW_TEST_FAULT_NONE);
 
     ok = m312_check_value(
-        "Fault hit delta",
-        after->fault_hit_count -
-            before->fault_hit_count,
-        expected_hits) && ok;
+             "Fault hit delta",
+             after->fault_hit_count -
+                 before->fault_hit_count,
+             expected_hits) &&
+         ok;
 
     ok = m312_check_value(
-        "READ issue delta",
-        after->read_issue_count -
-            before->read_issue_count,
-        expected_reads) && ok;
+             "READ issue delta",
+             after->read_issue_count -
+                 before->read_issue_count,
+             expected_reads) &&
+         ok;
 
     ok = m312_check_value(
-        "Tail READ issue delta",
-        after->tail_read_issue_count -
-            before->tail_read_issue_count,
-        expected_tail_reads) && ok;
+             "Tail READ issue delta",
+             after->tail_read_issue_count -
+                 before->tail_read_issue_count,
+             expected_tail_reads) &&
+         ok;
 
     ok = m312_check_value(
-        "ERASE state entry delta",
-        after->erase_enter_count -
-            before->erase_enter_count,
-        0u) && ok;
+             "ERASE state entry delta",
+             after->erase_enter_count -
+                 before->erase_enter_count,
+             0u) &&
+         ok;
 
     ok = m312_check_value(
-        "ERASE issue delta",
-        after->erase_issue_count -
-            before->erase_issue_count,
-        0u) && ok;
+             "ERASE issue delta",
+             after->erase_issue_count -
+                 before->erase_issue_count,
+             0u) &&
+         ok;
 
     ok = m312_check_value(
-        "PROGRAM issue delta",
-        after->program_issue_count -
-            before->program_issue_count,
-        0u) && ok;
+             "PROGRAM issue delta",
+             after->program_issue_count -
+                 before->program_issue_count,
+             0u) &&
+         ok;
 
     ok = m312_check_value(
-        "Verify READ issue delta",
-        after->verify_read_issue_count -
-            before->verify_read_issue_count,
-        0u) && ok;
+             "Verify READ issue delta",
+             after->verify_read_issue_count -
+                 before->verify_read_issue_count,
+             0u) &&
+         ok;
 
     return ok;
 }
@@ -7412,8 +7362,7 @@ static bool m312_check_delta(
 //
 // Initial reference.
 //
-static bool m312_prepare(void)
-{
+static bool m312_prepare(void) {
     if (!m312_result(
             "A: ACQUIRE Drive B",
             raw_acquire(M312_DRIVE),
@@ -7458,8 +7407,7 @@ static bool m312_prepare(void)
 //
 // F1: Inject normal READ error.
 //
-static bool m312_test_f1(void)
-{
+static bool m312_test_f1(void) {
     raw_test_stats_t before;
     raw_test_stats_t after;
 
@@ -7495,8 +7443,9 @@ static bool m312_test_f1(void)
     raw_test_get_stats(&after);
 
     ok = m312_check_delta(
-        &before, &after,
-        1u, 1u, 0u) && ok;
+             &before, &after,
+             1u, 1u, 0u) &&
+         ok;
 
     ok = m312_owner_raw() && ok;
 
@@ -7506,8 +7455,7 @@ static bool m312_test_f1(void)
 //
 // F2: Inject partial WRITE tail READ error.
 //
-static bool m312_test_f2(void)
-{
+static bool m312_test_f2(void) {
     raw_test_stats_t before;
     raw_test_stats_t after;
 
@@ -7541,8 +7489,9 @@ static bool m312_test_f2(void)
     raw_test_get_stats(&after);
 
     ok = m312_check_delta(
-        &before, &after,
-        1u, 0u, 1u) && ok;
+             &before, &after,
+             1u, 0u, 1u) &&
+         ok;
 
     ok = m312_owner_raw() && ok;
 
@@ -7554,8 +7503,7 @@ static bool m312_test_f2(void)
 //
 // Confirm one-shot disarm and unchanged Flash.
 //
-static bool m312_test_f3(void)
-{
+static bool m312_test_f3(void) {
     raw_test_stats_t before;
     raw_test_stats_t after;
 
@@ -7576,12 +7524,14 @@ static bool m312_test_f3(void)
     raw_test_get_stats(&after);
 
     ok = m312_check_delta(
-        &before, &after,
-        0u, 1u, 0u) && ok;
+             &before, &after,
+             0u, 1u, 0u) &&
+         ok;
 
     ok = m312_check(
-        "F3: Flash original data retained",
-        m312_compare_original()) && ok;
+             "F3: Flash original data retained",
+             m312_compare_original()) &&
+         ok;
 
     ok = m312_owner_raw() && ok;
 
@@ -7592,8 +7542,7 @@ static bool m312_test_f3(void)
 // F4: Release immediately after an injected
 // READ error, without a recovery READ.
 //
-static bool m312_test_f4(void)
-{
+static bool m312_test_f4(void) {
     raw_test_stats_t before;
     raw_test_stats_t after;
 
@@ -7616,8 +7565,9 @@ static bool m312_test_f4(void)
     raw_test_get_stats(&after);
 
     ok = m312_check_delta(
-        &before, &after,
-        1u, 1u, 0u) && ok;
+             &before, &after,
+             1u, 1u, 0u) &&
+         ok;
 
     ok = m312_owner_raw() && ok;
 
@@ -7638,8 +7588,7 @@ static bool m312_test_f4(void)
 //
 // F5: Reacquire and verify original data.
 //
-static bool m312_test_f5(void)
-{
+static bool m312_test_f5(void) {
     if (!m312_result(
             "F5: Re-ACQUIRE Drive B",
             raw_acquire(M312_DRIVE),
@@ -7683,8 +7632,7 @@ static bool m312_test_f5(void)
 //
 // Core1 test entry.
 //
-static void m312_core1_entry(void)
-{
+static void m312_core1_entry(void) {
     bool ok =
         m312_prepare() &&
         m312_test_f1() &&
@@ -7712,8 +7660,7 @@ static void m312_core1_entry(void)
 //
 // Core0 service polling.
 //
-static void m312_poll(void)
-{
+static void m312_poll(void) {
     tud_task();
 
     cdc_send_poll();
@@ -7728,26 +7675,21 @@ static void m312_poll(void)
     tight_loop_contents();
 }
 
-static bool m312_all_idle(void)
-{
-    return
-        raw_service_is_idle() &&
-        !raw_service_has_session() &&
-        flash_owner_get() == FLASH_OWNER_NONE &&
-        pt_issue_ready() &&
-        pt_floppy_issue_ready() &&
-        flp_service_is_idle();
+static bool m312_all_idle(void) {
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
 }
 
 static uint8_t m312_memory_pattern(
-    uint32_t i)
-{
-    return (uint8_t)(
-        i ^ (i >> 8) ^ 0x96u);
+    uint32_t i) {
+    return (uint8_t)(i ^ (i >> 8) ^ 0x96u);
 }
 
-static void m312_prepare_memory(void)
-{
+static void m312_prepare_memory(void) {
     for (uint32_t i = 0;
          i < 65536u;
          ++i) {
@@ -7757,14 +7699,13 @@ static void m312_prepare_memory(void)
     }
 }
 
-static bool m312_memory_retained(void)
-{
+static bool m312_memory_retained(void) {
     for (uint32_t i = 0;
          i < 65536u;
          ++i) {
 
         if (mem[i] !=
-                m312_memory_pattern(i))
+            m312_memory_pattern(i))
             return false;
     }
 
@@ -7774,8 +7715,7 @@ static bool m312_memory_retained(void)
 //
 // Core0 final checks.
 //
-static void m312_final_checks(void)
-{
+static void m312_final_checks(void) {
     const raw_test_stats_t *p =
         &m312_final_stats;
 
@@ -7821,8 +7761,7 @@ static void m312_final_checks(void)
         m312_all_idle());
 }
 
-static void m312_print_results(void)
-{
+static void m312_print_results(void) {
     for (uint32_t i = 0;
          i < m312_checks;
          ++i) {
@@ -7882,8 +7821,7 @@ static void m312_print_results(void)
 //
 // Core0 main.
 //
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
@@ -7955,13 +7893,12 @@ int z80_test_main(void)
     bool timeout = false;
 
     while (!atomic_load_explicit(
-               &m312_done,
-               memory_order_acquire)) {
+        &m312_done,
+        memory_order_acquire)) {
 
         m312_poll();
 
-        if ((uint32_t)(time_us_32() - start)
-                >= M312_TIMEOUT_US) {
+        if ((uint32_t)(time_us_32() - start) >= M312_TIMEOUT_US) {
 
             timeout = true;
             break;
@@ -7976,8 +7913,8 @@ int z80_test_main(void)
         // Keep services running.
         //
         while (!atomic_load_explicit(
-                   &m312_done,
-                   memory_order_acquire)) {
+            &m312_done,
+            memory_order_acquire)) {
 
             m312_poll();
         }
@@ -8008,14 +7945,14 @@ int z80_test_main(void)
 #endif // MODE 31 SUBTEST 2
 #if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST == 3
 
-#define M313_TIMEOUT_US   30000000u
-#define M313_LOG_MAX      256u
+#define M313_TIMEOUT_US 30000000u
+#define M313_LOG_MAX 256u
 
-#define M313_DRIVE        1u
-#define M313_OFFSET       0x0003F000u
-#define M313_ADDRESS      0x003FF000u
+#define M313_DRIVE 1u
+#define M313_OFFSET 0x0003F000u
+#define M313_ADDRESS 0x003FF000u
 
-#define M313_NUM_PAGES    16u
+#define M313_NUM_PAGES 16u
 #define M313_ORIGINAL_CRC 0x8DA151AFu
 
 _Static_assert(
@@ -8031,13 +7968,12 @@ _Static_assert(
     "Invalid test offset");
 
 _Static_assert(
-    FLASH_SIZE - DRIVE_B_SIZE + M313_OFFSET
-        == M313_ADDRESS,
+    FLASH_SIZE - DRIVE_B_SIZE + M313_OFFSET == M313_ADDRESS,
     "Invalid test address");
 
 _Static_assert(
     PAGE_SIZE == 256u &&
-    RAW_BLOCK_SIZE == PAGE_SIZE * M313_NUM_PAGES,
+        RAW_BLOCK_SIZE == PAGE_SIZE * M313_NUM_PAGES,
     "Invalid page geometry");
 
 static uint8_t m313_original[RAW_BLOCK_SIZE];
@@ -8069,8 +8005,7 @@ static raw_test_stats_t m313_final_stats;
 static bool m313_check_value(
     const char *label,
     uint32_t actual,
-    uint32_t expected)
-{
+    uint32_t expected) {
     bool pass = actual == expected;
 
     if (m313_checks >= M313_LOG_MAX) {
@@ -8095,53 +8030,49 @@ static bool m313_check_value(
 
 static bool m313_check(
     const char *label,
-    bool pass)
-{
+    bool pass) {
     return m313_check_value(
         label, pass ? 1u : 0u, 1u);
 }
 
-static bool m313_flags_idle(void)
-{
-    return
-        raw_flag_load(&raw_shared.trigger) == 0u &&
-        raw_flag_load(&raw_shared.ack) == 0u &&
-        raw_flag_load(&raw_shared.result) == 0u;
+static bool m313_flags_idle(void) {
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
 }
 
 static bool m313_result(
     const char *label,
     uint32_t error,
     uint32_t expected_error,
-    uint32_t expected_detail)
-{
+    uint32_t expected_detail) {
     bool ok = m313_check_value(
         label,
         error,
         expected_error);
 
     ok = m313_check_value(
-        "RAW detail",
-        raw_get_detail(),
-        expected_detail) && ok;
+             "RAW detail",
+             raw_get_detail(),
+             expected_detail) &&
+         ok;
 
     ok = m313_check(
-        "RAW handshake idle",
-        m313_flags_idle()) && ok;
+             "RAW handshake idle",
+             m313_flags_idle()) &&
+         ok;
 
     return ok;
 }
 
-static bool m313_owner_raw(void)
-{
+static bool m313_owner_raw(void) {
     return m313_check(
         "RAW owner retained",
         flash_owner_get() == FLASH_OWNER_RAW);
 }
 
 static bool m313_read(
-    const char *label)
-{
+    const char *label) {
     return m313_result(
         label,
         raw_read(
@@ -8151,8 +8082,7 @@ static bool m313_read(
         0u);
 }
 
-static bool m313_prepare(void)
-{
+static bool m313_prepare(void) {
     uint32_t error =
         raw_acquire(M313_DRIVE);
 
@@ -8215,54 +8145,60 @@ static bool m313_check_delta(
     uint32_t hits,
     uint32_t erases,
     uint32_t programs,
-    uint32_t verify_reads)
-{
+    uint32_t verify_reads) {
     bool ok = m313_check_value(
         "Fault pending",
         after->fault_pending,
         RAW_TEST_FAULT_NONE);
 
     ok = m313_check_value(
-        "Fault hit delta",
-        after->fault_hit_count -
-            before->fault_hit_count,
-        hits) && ok;
+             "Fault hit delta",
+             after->fault_hit_count -
+                 before->fault_hit_count,
+             hits) &&
+         ok;
 
     ok = m313_check_value(
-        "Normal READ issue delta",
-        after->read_issue_count -
-            before->read_issue_count,
-        0u) && ok;
+             "Normal READ issue delta",
+             after->read_issue_count -
+                 before->read_issue_count,
+             0u) &&
+         ok;
 
     ok = m313_check_value(
-        "Tail READ issue delta",
-        after->tail_read_issue_count -
-            before->tail_read_issue_count,
-        0u) && ok;
+             "Tail READ issue delta",
+             after->tail_read_issue_count -
+                 before->tail_read_issue_count,
+             0u) &&
+         ok;
 
     ok = m313_check_value(
-        "ERASE state entry delta",
-        after->erase_enter_count -
-            before->erase_enter_count,
-        erases) && ok;
+             "ERASE state entry delta",
+             after->erase_enter_count -
+                 before->erase_enter_count,
+             erases) &&
+         ok;
 
     ok = m313_check_value(
-        "ERASE issue delta",
-        after->erase_issue_count -
-            before->erase_issue_count,
-        erases) && ok;
+             "ERASE issue delta",
+             after->erase_issue_count -
+                 before->erase_issue_count,
+             erases) &&
+         ok;
 
     ok = m313_check_value(
-        "PROGRAM issue delta",
-        after->program_issue_count -
-            before->program_issue_count,
-        programs) && ok;
+             "PROGRAM issue delta",
+             after->program_issue_count -
+                 before->program_issue_count,
+             programs) &&
+         ok;
 
     ok = m313_check_value(
-        "Verify READ issue delta",
-        after->verify_read_issue_count -
-            before->verify_read_issue_count,
-        verify_reads) && ok;
+             "Verify READ issue delta",
+             after->verify_read_issue_count -
+                 before->verify_read_issue_count,
+             verify_reads) &&
+         ok;
 
     return ok;
 }
@@ -8286,64 +8222,51 @@ typedef struct {
 
 static const m313_case_t m313_cases[] = {
 
-    {
-        "G1: ERASE completion fault",
-        RAW_TEST_FAULT_ERASE,
-        0u,
-        RAW_ERR_ERASE, 2u,
-        0u, 0u,
-        0x11u
-    },
+    {"G1: ERASE completion fault",
+     RAW_TEST_FAULT_ERASE,
+     0u,
+     RAW_ERR_ERASE, 2u,
+     0u, 0u,
+     0x11u},
 
-    {
-        "G2: PROGRAM page 1 fault",
-        RAW_TEST_FAULT_PROGRAM,
-        1u,
-        RAW_ERR_PROGRAM, 2u,
-        1u, 0u,
-        0x22u
-    },
+    {"G2: PROGRAM page 1 fault",
+     RAW_TEST_FAULT_PROGRAM,
+     1u,
+     RAW_ERR_PROGRAM, 2u,
+     1u, 0u,
+     0x22u},
 
-    {
-        "G3: PROGRAM page 8 fault",
-        RAW_TEST_FAULT_PROGRAM,
-        8u,
-        RAW_ERR_PROGRAM, 2u,
-        8u, 0u,
-        0x33u
-    },
+    {"G3: PROGRAM page 8 fault",
+     RAW_TEST_FAULT_PROGRAM,
+     8u,
+     RAW_ERR_PROGRAM, 2u,
+     8u, 0u,
+     0x33u},
 
-    {
-        "G4: Verify READ fault",
-        RAW_TEST_FAULT_VERIFY_READ,
-        0u,
-        RAW_ERR_READ, 2u,
-        16u, 1u,
-        0x44u
-    },
+    {"G4: Verify READ fault",
+     RAW_TEST_FAULT_VERIFY_READ,
+     0u,
+     RAW_ERR_READ, 2u,
+     16u, 1u,
+     0x44u},
 
-    {
-        "G5: Verify CRC fault",
-        RAW_TEST_FAULT_VERIFY_CRC,
-        0u,
-        RAW_ERR_VERIFY, 0u,
-        16u, 1u,
-        0x55u
-    }
-};
+    {"G5: Verify CRC fault",
+     RAW_TEST_FAULT_VERIFY_CRC,
+     0u,
+     RAW_ERR_VERIFY, 0u,
+     16u, 1u,
+     0x55u}};
 
 #define M313_NUM_CASES \
     (sizeof(m313_cases) / sizeof(m313_cases[0]))
 
 static uint8_t m313_pattern(
     uint32_t i,
-    uint8_t seed)
-{
+    uint8_t seed) {
     uint8_t value =
-        (uint8_t)(
-            i * 29u ^
-            (i >> 8) ^
-            seed);
+        (uint8_t)(i * 29u ^
+                  (i >> 8) ^
+                  seed);
 
     //
     // Avoid 0xFF so that a programmed byte
@@ -8356,8 +8279,7 @@ static uint8_t m313_pattern(
 }
 
 static bool m313_test_case(
-    const m313_case_t *test)
-{
+    const m313_case_t *test) {
     if (!m313_backup_valid ||
         !m313_session ||
         !m313_flags_idle() ||
@@ -8392,7 +8314,7 @@ static bool m313_test_case(
     bool armed;
 
     if (test->fault ==
-            RAW_TEST_FAULT_PROGRAM) {
+        RAW_TEST_FAULT_PROGRAM) {
 
         armed = raw_test_arm_program(
             test->fault_page);
@@ -8428,12 +8350,13 @@ static bool m313_test_case(
     raw_test_get_stats(&after);
 
     ok = m313_check_delta(
-        &before,
-        &after,
-        1u,
-        1u,
-        test->expected_programs,
-        test->expected_verify_reads) && ok;
+             &before,
+             &after,
+             1u,
+             1u,
+             test->expected_programs,
+             test->expected_verify_reads) &&
+         ok;
 
     ok = m313_owner_raw() && ok;
 
@@ -8445,12 +8368,11 @@ static bool m313_test_case(
     // differs in the SRAM verify buffer.
     //
     if (test->fault ==
-            RAW_TEST_FAULT_VERIFY_CRC) {
+        RAW_TEST_FAULT_VERIFY_CRC) {
 
         bool flipped =
             raw_buffer[0] ==
-                (uint8_t)(
-                    m313_expected[0] ^ 0x01u);
+            (uint8_t)(m313_expected[0] ^ 0x01u);
 
         bool remainder_ok =
             memcmp(
@@ -8511,8 +8433,9 @@ static bool m313_test_case(
     }
 
     ok = m313_check(
-        "Unprogrammed tail erased",
-        erased) && ok;
+             "Unprogrammed tail erased",
+             erased) &&
+         ok;
 
     //
     // Whole-block comparison, including
@@ -8524,19 +8447,19 @@ static bool m313_test_case(
         RAW_BLOCK_SIZE - programmed_length);
 
     ok = m313_check(
-        "Post-fault whole block comparison",
-        memcmp(
-            raw_buffer,
-            m313_expected,
-            RAW_BLOCK_SIZE) == 0) && ok;
+             "Post-fault whole block comparison",
+             memcmp(
+                 raw_buffer,
+                 m313_expected,
+                 RAW_BLOCK_SIZE) == 0) &&
+         ok;
 
     ok = m313_owner_raw() && ok;
 
     return ok;
 }
 
-static bool m313_restore(void)
-{
+static bool m313_restore(void) {
     if (!m313_backup_valid ||
         !m313_session ||
         !m313_flags_idle() ||
@@ -8587,9 +8510,10 @@ static bool m313_restore(void)
     raw_test_get_stats(&after);
 
     ok = m313_check_delta(
-        &before,
-        &after,
-        0u, 1u, 16u, 1u) && ok;
+             &before,
+             &after,
+             0u, 1u, 16u, 1u) &&
+         ok;
 
     if (!ok)
         return false;
@@ -8638,8 +8562,7 @@ static bool m313_restore(void)
     return true;
 }
 
-static void m313_core1_entry(void)
-{
+static void m313_core1_entry(void) {
     bool ok = m313_prepare();
 
     //
@@ -8709,8 +8632,9 @@ static void m313_core1_entry(void)
             raw_test_disarm();
 
         ok = m313_check(
-            "Final fault disarm",
-            disarmed) && ok;
+                 "Final fault disarm",
+                 disarmed) &&
+             ok;
 
         if (disarmed) {
 
@@ -8721,10 +8645,11 @@ static void m313_core1_entry(void)
                 m313_session = false;
 
             ok = m313_result(
-                "Final RELEASE",
-                error,
-                RAW_ERR_OK,
-                0u) && ok;
+                     "Final RELEASE",
+                     error,
+                     RAW_ERR_OK,
+                     0u) &&
+                 ok;
         }
     }
 
@@ -8734,8 +8659,8 @@ static void m313_core1_entry(void)
     m313_check(
         "Core1 test completion",
         ok &&
-        !m313_session &&
-        !m313_write_attempted);
+            !m313_session &&
+            !m313_write_attempted);
 
     atomic_store_explicit(
         &m313_done,
@@ -8746,8 +8671,7 @@ static void m313_core1_entry(void)
         tight_loop_contents();
 }
 
-static void m313_poll(void)
-{
+static void m313_poll(void) {
     tud_task();
 
     cdc_send_poll();
@@ -8762,26 +8686,21 @@ static void m313_poll(void)
     tight_loop_contents();
 }
 
-static bool m313_all_idle(void)
-{
-    return
-        raw_service_is_idle() &&
-        !raw_service_has_session() &&
-        flash_owner_get() == FLASH_OWNER_NONE &&
-        pt_issue_ready() &&
-        pt_floppy_issue_ready() &&
-        flp_service_is_idle();
+static bool m313_all_idle(void) {
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle();
 }
 
 static uint8_t m313_memory_pattern(
-    uint32_t i)
-{
-    return (uint8_t)(
-        i ^ (i >> 8) ^ 0xC3u);
+    uint32_t i) {
+    return (uint8_t)(i ^ (i >> 8) ^ 0xC3u);
 }
 
-static void m313_prepare_memory(void)
-{
+static void m313_prepare_memory(void) {
     for (uint32_t i = 0;
          i < 65536u;
          ++i) {
@@ -8791,22 +8710,20 @@ static void m313_prepare_memory(void)
     }
 }
 
-static bool m313_memory_retained(void)
-{
+static bool m313_memory_retained(void) {
     for (uint32_t i = 0;
          i < 65536u;
          ++i) {
 
         if (mem[i] !=
-                m313_memory_pattern(i))
+            m313_memory_pattern(i))
             return false;
     }
 
     return true;
 }
 
-static void m313_final_checks(void)
-{
+static void m313_final_checks(void) {
     const raw_test_stats_t *s =
         &m313_final_stats;
 
@@ -8857,9 +8774,9 @@ static void m313_final_checks(void)
     m313_check(
         "H: Restoration confirmed",
         m313_backup_valid &&
-        !m313_write_attempted &&
-        m313_restored_crc ==
-            m313_original_crc);
+            !m313_write_attempted &&
+            m313_restored_crc ==
+                m313_original_crc);
 
     m313_check(
         "H: 64 KiB main memory retention",
@@ -8870,8 +8787,7 @@ static void m313_final_checks(void)
         m313_all_idle());
 }
 
-static void m313_print_results(void)
-{
+static void m313_print_results(void) {
     for (uint32_t i = 0;
          i < m313_checks;
          ++i) {
@@ -8934,13 +8850,12 @@ static void m313_print_results(void)
     printf(
         "MODE 31 SUBTEST 3: %s\n",
         m313_errors == 0u &&
-        !m313_write_attempted
+                !m313_write_attempted
             ? "ALL PASS"
             : "FAIL");
 }
 
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     z80_gpio_init();
 
     stdio_init_all();
@@ -9014,13 +8929,12 @@ int z80_test_main(void)
     bool timeout = false;
 
     while (!atomic_load_explicit(
-               &m313_done,
-               memory_order_acquire)) {
+        &m313_done,
+        memory_order_acquire)) {
 
         m313_poll();
 
-        if ((uint32_t)(time_us_32() - start)
-                >= M313_TIMEOUT_US) {
+        if ((uint32_t)(time_us_32() - start) >= M313_TIMEOUT_US) {
 
             timeout = true;
             break;
@@ -9034,8 +8948,8 @@ int z80_test_main(void)
         // Do not reset Core1 or clear ownership.
         //
         while (!atomic_load_explicit(
-                   &m313_done,
-                   memory_order_acquire)) {
+            &m313_done,
+            memory_order_acquire)) {
 
             m313_poll();
         }
@@ -9094,8 +9008,7 @@ static uint8_t
 //
 static void m32_check(
     const char *name,
-    bool ok)
-{
+    bool ok) {
     ++m32_checks;
 
     if (!ok) {
@@ -9108,8 +9021,7 @@ static void m32_check(
 static void m32_check_crc(
     const char *name,
     uint16_t actual,
-    uint16_t expected)
-{
+    uint16_t expected) {
     m32_check(name, actual == expected);
 
     if (actual != expected) {
@@ -9123,8 +9035,7 @@ static void m32_check_crc(
 
 static void m32_group_result(
     uint32_t checks_before,
-    uint32_t errors_before)
-{
+    uint32_t errors_before) {
     uint32_t checks =
         m32_checks - checks_before;
 
@@ -9141,8 +9052,7 @@ static void m32_group_result(
 //
 // A: CRC16 basic API.
 //
-static void m32_test_a(void)
-{
+static void m32_test_a(void) {
     printf("\nA: CRC16 basic API\n");
 
     uint32_t checks = m32_checks;
@@ -9201,8 +9111,7 @@ static void m32_test_a(void)
 // Expected values generated by Python:
 // binascii.crc_hqx(data, 0)
 //
-static void m32_test_b(void)
-{
+static void m32_test_b(void) {
     printf("\nB: Independent CRC16 vectors\n");
 
     uint32_t checks = m32_checks;
@@ -9255,8 +9164,7 @@ static void m32_test_b(void)
 //
 // C: Split / byte-by-byte CRC16.
 //
-static void m32_test_c(void)
-{
+static void m32_test_c(void) {
     printf("\nC: CRC16 incremental update\n");
 
     uint32_t checks = m32_checks;
@@ -9312,8 +9220,7 @@ static void m32_test_c(void)
         127u, 128u, 129u,
         255u, 256u, 257u,
         511u, 512u, 513u,
-        1023u, 1024u
-    };
+        1023u, 1024u};
 
     for (size_t i = 0;
          i < sizeof(splits) / sizeof(splits[0]);
@@ -9383,8 +9290,7 @@ static void m32_test_c(void)
 //
 // D: Unaligned input / input retention.
 //
-static void m32_test_d(void)
-{
+static void m32_test_d(void) {
     printf("\nD: CRC16 unaligned / retention\n");
 
     uint32_t checks = m32_checks;
@@ -9470,8 +9376,7 @@ static void m32_parse_ok(
     const char *name,
     const char *text,
     size_t length,
-    uint32_t expected)
-{
+    uint32_t expected) {
     uint32_t value = M32_SENTINEL;
 
     bool ok = parse_decimal_u32(
@@ -9496,8 +9401,7 @@ static void m32_parse_ok(
 static void m32_parse_fail(
     const char *name,
     const char *text,
-    size_t length)
-{
+    size_t length) {
     uint32_t value = M32_SENTINEL;
 
     bool ok = parse_decimal_u32(
@@ -9517,17 +9421,16 @@ static void m32_parse_fail(
         sizeof(text) - 1u,           \
         expected)
 
-#define M32_PARSE_FAIL(text)         \
-    m32_parse_fail(                  \
-        #text,                       \
-        text,                        \
+#define M32_PARSE_FAIL(text) \
+    m32_parse_fail(          \
+        #text,               \
+        text,                \
         sizeof(text) - 1u)
 
 //
 // E: Normal decimal parsing.
 //
-static void m32_test_e(void)
-{
+static void m32_test_e(void) {
     printf("\nE: Decimal parsing normal cases\n");
 
     uint32_t checks = m32_checks;
@@ -9587,8 +9490,7 @@ static void m32_test_e(void)
 //
 // F: Decimal parsing boundaries.
 //
-static void m32_test_f(void)
-{
+static void m32_test_f(void) {
     printf("\nF: Decimal parsing boundaries\n");
 
     uint32_t checks = m32_checks;
@@ -9619,8 +9521,7 @@ static void m32_test_f(void)
 //
 // G: Invalid input / NULL / retention.
 //
-static void m32_test_g(void)
-{
+static void m32_test_g(void) {
     printf("\nG: Decimal parsing invalid cases\n");
 
     uint32_t checks = m32_checks;
@@ -9669,8 +9570,7 @@ static void m32_test_g(void)
     // Embedded NUL is not a decimal digit.
     //
     char embedded_nul[] = {
-        '1', '2', '\0', '8'
-    };
+        '1', '2', '\0', '8'};
 
     m32_parse_fail(
         "Embedded NUL",
@@ -9681,8 +9581,7 @@ static void m32_test_g(void)
     // Non-ASCII input.
     //
     char non_ascii[] = {
-        '1', (char)0xFFu, '8'
-    };
+        '1', (char)0xFFu, '8'};
 
     m32_parse_fail(
         "Non-ASCII FF",
@@ -9712,8 +9611,7 @@ static void m32_test_g(void)
 // Timing is informational.
 // No fixed performance threshold.
 //
-static void m32_test_h(void)
-{
+static void m32_test_h(void) {
     printf("\nH: CRC16 execution time\n");
 
     uint32_t checks = m32_checks;
@@ -9727,12 +9625,10 @@ static void m32_test_h(void)
     }
 
     static const size_t lengths[] = {
-        128u, 1024u
-    };
+        128u, 1024u};
 
     static const uint16_t expected[] = {
-        0xE80Au, 0xC2E0u
-    };
+        0xE80Au, 0xC2E0u};
 
     const uint32_t repeat = 100u;
 
@@ -9794,8 +9690,7 @@ static void m32_test_h(void)
 //
 // MODE 32 main.
 //
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     //
     // Keep external Z80 in RESET.
     //
@@ -9878,7 +9773,7 @@ int z80_test_main(void)
 #define M33_GUARD 0xA5u
 #define M33_SENTINEL 0x5Au
 
-#define M33_MAX_SIZE(capacity) \
+#define M33_MAX_SIZE(capacity)           \
     (((capacity) - DISK_METADATA_SIZE) / \
      DISK_IMAGE_SIZE_UNIT * DISK_IMAGE_SIZE_UNIT)
 
@@ -9888,7 +9783,7 @@ int z80_test_main(void)
 //
 _Static_assert(
     DRIVE_A_SIZE == 262144u &&
-    DRIVE_B_SIZE == 262144u,
+        DRIVE_B_SIZE == 262144u,
     "MODE 33 vectors require 256 KiB drives");
 
 static uint32_t m33_checks;
@@ -9907,38 +9802,28 @@ typedef struct {
 
 static const m33_vector_t m33_vectors[] = {
 
-    {
-        128u,
-        "",
-        "FD1:128,,D217"
-    },
+    {128u,
+     "",
+     "FD1:128,,D217"},
 
-    {
-        256256u,
-        "drive-a.dsk",
-        "FD1:256256,drive-a.dsk,7947"
-    },
+    {256256u,
+     "drive-a.dsk",
+     "FD1:256256,drive-a.dsk,7947"},
 
-    {
-        262016u,
-        "cpm20261212.dsk",
-        "FD1:262016,cpm20261212.dsk,D0F3"
-    },
+    {262016u,
+     "cpm20261212.dsk",
+     "FD1:262016,cpm20261212.dsk,D0F3"},
 
-    {
-        256256u,
-        "",
-        "FD1:256256,,930E"
-    }
-};
+    {256256u,
+     "",
+     "FD1:256256,,930E"}};
 
 //
 // Common check functions.
 //
 static void m33_check(
     const char *name,
-    bool ok)
-{
+    bool ok) {
     ++m33_checks;
 
     if (!ok) {
@@ -9952,8 +9837,7 @@ static void m33_check(
 static void m33_check_result(
     const char *name,
     disk_metadata_result_t actual,
-    disk_metadata_result_t expected)
-{
+    disk_metadata_result_t expected) {
     m33_check(name, actual == expected);
 
     if (actual != expected) {
@@ -9967,8 +9851,7 @@ static void m33_check_result(
 
 static void m33_group_result(
     uint32_t checks_before,
-    uint32_t errors_before)
-{
+    uint32_t errors_before) {
     uint32_t checks =
         m33_checks - checks_before;
 
@@ -9988,8 +9871,7 @@ static void m33_group_result(
 static bool m33_all_bytes(
     const void *buffer,
     size_t length,
-    uint8_t value)
-{
+    uint8_t value) {
     const uint8_t *p = buffer;
 
     for (size_t i = 0; i < length; ++i) {
@@ -10012,8 +9894,7 @@ static bool m33_all_bytes(
 static void m33_make_metadata(
     disk_metadata_t *metadata,
     uint32_t size,
-    const char *filename)
-{
+    const char *filename) {
     memset(metadata, 0, sizeof(*metadata));
 
     metadata->size = size;
@@ -10033,8 +9914,7 @@ static void m33_make_metadata(
 //
 static void m33_make_record(
     uint8_t buffer[DISK_METADATA_SIZE],
-    const char *record)
-{
+    const char *record) {
     size_t length = strlen(record) + 1u;
 
     memset(buffer, 0xFF, DISK_METADATA_SIZE);
@@ -10055,8 +9935,7 @@ static void m33_make_record(
 static bool m33_metadata_matches(
     const disk_metadata_t *metadata,
     uint32_t size,
-    const char *filename)
-{
+    const char *filename) {
     size_t length = strlen(filename);
 
     return metadata->size == size &&
@@ -10074,8 +9953,7 @@ static void m33_validate_case(
     const char *name,
     uint32_t drive,
     const disk_metadata_t *metadata,
-    disk_metadata_result_t expected)
-{
+    disk_metadata_result_t expected) {
     uint8_t backup[sizeof(*metadata)];
 
     memcpy(backup, metadata, sizeof(backup));
@@ -10104,8 +9982,7 @@ static void m33_decode_case(
     const uint8_t buffer[DISK_METADATA_SIZE],
     disk_metadata_result_t expected,
     uint32_t size,
-    const char *filename)
-{
+    const char *filename) {
     uint8_t backup[DISK_METADATA_SIZE];
 
     memcpy(backup, buffer, sizeof(backup));
@@ -10135,8 +10012,8 @@ static void m33_decode_case(
         m33_check(
             "Decoded metadata",
             result == DISK_METADATA_OK &&
-            m33_metadata_matches(
-                &metadata, size, filename));
+                m33_metadata_matches(
+                    &metadata, size, filename));
 
     } else {
 
@@ -10156,8 +10033,7 @@ static void m33_encode_fail(
     const char *name,
     uint32_t drive,
     const disk_metadata_t *metadata,
-    disk_metadata_result_t expected)
-{
+    disk_metadata_result_t expected) {
     uint8_t buffer[DISK_METADATA_SIZE];
 
     memset(buffer, M33_SENTINEL, sizeof(buffer));
@@ -10179,8 +10055,7 @@ static void m33_encode_fail(
 //
 // A: Validate SIZE.
 //
-static void m33_test_a(void)
-{
+static void m33_test_a(void) {
     printf("\nA: Validate SIZE\n");
 
     uint32_t checks = m33_checks;
@@ -10192,8 +10067,7 @@ static void m33_test_a(void)
         1024u,
         128000u,
         256256u,
-        262016u
-    };
+        262016u};
 
     static const uint32_t invalid_sizes[] = {
         0u,
@@ -10204,8 +10078,7 @@ static void m33_test_a(void)
         262017u,
         262112u,
         262144u,
-        UINT32_MAX
-    };
+        UINT32_MAX};
 
     disk_metadata_t metadata;
 
@@ -10215,7 +10088,7 @@ static void m33_test_a(void)
 
         for (size_t i = 0;
              i < sizeof(valid_sizes) /
-                 sizeof(valid_sizes[0]);
+                     sizeof(valid_sizes[0]);
              ++i) {
 
             m33_make_metadata(
@@ -10232,7 +10105,7 @@ static void m33_test_a(void)
 
         for (size_t i = 0;
              i < sizeof(invalid_sizes) /
-                 sizeof(invalid_sizes[0]);
+                     sizeof(invalid_sizes[0]);
              ++i) {
 
             m33_make_metadata(
@@ -10256,8 +10129,7 @@ static void m33_test_a(void)
 //
 // Check every permitted ASCII character.
 //
-static void m33_test_b(void)
-{
+static void m33_test_b(void) {
     printf("\nB: Validate FILENAME\n");
 
     uint32_t checks = m33_checks;
@@ -10278,8 +10150,7 @@ static void m33_test_b(void)
         ".",
         "-",
         "_",
-        "cpm20261212.dsk"
-    };
+        "cpm20261212.dsk"};
 
     disk_metadata_t metadata;
 
@@ -10308,8 +10179,7 @@ static void m33_test_b(void)
              ++i) {
 
             char filename[2] = {
-                allowed[i], '\0'
-            };
+                allowed[i], '\0'};
 
             m33_make_metadata(
                 &metadata,
@@ -10330,8 +10200,7 @@ static void m33_test_b(void)
 //
 // C: Invalid FILENAME / parameters.
 //
-static void m33_test_c(void)
-{
+static void m33_test_c(void) {
     printf("\nC: Invalid FILENAME / parameters\n");
 
     uint32_t checks = m33_checks;
@@ -10342,8 +10211,7 @@ static void m33_test_c(void)
         ':', '*', '?', '"',
         '<', '>', '|', '+',
         '=', '\t', '\r', '\n',
-        0x01u, 0x7Fu, 0x80u, 0xFFu
-    };
+        0x01u, 0x7Fu, 0x80u, 0xFFu};
 
     disk_metadata_t metadata;
 
@@ -10415,8 +10283,7 @@ static void m33_test_c(void)
 //
 // D: Encode / independent expected records.
 //
-static void m33_test_d(void)
-{
+static void m33_test_d(void) {
     printf("\nD: Encode independent vectors\n");
 
     uint32_t checks = m33_checks;
@@ -10428,7 +10295,7 @@ static void m33_test_d(void)
 
         for (size_t i = 0;
              i < sizeof(m33_vectors) /
-                 sizeof(m33_vectors[0]);
+                     sizeof(m33_vectors[0]);
              ++i) {
 
             const m33_vector_t *v =
@@ -10515,8 +10382,7 @@ static void m33_test_d(void)
 //
 // E: Decode independent normal records.
 //
-static void m33_test_e(void)
-{
+static void m33_test_e(void) {
     printf("\nE: Decode independent vectors\n");
 
     uint32_t checks = m33_checks;
@@ -10530,7 +10396,7 @@ static void m33_test_e(void)
 
         for (size_t i = 0;
              i < sizeof(m33_vectors) /
-                 sizeof(m33_vectors[0]);
+                     sizeof(m33_vectors[0]);
              ++i) {
 
             const m33_vector_t *v =
@@ -10556,8 +10422,7 @@ static void m33_test_e(void)
 //
 // F: Decode noncanonical records.
 //
-static void m33_test_f(void)
-{
+static void m33_test_f(void) {
     printf("\nF: Noncanonical records\n");
 
     uint32_t checks = m33_checks;
@@ -10565,30 +10430,21 @@ static void m33_test_f(void)
 
     static const m33_vector_t vectors[] = {
 
-        {
-            128u,
-            "test.dsk",
-            "FD1:000128,test.dsk,5330"
-        },
+        {128u,
+         "test.dsk",
+         "FD1:000128,test.dsk,5330"},
 
-        {
-            128u,
-            "",
-            "FD1:128,,d217"
-        },
+        {128u,
+         "",
+         "FD1:128,,d217"},
 
-        {
-            256256u,
-            "",
-            "FD1:256256,,930e"
-        },
+        {256256u,
+         "",
+         "FD1:256256,,930e"},
 
-        {
-            262016u,
-            "cpm20261212.dsk",
-            "FD1:262016,cpm20261212.dsk,d0F3"
-        }
-    };
+        {262016u,
+         "cpm20261212.dsk",
+         "FD1:262016,cpm20261212.dsk,d0F3"}};
 
     uint8_t buffer[DISK_METADATA_SIZE];
 
@@ -10598,7 +10454,7 @@ static void m33_test_f(void)
 
         for (size_t i = 0;
              i < sizeof(vectors) /
-                 sizeof(vectors[0]);
+                     sizeof(vectors[0]);
              ++i) {
 
             m33_make_record(
@@ -10621,8 +10477,7 @@ static void m33_test_f(void)
 //
 // G: EMPTY / malformed records.
 //
-static void m33_test_g(void)
-{
+static void m33_test_g(void) {
     printf("\nG: EMPTY / invalid records\n");
 
     uint32_t checks = m33_checks;
@@ -10657,8 +10512,7 @@ static void m33_test_g(void)
         "FD1:128,,D21G",
         "FD1:128,,D218",
         "FD1:128,D217",
-        "FD1:128,,,D217"
-    };
+        "FD1:128,,,D217"};
 
     uint8_t buffer[DISK_METADATA_SIZE];
 
@@ -10678,7 +10532,7 @@ static void m33_test_g(void)
 
         for (size_t i = 0;
              i < sizeof(invalid) /
-                 sizeof(invalid[0]);
+                     sizeof(invalid[0]);
              ++i) {
 
             m33_make_record(
@@ -10810,8 +10664,7 @@ static void m33_test_g(void)
 //
 // H: Parameter errors / buffer boundaries.
 //
-static void m33_test_h(void)
-{
+static void m33_test_h(void) {
     printf("\nH: Parameters / buffer guards\n");
 
     uint32_t checks = m33_checks;
@@ -10924,8 +10777,7 @@ static void m33_test_h(void)
     // Guard bytes around a 32-byte record.
     // Also deliberately use an unaligned address.
     //
-    _Alignas(4) uint8_t guarded[
-        DISK_METADATA_SIZE + 2u];
+    _Alignas(4) uint8_t guarded[DISK_METADATA_SIZE + 2u];
 
     memset(
         guarded,
@@ -10949,8 +10801,7 @@ static void m33_test_h(void)
 
     m33_check(
         "Encode trailing guard",
-        guarded[DISK_METADATA_SIZE + 1u]
-            == M33_GUARD);
+        guarded[DISK_METADATA_SIZE + 1u] == M33_GUARD);
 
     m33_make_record(
         buffer,
@@ -10977,7 +10828,7 @@ static void m33_test_h(void)
     memset(&output, 0, sizeof(output));
 
     output.before = 0xA5A55A5Au;
-    output.after  = 0x5A5AA5A5u;
+    output.after = 0x5A5AA5A5u;
 
     disk_metadata_result_t result =
         disk_metadata_decode(
@@ -10993,10 +10844,10 @@ static void m33_test_h(void)
     m33_check(
         "Decode guarded metadata",
         result == DISK_METADATA_OK &&
-        m33_metadata_matches(
-            &output.metadata,
-            262016u,
-            "cpm20261212.dsk"));
+            m33_metadata_matches(
+                &output.metadata,
+                262016u,
+                "cpm20261212.dsk"));
 
     m33_check(
         "Decode output leading guard",
@@ -11012,8 +10863,7 @@ static void m33_test_h(void)
 
     m33_check(
         "Decode record trailing guard",
-        guarded[DISK_METADATA_SIZE + 1u]
-            == M33_GUARD);
+        guarded[DISK_METADATA_SIZE + 1u] == M33_GUARD);
 
     m33_check(
         "Decode guarded record retention",
@@ -11028,8 +10878,7 @@ static void m33_test_h(void)
 //
 // I: Round-trip and canonicalization.
 //
-static void m33_test_i(void)
-{
+static void m33_test_i(void) {
     printf("\nI: Round-trip / canonicalization\n");
 
     uint32_t checks = m33_checks;
@@ -11040,16 +10889,14 @@ static void m33_test_i(void)
         256u,
         128000u,
         256256u,
-        262016u
-    };
+        262016u};
 
     static const char *const names[] = {
         "",
         "test.dsk",
         "DRIVE-A.DSK",
         "12345",
-        "cpm20261212.dsk"
-    };
+        "cpm20261212.dsk"};
 
     for (uint32_t drive = 0;
          drive < NUM_DRIVE;
@@ -11061,7 +10908,7 @@ static void m33_test_i(void)
 
             for (size_t j = 0;
                  j < sizeof(names) /
-                     sizeof(names[0]);
+                         sizeof(names[0]);
                  ++j) {
 
                 disk_metadata_t original;
@@ -11103,10 +10950,10 @@ static void m33_test_i(void)
                 m33_check(
                     "Round-trip metadata",
                     dec == DISK_METADATA_OK &&
-                    m33_metadata_matches(
-                        &decoded,
-                        sizes[i],
-                        names[j]));
+                        m33_metadata_matches(
+                            &decoded,
+                            sizes[i],
+                            names[j]));
 
                 m33_check_result(
                     "Round-trip re-Encode",
@@ -11168,8 +11015,7 @@ static void m33_test_i(void)
 //
 // MODE 33 main.
 //
-int z80_test_main(void)
-{
+int z80_test_main(void) {
     //
     // Keep external Z80 in RESET.
     //

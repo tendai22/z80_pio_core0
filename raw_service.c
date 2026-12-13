@@ -491,14 +491,24 @@ bool raw_service_init(void) {
         //
         // Check consistency with initialized floppy geometry.
         //
+        // RAW capacity includes the reserved metadata area.
+        // FLOPPY logical capacity excludes sectors
+        // overlapping that area.
+        //
         if (sector_size[i] == 0u)
+            return false;
+
+        if (raw_capacity[i] <= DISK_METADATA_SIZE)
             return false;
 
         if (raw_capacity[i] % sector_size[i] != 0u)
             return false;
 
-        if (drive_size[i] !=
-            raw_capacity[i] / sector_size[i])
+        uint32_t expected_drive_size =
+            (raw_capacity[i] - DISK_METADATA_SIZE) / sector_size[i];
+
+        if (expected_drive_size == 0u ||
+            drive_size[i] != expected_drive_size)
             return false;
     }
 

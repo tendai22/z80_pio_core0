@@ -31,6 +31,10 @@ _Static_assert(SECTOR_SIZE == 4096u, "work buffer must be 4 KiB");
 _Static_assert(PAGE_SIZE == 256u, "page size must be 256 bytes");
 _Static_assert((SECTOR_SIZE % PAGE_SIZE) == 0, "invalid geometry");
 _Static_assert(DRIVE_A_SIZE + DRIVE_B_SIZE <= FLASH_SIZE, "floppy area exceeds flash");
+_Static_assert(DISK_METADATA_SIZE > 0u, "metadata size must be nonzero");
+_Static_assert(DISK_METADATA_SIZE <= SECTOR_SIZE, "metadata area exceeds erase block");
+_Static_assert(DRIVE_A_SIZE > DISK_METADATA_SIZE, "Drive A capacity is too small");
+_Static_assert(DRIVE_B_SIZE > DISK_METADATA_SIZE, "Drive B capacity is too small");
 
 uint32_t sector_size[NUM_DRIVE];
 uint32_t drive_size[NUM_DRIVE];
@@ -68,13 +72,31 @@ bool pt_qmi_floppy_init(void) {
     if (load_command() != FLOPPY_CMD_NONE)
         return false;
     initialized = false;
+
     for (int i = 0; i < NUM_DRIVE; ++i) {
-        if ((sector_size[i] != 128u && sector_size[i] != 256u) ||
-            capacity[i] == 0 || capacity[i] % sector_size[i] ||
-            capacity[i] % SECTOR_SIZE)
+
+        if ((sector_size[i] != 128u &&
+             sector_size[i] != 256u) ||
+            capacity[i] <= DISK_METADATA_SIZE ||
+            capacity[i] % sector_size[i] ||
+            capacity[i] % SECTOR_SIZE) {
+
             return false;
-        sizes[i] = capacity[i] / sector_size[i];
+        }
+
+        //
+        // Exclude sectors overlapping the reserved
+        // metadata area at the end of the partition.
+        //
+        sizes[i] =
+            (capacity[i] - DISK_METADATA_SIZE) / sector_size[i];
+
+        if (sizes[i] == 0u) {
+
+            return false;
+        }
     }
+
     for (int i = NUM_DRIVE - 1; i >= 0; --i) {
         if (capacity[i] > cursor)
             return false;

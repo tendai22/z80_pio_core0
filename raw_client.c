@@ -208,3 +208,12 @@ uint32_t raw_get_detail(void)
 {
     return last_detail;
 }
+
+//
+// Check the active RAW session.
+//
+bool raw_session_matches(uint32_t drive)
+{
+    return session_active &&
+           session_drive == drive;
+}

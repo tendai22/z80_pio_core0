@@ -42,6 +42,19 @@ typedef enum {
 } disk_metadata_result_t;
 
 //
+// Detailed error information for Flash operations.
+//
+// Both fields are initialized to zero at API entry.
+// RAW error information is captured on failure.
+//
+typedef struct {
+
+    uint32_t raw_error;
+    uint32_t raw_detail;
+
+} disk_metadata_error_t;
+
+//
 // Validate logical metadata.
 //
 disk_metadata_result_t disk_metadata_validate(
@@ -67,5 +80,52 @@ disk_metadata_result_t disk_metadata_decode(
     uint32_t drive,
     const uint8_t buffer[DISK_METADATA_SIZE],
     disk_metadata_t *metadata);
+
+    //
+// Read disk metadata.
+//
+// The caller must hold a RAW session
+// for the specified drive.
+//
+// On failure, metadata remains unchanged.
+// error may be NULL.
+//
+disk_metadata_result_t disk_metadata_read(
+    uint32_t drive,
+    disk_metadata_t *metadata,
+    disk_metadata_error_t *error);
+
+//
+// Write disk metadata.
+//
+// The caller must hold a RAW session
+// for the specified drive.
+//
+// Preserve all bytes outside the metadata area
+// on successful completion.
+//
+// Skip RAW WRITE if the encoded metadata
+// already matches the stored record.
+//
+// error may be NULL.
+//
+disk_metadata_result_t disk_metadata_write(
+    uint32_t drive,
+    const disk_metadata_t *metadata,
+    disk_metadata_error_t *error);
+
+//
+// Invalidate disk metadata.
+//
+// Replace the entire metadata record with FF.
+//
+// The caller must hold a RAW session
+// for the specified drive.
+//
+// error may be NULL.
+//
+disk_metadata_result_t disk_metadata_invalidate(
+    uint32_t drive,
+    disk_metadata_error_t *error);
 
 #endif // DISK_METADATA_H
