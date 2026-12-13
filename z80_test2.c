@@ -42,6 +42,7 @@
 #include "raw_test.h"
 #include "crc16.h"
 #include "parse_utils.h"
+#include "disk_metadata.h"
 
 #if Z80_TEST_8_3_MODE >= 19
 
@@ -9866,5 +9867,1384 @@ int z80_test_main(void)
 #undef M32_BUFFER_SIZE
 
 #endif // MODE 32
+//
+// MODE 33:
+// CP/M Step 7-5-4-3:
+// Disk metadata pure function test.
+//
+
+#if Z80_TEST_8_3_MODE == 33
+
+#define M33_GUARD 0xA5u
+#define M33_SENTINEL 0x5Au
+
+#define M33_MAX_SIZE(capacity) \
+    (((capacity) - DISK_METADATA_SIZE) / \
+     DISK_IMAGE_SIZE_UNIT * DISK_IMAGE_SIZE_UNIT)
+
+//
+// These independent test vectors assume
+// the current 256 KiB drive configuration.
+//
+_Static_assert(
+    DRIVE_A_SIZE == 262144u &&
+    DRIVE_B_SIZE == 262144u,
+    "MODE 33 vectors require 256 KiB drives");
+
+static uint32_t m33_checks;
+static uint32_t m33_errors;
+
+//
+// Independent expected record.
+//
+typedef struct {
+
+    uint32_t size;
+    const char *filename;
+    const char *record;
+
+} m33_vector_t;
+
+static const m33_vector_t m33_vectors[] = {
+
+    {
+        128u,
+        "",
+        "FD1:128,,D217"
+    },
+
+    {
+        256256u,
+        "drive-a.dsk",
+        "FD1:256256,drive-a.dsk,7947"
+    },
+
+    {
+        262016u,
+        "cpm20261212.dsk",
+        "FD1:262016,cpm20261212.dsk,D0F3"
+    },
+
+    {
+        256256u,
+        "",
+        "FD1:256256,,930E"
+    }
+};
+
+//
+// Common check functions.
+//
+static void m33_check(
+    const char *name,
+    bool ok)
+{
+    ++m33_checks;
+
+    if (!ok) {
+
+        ++m33_errors;
+
+        printf("   FAIL: %s\n", name);
+    }
+}
+
+static void m33_check_result(
+    const char *name,
+    disk_metadata_result_t actual,
+    disk_metadata_result_t expected)
+{
+    m33_check(name, actual == expected);
+
+    if (actual != expected) {
+
+        printf(
+            "         actual=%u expected=%u\n",
+            (unsigned int)actual,
+            (unsigned int)expected);
+    }
+}
+
+static void m33_group_result(
+    uint32_t checks_before,
+    uint32_t errors_before)
+{
+    uint32_t checks =
+        m33_checks - checks_before;
+
+    uint32_t errors =
+        m33_errors - errors_before;
+
+    printf(
+        "   Checks=%lu errors=%lu %s\n",
+        (unsigned long)checks,
+        (unsigned long)errors,
+        errors == 0u ? "PASS" : "FAIL");
+}
+
+//
+// Check whether all bytes have the given value.
+//
+static bool m33_all_bytes(
+    const void *buffer,
+    size_t length,
+    uint8_t value)
+{
+    const uint8_t *p = buffer;
+
+    for (size_t i = 0; i < length; ++i) {
+
+        if (p[i] != value) {
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+//
+// Construct logical metadata for testing.
+//
+// The caller supplies a filename of at most
+// DISK_METADATA_FILENAME_MAX characters.
+//
+static void m33_make_metadata(
+    disk_metadata_t *metadata,
+    uint32_t size,
+    const char *filename)
+{
+    memset(metadata, 0, sizeof(*metadata));
+
+    metadata->size = size;
+
+    memcpy(
+        metadata->filename,
+        filename,
+        strlen(filename) + 1u);
+}
+
+//
+// Construct a raw record from a fixed,
+// independently generated ASCII string.
+//
+// No production Encode or CRC16 function
+// is used here.
+//
+static void m33_make_record(
+    uint8_t buffer[DISK_METADATA_SIZE],
+    const char *record)
+{
+    size_t length = strlen(record) + 1u;
+
+    memset(buffer, 0xFF, DISK_METADATA_SIZE);
+
+    if (length > DISK_METADATA_SIZE) {
+
+        panic("MODE 33 test record too long");
+    }
+
+    memcpy(buffer, record, length);
+}
+
+//
+// Compare logical metadata.
+//
+// Do not depend on structure padding.
+//
+static bool m33_metadata_matches(
+    const disk_metadata_t *metadata,
+    uint32_t size,
+    const char *filename)
+{
+    size_t length = strlen(filename);
+
+    return metadata->size == size &&
+           length <= DISK_METADATA_FILENAME_MAX &&
+           memcmp(
+               metadata->filename,
+               filename,
+               length + 1u) == 0;
+}
+
+//
+// Validate and check input retention.
+//
+static void m33_validate_case(
+    const char *name,
+    uint32_t drive,
+    const disk_metadata_t *metadata,
+    disk_metadata_result_t expected)
+{
+    uint8_t backup[sizeof(*metadata)];
+
+    memcpy(backup, metadata, sizeof(backup));
+
+    m33_check_result(
+        name,
+        disk_metadata_validate(drive, metadata),
+        expected);
+
+    m33_check(
+        "Validate input retention",
+        memcmp(
+            backup,
+            metadata,
+            sizeof(backup)) == 0);
+}
+
+//
+// Decode and check input retention.
+//
+// Output must remain unchanged on failure.
+//
+static void m33_decode_case(
+    const char *name,
+    uint32_t drive,
+    const uint8_t buffer[DISK_METADATA_SIZE],
+    disk_metadata_result_t expected,
+    uint32_t size,
+    const char *filename)
+{
+    uint8_t backup[DISK_METADATA_SIZE];
+
+    memcpy(backup, buffer, sizeof(backup));
+
+    disk_metadata_t metadata;
+
+    memset(
+        &metadata,
+        M33_SENTINEL,
+        sizeof(metadata));
+
+    disk_metadata_result_t result =
+        disk_metadata_decode(
+            drive, buffer, &metadata);
+
+    m33_check_result(name, result, expected);
+
+    m33_check(
+        "Decode input retention",
+        memcmp(
+            buffer,
+            backup,
+            sizeof(backup)) == 0);
+
+    if (expected == DISK_METADATA_OK) {
+
+        m33_check(
+            "Decoded metadata",
+            result == DISK_METADATA_OK &&
+            m33_metadata_matches(
+                &metadata, size, filename));
+
+    } else {
+
+        m33_check(
+            "Decode failure output retention",
+            m33_all_bytes(
+                &metadata,
+                sizeof(metadata),
+                M33_SENTINEL));
+    }
+}
+
+//
+// Encode and check output retention on failure.
+//
+static void m33_encode_fail(
+    const char *name,
+    uint32_t drive,
+    const disk_metadata_t *metadata,
+    disk_metadata_result_t expected)
+{
+    uint8_t buffer[DISK_METADATA_SIZE];
+
+    memset(buffer, M33_SENTINEL, sizeof(buffer));
+
+    m33_check_result(
+        name,
+        disk_metadata_encode(
+            drive, metadata, buffer),
+        expected);
+
+    m33_check(
+        "Encode failure output retention",
+        m33_all_bytes(
+            buffer,
+            sizeof(buffer),
+            M33_SENTINEL));
+}
+
+//
+// A: Validate SIZE.
+//
+static void m33_test_a(void)
+{
+    printf("\nA: Validate SIZE\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    static const uint32_t valid_sizes[] = {
+        128u,
+        256u,
+        1024u,
+        128000u,
+        256256u,
+        262016u
+    };
+
+    static const uint32_t invalid_sizes[] = {
+        0u,
+        1u,
+        127u,
+        129u,
+        255u,
+        262017u,
+        262112u,
+        262144u,
+        UINT32_MAX
+    };
+
+    disk_metadata_t metadata;
+
+    for (uint32_t drive = 0;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        for (size_t i = 0;
+             i < sizeof(valid_sizes) /
+                 sizeof(valid_sizes[0]);
+             ++i) {
+
+            m33_make_metadata(
+                &metadata,
+                valid_sizes[i],
+                "test.dsk");
+
+            m33_validate_case(
+                "Valid SIZE",
+                drive,
+                &metadata,
+                DISK_METADATA_OK);
+        }
+
+        for (size_t i = 0;
+             i < sizeof(invalid_sizes) /
+                 sizeof(invalid_sizes[0]);
+             ++i) {
+
+            m33_make_metadata(
+                &metadata,
+                invalid_sizes[i],
+                "test.dsk");
+
+            m33_validate_case(
+                "Invalid SIZE",
+                drive,
+                &metadata,
+                DISK_METADATA_INVALID);
+        }
+    }
+
+    m33_group_result(checks, errors);
+}
+
+//
+// B: Validate FILENAME.
+//
+// Check every permitted ASCII character.
+//
+static void m33_test_b(void)
+{
+    printf("\nB: Validate FILENAME\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    static const char allowed[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        "abcdefghijklmnopqrstuvwxyz"
+        "0123456789"
+        ".-_";
+
+    static const char *const names[] = {
+        "",
+        "a",
+        "test.dsk",
+        "DRIVE-A.DSK",
+        "12345",
+        ".",
+        "-",
+        "_",
+        "cpm20261212.dsk"
+    };
+
+    disk_metadata_t metadata;
+
+    for (uint32_t drive = 0;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        for (size_t i = 0;
+             i < sizeof(names) / sizeof(names[0]);
+             ++i) {
+
+            m33_make_metadata(
+                &metadata,
+                256256u,
+                names[i]);
+
+            m33_validate_case(
+                "Valid filename",
+                drive,
+                &metadata,
+                DISK_METADATA_OK);
+        }
+
+        for (size_t i = 0;
+             i < sizeof(allowed) - 1u;
+             ++i) {
+
+            char filename[2] = {
+                allowed[i], '\0'
+            };
+
+            m33_make_metadata(
+                &metadata,
+                128u,
+                filename);
+
+            m33_validate_case(
+                "Allowed ASCII character",
+                drive,
+                &metadata,
+                DISK_METADATA_OK);
+        }
+    }
+
+    m33_group_result(checks, errors);
+}
+
+//
+// C: Invalid FILENAME / parameters.
+//
+static void m33_test_c(void)
+{
+    printf("\nC: Invalid FILENAME / parameters\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    static const uint8_t forbidden[] = {
+        ' ', ',', '/', '\\',
+        ':', '*', '?', '"',
+        '<', '>', '|', '+',
+        '=', '\t', '\r', '\n',
+        0x01u, 0x7Fu, 0x80u, 0xFFu
+    };
+
+    disk_metadata_t metadata;
+
+    for (uint32_t drive = 0;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        for (size_t i = 0;
+             i < sizeof(forbidden);
+             ++i) {
+
+            m33_make_metadata(
+                &metadata,
+                128u,
+                "abc");
+
+            metadata.filename[1] =
+                (char)forbidden[i];
+
+            m33_validate_case(
+                "Forbidden filename character",
+                drive,
+                &metadata,
+                DISK_METADATA_INVALID);
+        }
+
+        //
+        // All 16 bytes are non-NUL.
+        //
+        m33_make_metadata(
+            &metadata, 128u, "");
+
+        memset(
+            metadata.filename,
+            'A',
+            sizeof(metadata.filename));
+
+        m33_validate_case(
+            "Filename without NUL",
+            drive,
+            &metadata,
+            DISK_METADATA_INVALID);
+
+        m33_check_result(
+            "NULL metadata",
+            disk_metadata_validate(
+                drive, NULL),
+            DISK_METADATA_ERR_PARAM);
+    }
+
+    m33_make_metadata(
+        &metadata, 128u, "test.dsk");
+
+    m33_validate_case(
+        "Invalid drive NUM_DRIVE",
+        NUM_DRIVE,
+        &metadata,
+        DISK_METADATA_ERR_PARAM);
+
+    m33_validate_case(
+        "Invalid drive UINT32_MAX",
+        UINT32_MAX,
+        &metadata,
+        DISK_METADATA_ERR_PARAM);
+
+    m33_group_result(checks, errors);
+}
+
+//
+// D: Encode / independent expected records.
+//
+static void m33_test_d(void)
+{
+    printf("\nD: Encode independent vectors\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    for (uint32_t drive = 0;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        for (size_t i = 0;
+             i < sizeof(m33_vectors) /
+                 sizeof(m33_vectors[0]);
+             ++i) {
+
+            const m33_vector_t *v =
+                &m33_vectors[i];
+
+            disk_metadata_t metadata;
+
+            m33_make_metadata(
+                &metadata,
+                v->size,
+                v->filename);
+
+            uint8_t backup[sizeof(metadata)];
+            uint8_t actual[DISK_METADATA_SIZE];
+            uint8_t expected[DISK_METADATA_SIZE];
+
+            memcpy(
+                backup,
+                &metadata,
+                sizeof(backup));
+
+            memset(
+                actual,
+                M33_SENTINEL,
+                sizeof(actual));
+
+            m33_make_record(
+                expected,
+                v->record);
+
+            m33_check_result(
+                "Encode result",
+                disk_metadata_encode(
+                    drive,
+                    &metadata,
+                    actual),
+                DISK_METADATA_OK);
+
+            bool same =
+                memcmp(
+                    actual,
+                    expected,
+                    sizeof(actual)) == 0;
+
+            m33_check(
+                "Independent 32-byte comparison",
+                same);
+
+            if (!same) {
+
+                printf(
+                    "         Drive=%lu vector=%lu\n",
+                    (unsigned long)drive,
+                    (unsigned long)i);
+
+                for (size_t j = 0;
+                     j < sizeof(actual);
+                     ++j) {
+
+                    if (actual[j] != expected[j]) {
+
+                        printf(
+                            "         [%02lu] "
+                            "actual=%02X expected=%02X\n",
+                            (unsigned long)j,
+                            (unsigned int)actual[j],
+                            (unsigned int)expected[j]);
+                    }
+                }
+            }
+
+            m33_check(
+                "Encode input retention",
+                memcmp(
+                    backup,
+                    &metadata,
+                    sizeof(backup)) == 0);
+        }
+    }
+
+    m33_group_result(checks, errors);
+}
+
+//
+// E: Decode independent normal records.
+//
+static void m33_test_e(void)
+{
+    printf("\nE: Decode independent vectors\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    uint8_t buffer[DISK_METADATA_SIZE];
+
+    for (uint32_t drive = 0;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        for (size_t i = 0;
+             i < sizeof(m33_vectors) /
+                 sizeof(m33_vectors[0]);
+             ++i) {
+
+            const m33_vector_t *v =
+                &m33_vectors[i];
+
+            m33_make_record(
+                buffer,
+                v->record);
+
+            m33_decode_case(
+                "Independent valid record",
+                drive,
+                buffer,
+                DISK_METADATA_OK,
+                v->size,
+                v->filename);
+        }
+    }
+
+    m33_group_result(checks, errors);
+}
+
+//
+// F: Decode noncanonical records.
+//
+static void m33_test_f(void)
+{
+    printf("\nF: Noncanonical records\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    static const m33_vector_t vectors[] = {
+
+        {
+            128u,
+            "test.dsk",
+            "FD1:000128,test.dsk,5330"
+        },
+
+        {
+            128u,
+            "",
+            "FD1:128,,d217"
+        },
+
+        {
+            256256u,
+            "",
+            "FD1:256256,,930e"
+        },
+
+        {
+            262016u,
+            "cpm20261212.dsk",
+            "FD1:262016,cpm20261212.dsk,d0F3"
+        }
+    };
+
+    uint8_t buffer[DISK_METADATA_SIZE];
+
+    for (uint32_t drive = 0;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        for (size_t i = 0;
+             i < sizeof(vectors) /
+                 sizeof(vectors[0]);
+             ++i) {
+
+            m33_make_record(
+                buffer,
+                vectors[i].record);
+
+            m33_decode_case(
+                "Noncanonical valid record",
+                drive,
+                buffer,
+                DISK_METADATA_OK,
+                vectors[i].size,
+                vectors[i].filename);
+        }
+    }
+
+    m33_group_result(checks, errors);
+}
+
+//
+// G: EMPTY / malformed records.
+//
+static void m33_test_g(void)
+{
+    printf("\nG: EMPTY / invalid records\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    //
+    // Invalid logical content with correct CRC,
+    // followed by malformed record syntax.
+    //
+    static const char *const invalid[] = {
+
+        "FD1:0,,C7DD",
+        "FD1:129,,E126",
+        "FD1:262144,,1E66",
+        "FD1:128,bad name,D9B2",
+        "FD1:128,1234567890123456,3972",
+        "FD1:4294967296,,D975",
+        "FD1:128,*.dsk,2589",
+        "FD1:,,85A5",
+        "FD2:128,,1CF7",
+        "FD1:+128,,C88F",
+        "FD1:128,a,b,3224",
+
+        // Malformed syntax / CRC.
+        "",
+        "FD1:",
+        "FD1:128",
+        "FD1:128,",
+        "FD1:128,,",
+        "FD1:128,,D21",
+        "FD1:128,,D2170",
+        "FD1:128,,D21G",
+        "FD1:128,,D218",
+        "FD1:128,D217",
+        "FD1:128,,,D217"
+    };
+
+    uint8_t buffer[DISK_METADATA_SIZE];
+
+    for (uint32_t drive = 0;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        memset(buffer, 0xFF, sizeof(buffer));
+
+        m33_decode_case(
+            "Entirely erased record",
+            drive,
+            buffer,
+            DISK_METADATA_EMPTY,
+            0u,
+            "");
+
+        for (size_t i = 0;
+             i < sizeof(invalid) /
+                 sizeof(invalid[0]);
+             ++i) {
+
+            m33_make_record(
+                buffer,
+                invalid[i]);
+
+            m33_decode_case(
+                invalid[i],
+                drive,
+                buffer,
+                DISK_METADATA_INVALID,
+                0u,
+                "");
+        }
+
+        //
+        // All zero is INVALID, not EMPTY.
+        //
+        memset(buffer, 0x00, sizeof(buffer));
+
+        m33_decode_case(
+            "All zero",
+            drive,
+            buffer,
+            DISK_METADATA_INVALID,
+            0u,
+            "");
+
+        //
+        // No NUL anywhere in the record.
+        //
+        memset(buffer, 'A', sizeof(buffer));
+
+        m33_decode_case(
+            "Missing NUL",
+            drive,
+            buffer,
+            DISK_METADATA_INVALID,
+            0u,
+            "");
+
+        //
+        // One non-FF byte in an erased record.
+        //
+        memset(buffer, 0xFF, sizeof(buffer));
+
+        buffer[31] = 0xFEu;
+
+        m33_decode_case(
+            "Partially erased record",
+            drive,
+            buffer,
+            DISK_METADATA_INVALID,
+            0u,
+            "");
+
+        //
+        // Valid ASCII record, invalid padding.
+        //
+        m33_make_record(
+            buffer,
+            "FD1:128,,D217");
+
+        buffer[31] = 0x00u;
+
+        m33_decode_case(
+            "Invalid FF padding",
+            drive,
+            buffer,
+            DISK_METADATA_INVALID,
+            0u,
+            "");
+
+        //
+        // Premature NUL.
+        //
+        m33_make_record(
+            buffer,
+            "FD1:128,,D217");
+
+        buffer[5] = '\0';
+
+        m33_decode_case(
+            "Premature NUL",
+            drive,
+            buffer,
+            DISK_METADATA_INVALID,
+            0u,
+            "");
+
+        //
+        // Change SIZE without updating CRC.
+        //
+        m33_make_record(
+            buffer,
+            "FD1:128,,D217");
+
+        memcpy(&buffer[4], "256", 3u);
+
+        m33_decode_case(
+            "SIZE changed without CRC update",
+            drive,
+            buffer,
+            DISK_METADATA_INVALID,
+            0u,
+            "");
+
+        //
+        // Change filename without updating CRC.
+        //
+        m33_make_record(
+            buffer,
+            "FD1:256256,drive-a.dsk,7947");
+
+        buffer[11] = 'D';
+
+        m33_decode_case(
+            "Filename changed without CRC update",
+            drive,
+            buffer,
+            DISK_METADATA_INVALID,
+            0u,
+            "");
+    }
+
+    m33_group_result(checks, errors);
+}
+
+//
+// H: Parameter errors / buffer boundaries.
+//
+static void m33_test_h(void)
+{
+    printf("\nH: Parameters / buffer guards\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    disk_metadata_t metadata;
+
+    m33_make_metadata(
+        &metadata, 128u, "");
+
+    m33_encode_fail(
+        "Encode invalid drive",
+        NUM_DRIVE,
+        &metadata,
+        DISK_METADATA_ERR_PARAM);
+
+    m33_encode_fail(
+        "Encode NULL metadata",
+        0u,
+        NULL,
+        DISK_METADATA_ERR_PARAM);
+
+    m33_check_result(
+        "Encode NULL buffer",
+        disk_metadata_encode(
+            0u, &metadata, NULL),
+        DISK_METADATA_ERR_PARAM);
+
+    metadata.size = 129u;
+
+    m33_encode_fail(
+        "Encode invalid SIZE",
+        0u,
+        &metadata,
+        DISK_METADATA_INVALID);
+
+    m33_make_metadata(
+        &metadata, 128u, "bad name");
+
+    m33_encode_fail(
+        "Encode invalid filename",
+        0u,
+        &metadata,
+        DISK_METADATA_INVALID);
+
+    m33_make_metadata(
+        &metadata, 128u, "");
+
+    memset(
+        metadata.filename,
+        'A',
+        sizeof(metadata.filename));
+
+    m33_encode_fail(
+        "Encode unterminated filename",
+        0u,
+        &metadata,
+        DISK_METADATA_INVALID);
+
+    uint8_t buffer[DISK_METADATA_SIZE];
+
+    m33_make_record(
+        buffer,
+        "FD1:128,,D217");
+
+    m33_decode_case(
+        "Decode invalid drive",
+        NUM_DRIVE,
+        buffer,
+        DISK_METADATA_ERR_PARAM,
+        0u,
+        "");
+
+    memset(
+        &metadata,
+        M33_SENTINEL,
+        sizeof(metadata));
+
+    m33_check_result(
+        "Decode NULL buffer",
+        disk_metadata_decode(
+            0u, NULL, &metadata),
+        DISK_METADATA_ERR_PARAM);
+
+    m33_check(
+        "NULL buffer output retention",
+        m33_all_bytes(
+            &metadata,
+            sizeof(metadata),
+            M33_SENTINEL));
+
+    uint8_t backup[DISK_METADATA_SIZE];
+
+    memcpy(backup, buffer, sizeof(backup));
+
+    m33_check_result(
+        "Decode NULL metadata",
+        disk_metadata_decode(
+            0u, buffer, NULL),
+        DISK_METADATA_ERR_PARAM);
+
+    m33_check(
+        "NULL metadata input retention",
+        memcmp(
+            buffer,
+            backup,
+            sizeof(backup)) == 0);
+
+    //
+    // Guard bytes around a 32-byte record.
+    // Also deliberately use an unaligned address.
+    //
+    _Alignas(4) uint8_t guarded[
+        DISK_METADATA_SIZE + 2u];
+
+    memset(
+        guarded,
+        M33_GUARD,
+        sizeof(guarded));
+
+    m33_make_metadata(
+        &metadata,
+        262016u,
+        "cpm20261212.dsk");
+
+    m33_check_result(
+        "Encode guarded maximum record",
+        disk_metadata_encode(
+            0u, &metadata, &guarded[1]),
+        DISK_METADATA_OK);
+
+    m33_check(
+        "Encode leading guard",
+        guarded[0] == M33_GUARD);
+
+    m33_check(
+        "Encode trailing guard",
+        guarded[DISK_METADATA_SIZE + 1u]
+            == M33_GUARD);
+
+    m33_make_record(
+        buffer,
+        "FD1:262016,cpm20261212.dsk,D0F3");
+
+    m33_check(
+        "Guarded record comparison",
+        memcmp(
+            &guarded[1],
+            buffer,
+            sizeof(buffer)) == 0);
+
+    //
+    // Guard the Decode output structure.
+    //
+    struct {
+
+        uint32_t before;
+        disk_metadata_t metadata;
+        uint32_t after;
+
+    } output;
+
+    memset(&output, 0, sizeof(output));
+
+    output.before = 0xA5A55A5Au;
+    output.after  = 0x5A5AA5A5u;
+
+    disk_metadata_result_t result =
+        disk_metadata_decode(
+            0u,
+            &guarded[1],
+            &output.metadata);
+
+    m33_check_result(
+        "Decode guarded record",
+        result,
+        DISK_METADATA_OK);
+
+    m33_check(
+        "Decode guarded metadata",
+        result == DISK_METADATA_OK &&
+        m33_metadata_matches(
+            &output.metadata,
+            262016u,
+            "cpm20261212.dsk"));
+
+    m33_check(
+        "Decode output leading guard",
+        output.before == 0xA5A55A5Au);
+
+    m33_check(
+        "Decode output trailing guard",
+        output.after == 0x5A5AA5A5u);
+
+    m33_check(
+        "Decode record leading guard",
+        guarded[0] == M33_GUARD);
+
+    m33_check(
+        "Decode record trailing guard",
+        guarded[DISK_METADATA_SIZE + 1u]
+            == M33_GUARD);
+
+    m33_check(
+        "Decode guarded record retention",
+        memcmp(
+            &guarded[1],
+            buffer,
+            sizeof(buffer)) == 0);
+
+    m33_group_result(checks, errors);
+}
+
+//
+// I: Round-trip and canonicalization.
+//
+static void m33_test_i(void)
+{
+    printf("\nI: Round-trip / canonicalization\n");
+
+    uint32_t checks = m33_checks;
+    uint32_t errors = m33_errors;
+
+    static const uint32_t sizes[] = {
+        128u,
+        256u,
+        128000u,
+        256256u,
+        262016u
+    };
+
+    static const char *const names[] = {
+        "",
+        "test.dsk",
+        "DRIVE-A.DSK",
+        "12345",
+        "cpm20261212.dsk"
+    };
+
+    for (uint32_t drive = 0;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        for (size_t i = 0;
+             i < sizeof(sizes) / sizeof(sizes[0]);
+             ++i) {
+
+            for (size_t j = 0;
+                 j < sizeof(names) /
+                     sizeof(names[0]);
+                 ++j) {
+
+                disk_metadata_t original;
+                disk_metadata_t decoded = {0};
+
+                uint8_t buffer[DISK_METADATA_SIZE];
+                uint8_t reencoded[DISK_METADATA_SIZE];
+
+                memset(buffer, 0, sizeof(buffer));
+                memset(reencoded, 0, sizeof(reencoded));
+
+                m33_make_metadata(
+                    &original,
+                    sizes[i],
+                    names[j]);
+
+                disk_metadata_result_t enc =
+                    disk_metadata_encode(
+                        drive,
+                        &original,
+                        buffer);
+
+                m33_check_result(
+                    "Round-trip Encode",
+                    enc,
+                    DISK_METADATA_OK);
+
+                disk_metadata_result_t dec =
+                    disk_metadata_decode(
+                        drive,
+                        buffer,
+                        &decoded);
+
+                m33_check_result(
+                    "Round-trip Decode",
+                    dec,
+                    DISK_METADATA_OK);
+
+                m33_check(
+                    "Round-trip metadata",
+                    dec == DISK_METADATA_OK &&
+                    m33_metadata_matches(
+                        &decoded,
+                        sizes[i],
+                        names[j]));
+
+                m33_check_result(
+                    "Round-trip re-Encode",
+                    disk_metadata_encode(
+                        drive,
+                        &decoded,
+                        reencoded),
+                    DISK_METADATA_OK);
+
+                m33_check(
+                    "Round-trip record equality",
+                    memcmp(
+                        buffer,
+                        reencoded,
+                        sizeof(buffer)) == 0);
+            }
+        }
+
+        //
+        // Decode lowercase CRC and re-encode
+        // into the canonical uppercase form.
+        //
+        uint8_t buffer[DISK_METADATA_SIZE];
+        uint8_t expected[DISK_METADATA_SIZE];
+
+        disk_metadata_t metadata = {0};
+
+        m33_make_record(
+            buffer,
+            "FD1:128,,d217");
+
+        m33_check_result(
+            "Canonicalization Decode",
+            disk_metadata_decode(
+                drive, buffer, &metadata),
+            DISK_METADATA_OK);
+
+        m33_check_result(
+            "Canonicalization Encode",
+            disk_metadata_encode(
+                drive, &metadata, buffer),
+            DISK_METADATA_OK);
+
+        m33_make_record(
+            expected,
+            "FD1:128,,D217");
+
+        m33_check(
+            "Canonical record equality",
+            memcmp(
+                buffer,
+                expected,
+                sizeof(buffer)) == 0);
+    }
+
+    m33_group_result(checks, errors);
+}
+
+//
+// MODE 33 main.
+//
+int z80_test_main(void)
+{
+    //
+    // Keep external Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-4-3:\n"
+        "Disk metadata pure function test\n"
+        "Test mode: 33\n"
+        "Metadata size=%lu B\n"
+        "Drive A max image=%lu B\n"
+        "Drive B max image=%lu B\n",
+        (unsigned long)DISK_METADATA_SIZE,
+        (unsigned long)M33_MAX_SIZE(DRIVE_A_SIZE),
+        (unsigned long)M33_MAX_SIZE(DRIVE_B_SIZE));
+
+    m33_checks = 0u;
+    m33_errors = 0u;
+
+    uint32_t start = time_us_32();
+
+    m33_test_a();
+    tud_task();
+
+    m33_test_b();
+    tud_task();
+
+    m33_test_c();
+    tud_task();
+
+    m33_test_d();
+    tud_task();
+
+    m33_test_e();
+    tud_task();
+
+    m33_test_f();
+    tud_task();
+
+    m33_test_g();
+    tud_task();
+
+    m33_test_h();
+    tud_task();
+
+    m33_test_i();
+    tud_task();
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    printf(
+        "\nChecks=%lu errors=%lu\n"
+        "Total elapsed=%lu us\n"
+        "MODE 33: %s\n",
+        (unsigned long)m33_checks,
+        (unsigned long)m33_errors,
+        (unsigned long)elapsed,
+        m33_errors == 0u ? "ALL PASS" : "FAIL");
+
+    while (true) {
+
+        tud_task();
+        tight_loop_contents();
+    }
+}
+
+#undef M33_MAX_SIZE
+#undef M33_SENTINEL
+#undef M33_GUARD
+
+#endif // MODE 33
 
 #endif // MODE >= 19

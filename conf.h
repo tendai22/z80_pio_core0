@@ -41,5 +41,10 @@
 #define SECTOR_SIZE         0x1000u    // 4 KiB
 #define PAGE_SIZE           0x100u     // 256 bytes
 
+//
+// Disk metadata area reserved at the end
+// of each virtual floppy partition.
+//
+#define DISK_METADATA_SIZE 32u
 
 #endif //__CONF_H

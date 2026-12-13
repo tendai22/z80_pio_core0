@@ -110,6 +110,7 @@ target_sources(z80_pio_core0 PRIVATE
     crc32.c
     crc16.c
     parse_utils.c
+    disk_metadata.c
 )
 
 

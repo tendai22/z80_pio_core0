@@ -31,8 +31,9 @@
 // 30: CP/M Step 7-5-3-4: RAW Core1 Client test
 // 31: CP/M Step 7-5-3-5: RAW abnormal / exclusion test
 // 32: CP/M Step 7-5-4-2: CRC16 / decimal parsing test
+// 33: CP/M Step 7-5-4-3: Disk metadata pure function test
 
-#define Z80_TEST_8_3_MODE 32
+#define Z80_TEST_8_3_MODE 33
 #define TEST_8_8_SUBTEST 1
 //
 // MODE 31 subtest selection.
@@ -45,7 +46,7 @@
 
 #define CPM18_FAULT_CASE 0
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 32
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 33
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 
