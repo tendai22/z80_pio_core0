@@ -2174,6 +2174,10 @@ static void m26_poll(void) {
     pt_qmi_floppy_poll();
 
     flp_service_poll();
+    //
+    // RAW Flash service.
+    //
+    raw_service_poll();
 
     tight_loop_contents();
 }
@@ -2299,6 +2303,56 @@ int z80_test_main(void) {
     }
 
     printf("Initial floppy service idle: PASS\n");
+
+    //
+    // Initialize RAW Flash service.
+    //
+    // FLOPPY service must already be initialized.
+    //
+    if (!raw_service_init()) {
+
+        printf(
+            "RAW service initialization: FAIL\n");
+
+        //
+        // Fatal startup error.
+        // Keep Z80 in RESET.
+        //
+        while (true) {
+
+            tud_task();
+
+            tight_loop_contents();
+        }
+    }
+
+    printf(
+        "RAW service initialization: PASS\n");
+
+    //
+    // Confirm initial RAW / Flash ownership state.
+    //
+    bool raw_idle =
+        raw_service_is_idle() &&
+        !raw_service_has_session() &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+
+    printf(
+        "Initial RAW service idle: %s\n",
+        raw_idle ? "PASS" : "FAIL");
+
+    if (!raw_idle) {
+
+        while (true) {
+
+            tud_task();
+
+            tight_loop_contents();
+        }
+    }
 
     //
     // Launch Core1.
@@ -13364,8 +13418,7 @@ static bool m342_restore(void) {
 //
 static bool m342_recovery_pattern(
     const uint8_t *buffer,
-    bool restored)
-{
+    bool restored) {
     for (uint32_t i = 0u;
          i < RAW_BLOCK_SIZE;
          ++i) {
@@ -13377,8 +13430,7 @@ static bool m342_recovery_pattern(
         } else if (i < M342_META_POS) {
             expected = 0xEFu;
         } else {
-            expected = restored ?
-                0xEFu : 0xFFu;
+            expected = restored ? 0xEFu : 0xFFu;
         }
 
         if (buffer[i] != expected)
@@ -13603,7 +13655,7 @@ static void m342_core1_entry(void) {
 
     bool ok =
         m342_test_a() &&
-        //m342_test_b() &&
+        // m342_test_b() &&
         m342_test_c() &&
         m342_test_d() &&
         m342_test_e() &&
@@ -13874,10 +13926,11 @@ static void m342_print_results(void) {
     printf(
         "\nRECOVERY RESULT: %s\n",
         m342_restore_confirmed &&
-        !m342_restore_required &&
-        m342_errors == 0u &&
-        m342_log_dropped == 0u ?
-            "ALL PASS" : "FAIL");
+                !m342_restore_required &&
+                m342_errors == 0u &&
+                m342_log_dropped == 0u
+            ? "ALL PASS"
+            : "FAIL");
 
 #endif
 }
@@ -14062,24 +14115,24 @@ int z80_test_main(void) {
 
 #if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 3
 
-#define M343_DRIVE       1u
-#define M343_OFFSET      0x0003F000u
-#define M343_ADDRESS     0x003FF000u
-#define M343_META_POS    4064u
-#define M343_LOG_MAX     1024u
-#define M343_TIMEOUT_US  30000000u
+#define M343_DRIVE 1u
+#define M343_OFFSET 0x0003F000u
+#define M343_ADDRESS 0x003FF000u
+#define M343_META_POS 4064u
+#define M343_LOG_MAX 1024u
+#define M343_TIMEOUT_US 30000000u
 
 #if M343_SECTOR_SIZE == 128u
 
 #define M343_SECTOR_COUNT 2047u
-#define M343_LAST_LBA     2046u
-#define M343_DATA_POS     3840u
+#define M343_LAST_LBA 2046u
+#define M343_DATA_POS 3840u
 
 #else
 
 #define M343_SECTOR_COUNT 1023u
-#define M343_LAST_LBA     1022u
-#define M343_DATA_POS     3584u
+#define M343_LAST_LBA 1022u
+#define M343_DATA_POS 3584u
 
 #endif
 
@@ -14090,7 +14143,7 @@ _Static_assert(FLASH_SIZE == 0x00400000u,
                "4 MiB Flash required");
 
 _Static_assert(DRIVE_A_SIZE == 0x40000u &&
-               DRIVE_B_SIZE == 0x40000u,
+                   DRIVE_B_SIZE == 0x40000u,
                "256 KiB drives required");
 
 _Static_assert(RAW_BLOCK_SIZE == 4096u,
@@ -14151,8 +14204,7 @@ static raw_test_stats_t m343_final_stats;
 static bool m343_check_value(
     const char *label,
     uint32_t actual,
-    uint32_t expected)
-{
+    uint32_t expected) {
     bool pass = actual == expected;
 
     ++m343_checks;
@@ -14179,23 +14231,20 @@ static bool m343_check_value(
 
 static bool m343_check(
     const char *label,
-    bool pass)
-{
+    bool pass) {
     return m343_check_value(
         label, pass ? 1u : 0u, 1u);
 }
 
 static bool m343_flags_idle(void) {
-    return
-        raw_flag_load(&raw_shared.trigger) == 0u &&
-        raw_flag_load(&raw_shared.ack) == 0u &&
-        raw_flag_load(&raw_shared.result) == 0u;
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
 }
 
 static bool m343_check_raw(
     const char *label,
-    uint32_t result)
-{
+    uint32_t result) {
     bool ok = m343_check_value(
         label, result, RAW_ERR_OK);
 
@@ -14377,9 +14426,7 @@ static bool m343_test_b(void) {
                sizeof(m343_rx));
 
         if (!m343_check(
-                drive == 0u ?
-                    "B: Drive A last LBA READ" :
-                    "B: Drive B last LBA READ",
+                drive == 0u ? "B: Drive A last LBA READ" : "B: Drive B last LBA READ",
                 pt_issue_floppy_read(
                     (int)drive,
                     M343_LAST_LBA,
@@ -14422,8 +14469,7 @@ static bool m343_test_c(void) {
     const uint32_t invalid_lba[] = {
         M343_SECTOR_COUNT,
         M343_SECTOR_COUNT + 1u,
-        UINT32_MAX
-    };
+        UINT32_MAX};
 
     for (uint32_t drive = 0u;
          drive < NUM_DRIVE;
@@ -14431,7 +14477,7 @@ static bool m343_test_c(void) {
 
         for (uint32_t i = 0u;
              i < sizeof(invalid_lba) /
-                 sizeof(invalid_lba[0]);
+                     sizeof(invalid_lba[0]);
              ++i) {
 
             if (!m343_no_owner())
@@ -14489,8 +14535,7 @@ static bool m343_test_d(void) {
     //
     memcpy(
         m343_tx,
-        &m343_backup[
-            RAW_BLOCK_SIZE - M343_SECTOR_SIZE],
+        &m343_backup[RAW_BLOCK_SIZE - M343_SECTOR_SIZE],
         M343_SECTOR_SIZE);
 
     memcpy(
@@ -14852,12 +14897,10 @@ static void m343_poll(void) {
 }
 
 static uint8_t m343_memory_pattern(
-    uint32_t address)
-{
-    return (uint8_t)(
-        address ^
-        (address >> 8) ^
-        0x96u);
+    uint32_t address) {
+    return (uint8_t)(address ^
+                     (address >> 8) ^
+                     0x96u);
 }
 
 static void m343_prepare_memory(void) {
@@ -14951,8 +14994,7 @@ static void m343_print_results(void) {
             "   %s: %s"
             " (actual=%lu expected=%lu)\n",
             p->label,
-            p->actual == p->expected ?
-                "PASS" : "FAIL",
+            p->actual == p->expected ? "PASS" : "FAIL",
             (unsigned long)p->actual,
             (unsigned long)p->expected);
 
@@ -15025,10 +15067,11 @@ static void m343_print_results(void) {
         (unsigned long)m343_log_dropped,
         (unsigned int)M343_SECTOR_SIZE,
         m343_errors == 0u &&
-        m343_log_dropped == 0u &&
-        m343_restore_confirmed &&
-        !m343_restore_required ?
-            "ALL PASS" : "FAIL");
+                m343_log_dropped == 0u &&
+                m343_restore_confirmed &&
+                !m343_restore_required
+            ? "ALL PASS"
+            : "FAIL");
 
     if (m343_restore_required) {
 
@@ -15240,14 +15283,14 @@ int z80_test_main(void) {
 
 #endif
 
-#define M344_DRIVE       1u
-#define M344_OFFSET      0x0003F000u
-#define M344_ADDRESS     0x003FF000u
-#define M344_META_POS    4064u
-#define M344_PAGE_SIZE   256u
-#define M344_PAGE_COUNT  16u
-#define M344_LOG_MAX     2048u
-#define M344_TIMEOUT_US  30000000u
+#define M344_DRIVE 1u
+#define M344_OFFSET 0x0003F000u
+#define M344_ADDRESS 0x003FF000u
+#define M344_META_POS 4064u
+#define M344_PAGE_SIZE 256u
+#define M344_PAGE_COUNT 16u
+#define M344_LOG_MAX 2048u
+#define M344_TIMEOUT_US 30000000u
 
 _Static_assert(NUM_DRIVE == 2,
                "Two drives required");
@@ -15256,7 +15299,7 @@ _Static_assert(FLASH_SIZE == 0x00400000u,
                "4 MiB Flash required");
 
 _Static_assert(DRIVE_A_SIZE == 0x40000u &&
-               DRIVE_B_SIZE == 0x40000u,
+                   DRIVE_B_SIZE == 0x40000u,
                "256 KiB drives required");
 
 _Static_assert(RAW_BLOCK_SIZE == 4096u,
@@ -15283,7 +15326,7 @@ _Static_assert(
     "Invalid metadata position");
 
 _Static_assert(
-    M344_PAGE_SIZE * M344_PAGE_COUNT ==
+    M344_PAGE_SIZE *M344_PAGE_COUNT ==
         RAW_BLOCK_SIZE,
     "Invalid page geometry");
 
@@ -15323,87 +15366,68 @@ typedef struct {
 
 static const m344_case_t m344_cases[] = {
 
-    {
-        "B: Metadata READ fault",
-        M344_OP_READ,
-        RAW_TEST_FAULT_READ, 0u,
-        DISK_METADATA_ERR_READ,
-        RAW_ERR_READ, 2u,
-        0u, 0u, 0u
-    },
+    {"B: Metadata READ fault",
+     M344_OP_READ,
+     RAW_TEST_FAULT_READ, 0u,
+     DISK_METADATA_ERR_READ,
+     RAW_ERR_READ, 2u,
+     0u, 0u, 0u},
 
-    {
-        "C: WRITE initial READ fault",
-        M344_OP_WRITE,
-        RAW_TEST_FAULT_READ, 0u,
-        DISK_METADATA_ERR_READ,
-        RAW_ERR_READ, 2u,
-        0u, 0u, 0u
-    },
+    {"C: WRITE initial READ fault",
+     M344_OP_WRITE,
+     RAW_TEST_FAULT_READ, 0u,
+     DISK_METADATA_ERR_READ,
+     RAW_ERR_READ, 2u,
+     0u, 0u, 0u},
 
-    {
-        "D: INVALIDATE initial READ fault",
-        M344_OP_INVALIDATE,
-        RAW_TEST_FAULT_READ, 0u,
-        DISK_METADATA_ERR_READ,
-        RAW_ERR_READ, 2u,
-        0u, 0u, 0u
-    },
+    {"D: INVALIDATE initial READ fault",
+     M344_OP_INVALIDATE,
+     RAW_TEST_FAULT_READ, 0u,
+     DISK_METADATA_ERR_READ,
+     RAW_ERR_READ, 2u,
+     0u, 0u, 0u},
 
-    {
-        "E: WRITE ERASE completion fault",
-        M344_OP_WRITE,
-        RAW_TEST_FAULT_ERASE, 0u,
-        DISK_METADATA_ERR_WRITE,
-        RAW_ERR_ERASE, 2u,
-        1u, 0u, 0u
-    },
+    {"E: WRITE ERASE completion fault",
+     M344_OP_WRITE,
+     RAW_TEST_FAULT_ERASE, 0u,
+     DISK_METADATA_ERR_WRITE,
+     RAW_ERR_ERASE, 2u,
+     1u, 0u, 0u},
 
-    {
-        "F: WRITE PROGRAM page 1 fault",
-        M344_OP_WRITE,
-        RAW_TEST_FAULT_PROGRAM, 1u,
-        DISK_METADATA_ERR_WRITE,
-        RAW_ERR_PROGRAM, 2u,
-        1u, 1u, 0u
-    },
+    {"F: WRITE PROGRAM page 1 fault",
+     M344_OP_WRITE,
+     RAW_TEST_FAULT_PROGRAM, 1u,
+     DISK_METADATA_ERR_WRITE,
+     RAW_ERR_PROGRAM, 2u,
+     1u, 1u, 0u},
 
-    {
-        "G: WRITE PROGRAM page 8 fault",
-        M344_OP_WRITE,
-        RAW_TEST_FAULT_PROGRAM, 8u,
-        DISK_METADATA_ERR_WRITE,
-        RAW_ERR_PROGRAM, 2u,
-        1u, 8u, 0u
-    },
+    {"G: WRITE PROGRAM page 8 fault",
+     M344_OP_WRITE,
+     RAW_TEST_FAULT_PROGRAM, 8u,
+     DISK_METADATA_ERR_WRITE,
+     RAW_ERR_PROGRAM, 2u,
+     1u, 8u, 0u},
 
-    {
-        "H: WRITE Verify READ fault",
-        M344_OP_WRITE,
-        RAW_TEST_FAULT_VERIFY_READ, 0u,
-        DISK_METADATA_ERR_WRITE,
-        RAW_ERR_READ, 2u,
-        1u, 16u, 1u
-    },
+    {"H: WRITE Verify READ fault",
+     M344_OP_WRITE,
+     RAW_TEST_FAULT_VERIFY_READ, 0u,
+     DISK_METADATA_ERR_WRITE,
+     RAW_ERR_READ, 2u,
+     1u, 16u, 1u},
 
-    {
-        "I: WRITE Verify CRC fault",
-        M344_OP_WRITE,
-        RAW_TEST_FAULT_VERIFY_CRC, 0u,
-        DISK_METADATA_ERR_WRITE,
-        RAW_ERR_VERIFY, 0u,
-        1u, 16u, 1u
-    },
+    {"I: WRITE Verify CRC fault",
+     M344_OP_WRITE,
+     RAW_TEST_FAULT_VERIFY_CRC, 0u,
+     DISK_METADATA_ERR_WRITE,
+     RAW_ERR_VERIFY, 0u,
+     1u, 16u, 1u},
 
-    {
-        "J: INVALIDATE ERASE fault",
-        M344_OP_INVALIDATE,
-        RAW_TEST_FAULT_ERASE, 0u,
-        DISK_METADATA_ERR_WRITE,
-        RAW_ERR_ERASE, 2u,
-        1u, 0u, 0u
-    }
-};
+    {"J: INVALIDATE ERASE fault",
+     M344_OP_INVALIDATE,
+     RAW_TEST_FAULT_ERASE, 0u,
+     DISK_METADATA_ERR_WRITE,
+     RAW_ERR_ERASE, 2u,
+     1u, 0u, 0u}};
 
 #define M344_CASE_COUNT \
     (sizeof(m344_cases) / sizeof(m344_cases[0]))
@@ -15460,8 +15484,7 @@ static raw_test_stats_t m344_final_stats;
 static bool m344_check_value(
     const char *label,
     uint32_t actual,
-    uint32_t expected)
-{
+    uint32_t expected) {
     bool pass = actual == expected;
 
     ++m344_checks;
@@ -15488,17 +15511,15 @@ static bool m344_check_value(
 
 static bool m344_check(
     const char *label,
-    bool pass)
-{
+    bool pass) {
     return m344_check_value(
         label, pass ? 1u : 0u, 1u);
 }
 
 static bool m344_flags_idle(void) {
-    return
-        raw_flag_load(&raw_shared.trigger) == 0u &&
-        raw_flag_load(&raw_shared.ack) == 0u &&
-        raw_flag_load(&raw_shared.result) == 0u;
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
 }
 
 //
@@ -15507,12 +15528,11 @@ static bool m344_flags_idle(void) {
 // Do not inspect Core0-private service state.
 //
 static bool m344_session_safe(void) {
-    return
-        raw_session_matches(M344_DRIVE) &&
-        !raw_session_matches(0u) &&
-        flash_owner_get() == FLASH_OWNER_RAW &&
-        pt_floppy_issue_ready() &&
-        m344_flags_idle();
+    return raw_session_matches(M344_DRIVE) &&
+           !raw_session_matches(0u) &&
+           flash_owner_get() == FLASH_OWNER_RAW &&
+           pt_floppy_issue_ready() &&
+           m344_flags_idle();
 }
 
 static bool m344_check_session(void) {
@@ -15541,8 +15561,7 @@ static bool m344_check_session(void) {
 
 static bool m344_check_raw(
     const char *label,
-    uint32_t result)
-{
+    uint32_t result) {
     bool ok = m344_check_value(
         label, result, RAW_ERR_OK);
 
@@ -15561,14 +15580,13 @@ static bool m344_check_raw(
 // Core0-only idle check.
 //
 static bool m344_all_idle(void) {
-    return
-        raw_service_is_idle() &&
-        !raw_service_has_session() &&
-        flash_owner_get() == FLASH_OWNER_NONE &&
-        pt_issue_ready() &&
-        pt_floppy_issue_ready() &&
-        flp_service_is_idle() &&
-        m344_flags_idle();
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle() &&
+           m344_flags_idle();
 }
 
 static bool m344_check_stats_delta(
@@ -15578,8 +15596,7 @@ static bool m344_check_stats_delta(
     uint32_t erases,
     uint32_t programs,
     uint32_t verifies,
-    uint32_t faults)
-{
+    uint32_t faults) {
     bool ok = m344_check_value(
         "Normal READ delta",
         after->read_issue_count -
@@ -15632,8 +15649,7 @@ static bool m344_check_stats_delta(
 
 static bool m344_verify_block(
     const char *label,
-    const uint8_t *expected)
-{
+    const uint8_t *expected) {
     if (!m344_check_session())
         return false;
 
@@ -15713,7 +15729,7 @@ static bool m344_test_a(void) {
     ok &= m344_check(
         "A: Initial session absent",
         !raw_session_matches(0u) &&
-        !raw_session_matches(1u));
+            !raw_session_matches(1u));
 
     if (!ok)
         return false;
@@ -15811,8 +15827,7 @@ static bool m344_test_a(void) {
          i < DISK_METADATA_SIZE;
          ++i) {
 
-        if (m344_backup[M344_META_POS + i]
-                != 0xFFu) {
+        if (m344_backup[M344_META_POS + i] != 0xFFu) {
 
             original_empty = false;
             break;
@@ -15827,8 +15842,7 @@ static bool m344_test_a(void) {
 }
 
 static void m344_prepare_expected(
-    const m344_case_t *tc)
-{
+    const m344_case_t *tc) {
     //
     // Construct the complete WRITE target.
     //
@@ -16005,8 +16019,7 @@ static bool m344_restore(void) {
 }
 
 static bool m344_run_case(
-    const m344_case_t *tc)
-{
+    const m344_case_t *tc) {
     m344_check(tc->name, true);
 
     bool ok = m344_check(
@@ -16052,8 +16065,7 @@ static bool m344_run_case(
 
     disk_metadata_error_t error = {
         UINT32_MAX,
-        UINT32_MAX
-    };
+        UINT32_MAX};
 
     raw_test_stats_t before;
     raw_test_stats_t armed;
@@ -16072,7 +16084,7 @@ static bool m344_run_case(
     bool arm_ok;
 
     if (tc->fault ==
-            RAW_TEST_FAULT_PROGRAM) {
+        RAW_TEST_FAULT_PROGRAM) {
 
         arm_ok =
             raw_test_arm_program(
@@ -16455,12 +16467,10 @@ static void m344_poll(void) {
 }
 
 static uint8_t m344_memory_pattern(
-    uint32_t address)
-{
-    return (uint8_t)(
-        address ^
-        (address >> 8) ^
-        0x96u);
+    uint32_t address) {
+    return (uint8_t)(address ^
+                     (address >> 8) ^
+                     0x96u);
 }
 
 static void m344_prepare_memory(void) {
@@ -16578,8 +16588,7 @@ static void m344_print_results(void) {
             "   %s: %s"
             " (actual=%lu expected=%lu)\n",
             p->label,
-            p->actual == p->expected ?
-                "PASS" : "FAIL",
+            p->actual == p->expected ? "PASS" : "FAIL",
             (unsigned long)p->actual,
             (unsigned long)p->expected);
 
@@ -16652,10 +16661,11 @@ static void m344_print_results(void) {
         (unsigned long)m344_log_count,
         (unsigned long)m344_log_dropped,
         m344_errors == 0u &&
-        m344_log_dropped == 0u &&
-        m344_restore_confirmed &&
-        !m344_restore_required ?
-            "ALL PASS" : "FAIL");
+                m344_log_dropped == 0u &&
+                m344_restore_confirmed &&
+                !m344_restore_required
+            ? "ALL PASS"
+            : "FAIL");
 
     if (m344_restore_required) {
 

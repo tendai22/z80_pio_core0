@@ -36,7 +36,7 @@
 // 35: CP/M Step 7-5-4-5: xs command test
 
 
-#define Z80_TEST_8_3_MODE 35
+#define Z80_TEST_8_3_MODE 26
 
 //
 // MODE 35 subtest selection.

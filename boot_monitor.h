@@ -55,8 +55,13 @@ typedef enum {
 } xs_build_result_t;
 
 // Core1 only. Z80 held in RESET, clock stopped.
-// Core0 must continuously poll CDC and floppy services.
-// Returns after successfully loading LBA 0 into mem[0x0000].
+//
+// Core0 must continuously poll CDC,
+// QMI, FLOPPY and RAW services.
+//
+// Returns after successfully loading
+// LBA 0 into mem[0x0000].
+//
 void boot_monitor_run(void);
 
 //

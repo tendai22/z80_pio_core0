@@ -11,9 +11,9 @@
 #include "io_shared.h"
 #include "parse_utils.h"
 #include "pico/stdlib.h"
+#include "raw_client.h"
 #include "vuart.h"
 #include "z80_pio_internal.h"
-#include "raw_client.h"
 
 #define BM_DRIVE 0u
 #define BM_TRACK_COUNT 77u
@@ -165,8 +165,6 @@ static bool bm_getline(void) {
         }
     }
 }
-
-#if Z80_TEST_8_3_MODE == 35
 
 //
 // RAW session release failure latch.
@@ -395,8 +393,6 @@ static xs_parse_result_t bm_xs_parse_args(char *text, xs_args_t *args) {
     return XS_PARSE_OK;
 }
 
-
-
 //
 // Build new metadata from parsed xs arguments
 // and existing metadata.
@@ -488,8 +484,7 @@ static xs_build_result_t bm_xs_build_metadata(
     // Validate the resulting metadata.
     //
     if (disk_metadata_validate(
-            args->drive, &metadata)
-        != DISK_METADATA_OK)
+            args->drive, &metadata) != DISK_METADATA_OK)
         return XS_BUILD_ERR_METADATA;
 
     //
@@ -499,7 +494,6 @@ static xs_build_result_t bm_xs_build_metadata(
 
     return XS_BUILD_OK;
 }
-
 
 //
 // Execute xs command.
@@ -512,8 +506,7 @@ static xs_build_result_t bm_xs_build_metadata(
 // Returns true only when the requested operation
 // and RAW session release both succeed.
 //
-static bool bm_xs_execute(char *text)
-{
+static bool bm_xs_execute(char *text) {
     //
     // Check monitor state before parsing.
     //
@@ -569,7 +562,13 @@ static bool bm_xs_execute(char *text)
         case XS_PARSE_ERR_SIZE_RANGE:
 
             vuprintf(
-                "ERROR: SIZE out of range\r\n");
+                "ERROR: SIZE out of range\r\n"
+                "Drive A: %lu - %lu bytes\r\n"
+                "Drive B: %lu - %lu bytes\r\n",
+                (unsigned long)DISK_IMAGE_SIZE_UNIT,
+                (unsigned long)bm_max_image_size(0u),
+                (unsigned long)DISK_IMAGE_SIZE_UNIT,
+                (unsigned long)bm_max_image_size(1u));
             break;
 
         case XS_PARSE_ERR_SIZE_ALIGNMENT:
@@ -756,7 +755,7 @@ static bool bm_xs_execute(char *text)
         } else if (build_result != XS_BUILD_OK) {
 
             if (build_result ==
-                    XS_BUILD_ERR_SIZE_REQUIRED) {
+                XS_BUILD_ERR_SIZE_REQUIRED) {
 
                 vuprintf(
                     "ERROR: SIZE required"
@@ -779,7 +778,7 @@ static bool bm_xs_execute(char *text)
                 (unsigned long)write_error.raw_detail);
 
             if (write_result ==
-                    DISK_METADATA_ERR_WRITE) {
+                DISK_METADATA_ERR_WRITE) {
 
                 vuprintf(
                     "WARNING: Last 4 KiB block"
@@ -825,6 +824,58 @@ static bool bm_xs_execute(char *text)
            release_error == RAW_ERR_OK;
 }
 
+//
+// Display boot monitor help.
+//
+// No Flash access.
+// No monitor state changes.
+//
+static void bm_help(void) {
+    vuprintf(
+        "\r\n"
+        "Boot Monitor commands:\r\n"
+        "  b : Boot CP/M\r\n"
+        "  r : Reset HEX loader\r\n"
+        "  h : Help\r\n"
+        "\r\n"
+        "Disk metadata:\r\n"
+        "  xs drive [SIZE] [FILENAME]\r\n");
+    vuprintf(
+        "\r\n"
+        "  drive : a or b\r\n"
+        "  SIZE  : Decimal bytes\r\n"
+        "    Drive A: %lu - %lu bytes\r\n"
+        "    Drive B: %lu - %lu bytes\r\n"
+        "    Multiple of %lu bytes\r\n",
+        (unsigned long)DISK_IMAGE_SIZE_UNIT,
+        (unsigned long)bm_max_image_size(0u),
+        (unsigned long)DISK_IMAGE_SIZE_UNIT,
+        (unsigned long)bm_max_image_size(1u),
+        (unsigned long)DISK_IMAGE_SIZE_UNIT);
+
+    vuprintf(
+        "  FILENAME:\r\n"
+        "    Maximum %lu characters\r\n"
+        "    A-Z a-z 0-9 . - _\r\n"
+        "    * : Clear filename\r\n"
+        "\r\n"
+        "  No SIZE/FILENAME: Display metadata\r\n"
+        "  Omitted fields retain existing values\r\n"
+        "  SIZE required when setting\r\n"
+        "    EMPTY or INVALID metadata\r\n"
+        "\r\n",
+        (unsigned long)DISK_METADATA_FILENAME_MAX);
+    vuprintf(
+        "Examples:\r\n"
+        "  xs a\r\n"
+        "  xs b 256256 test.dsk\r\n"
+        "  xs b test2.dsk\r\n"
+        "  xs b 262016\r\n"
+        "  xs b *\r\n");
+}
+
+#if Z80_TEST_8_3_MODE == 35
+
 xs_build_result_t bm_test_xs_build_metadata(
     const xs_args_t *args,
     disk_metadata_result_t old_result,
@@ -843,13 +894,11 @@ xs_build_result_t bm_test_xs_build_metadata(
 //
 // Core1 only.
 //
-bool bm_test_xs_execute(char *text)
-{
+bool bm_test_xs_execute(char *text) {
     return bm_xs_execute(text);
 }
 
-bool bm_test_raw_release_failed(void)
-{
+bool bm_test_raw_release_failed(void) {
     return raw_release_failed;
 }
 
@@ -1042,50 +1091,184 @@ static bool bm_hex_execute(void) {
     }
 }
 
+//
+// Boot monitor.
+//
+// Core1 only.
+// Z80 held in RESET, clock stopped.
+//
+// Core0 must continuously poll CDC,
+// QMI, FLOPPY and RAW services.
+//
 void boot_monitor_run(void) {
     bm_hex_reset();
+
     recovery_required = false;
     skip_lf = false;
-    vuprintf("\r\nCP/M Boot Monitor Ver.0.1\r\nDrive A: %lu bytes\r\nb: Boot, r: Reset HEX loader\r\n", (unsigned long)BM_DISK_SIZE);
+
+    //
+    // Do not clear raw_release_failed here.
+    // A failed RAW release must remain latched.
+    //
+
+    vuprintf(
+        "\r\n"
+        "CP/M Boot Monitor Ver.0.2\r\n"
+        "Drive A: %lu bytes\r\n"
+        "h: Help\r\n",
+        (unsigned long)BM_DISK_SIZE);
+
     for (;;) {
+
         vuprintf("]");
+
+        //
+        // Read one command line.
+        //
         if (!bm_getline()) {
-            vuprintf("ERROR: Invalid or oversized line\r\n");
-            hex_failed = recovery_required = true;
+
+            vuprintf(
+                "ERROR: Invalid or oversized line\r\n");
+
+            //
+            // Preserve the existing HEX error policy,
+            // except when RAW release failure is latched.
+            //
+            if (!raw_release_failed)
+                hex_failed = recovery_required = true;
+
             continue;
         }
+
         if (line[0] == '\0')
             continue;
-        if (strcmp(line, "r") == 0) {
-            bm_hex_reset();
-            hex_active = recovery_required = true;
-            vuprintf("HEX loader reset. Resend complete file.\r\n");
+
+        //
+        // HELP is always available.
+        //
+        if (strcmp(line, "h") == 0) {
+
+            bm_help();
+
             continue;
         }
+
+        //
+        // RAW release failure interlock.
+        //
+        // No Flash access.
+        // No HEX reset.
+        // No Z80 startup.
+        //
+        if (raw_release_failed) {
+
+            vuprintf(
+                "ERROR: RAW release failure latched.\r\n"
+                "Flash access and Z80 startup disabled.\r\n");
+
+            continue;
+        }
+
+        //
+        // Identify xs command.
+        //
+        // Leading ASCII spaces are accepted.
+        // The original line is not modified here.
+        //
+        const char *command = line;
+
+        while (*command == ' ')
+            ++command;
+
+        if (strncmp(command, "xs", 2u) == 0 &&
+            (command[2] == '\0' ||
+             command[2] == ' ')) {
+
+            //
+            // bm_xs_execute() checks HEX state
+            // before parsing or acquiring RAW.
+            //
+            // Do not modify HEX state on failure.
+            //
+            bm_xs_execute(line);
+
+            continue;
+        }
+
+        //
+        // Reset HEX loader.
+        //
+        if (strcmp(line, "r") == 0) {
+
+            bm_hex_reset();
+
+            hex_active = recovery_required = true;
+
+            vuprintf(
+                "HEX loader reset. "
+                "Resend complete file.\r\n");
+
+            continue;
+        }
+
+        //
+        // Boot CP/M.
+        //
         if (strcmp(line, "b") == 0) {
-            if (hex_active || hex_failed || recovery_required) {
-                vuprintf("ERROR: HEX transfer incomplete\r\n");
+
+            if (hex_active ||
+                hex_failed ||
+                recovery_required) {
+
+                vuprintf(
+                    "ERROR: HEX transfer incomplete\r\n");
+
                 continue;
             }
-            if (!bm_floppy_transfer(FLP_CMD_READ, 0u))
+
+            if (!bm_floppy_transfer(
+                    FLP_CMD_READ, 0u))
                 continue;
-            vuprintf("Boot sector READ: PASS\r\nStarting Z80...\r\n");
+
+            vuprintf(
+                "Boot sector READ: PASS\r\n"
+                "Starting Z80...\r\n");
+
             return;
         }
+
+        //
+        // Intel HEX record.
+        //
         if (line[0] == ':') {
+
             if (hex_failed) {
-                vuprintf("ERROR: Use r to retry\r\n");
+
+                vuprintf(
+                    "ERROR: Use r to retry\r\n");
+
                 continue;
             }
+
             if (!hex_active) {
+
                 bm_hex_reset();
+
                 hex_active = true;
             }
+
             if (!bm_hex_execute())
                 hex_failed = recovery_required = true;
+
             continue;
         }
-        vuprintf("ERROR: Unknown command\r\n");
+
+        //
+        // Unknown command.
+        //
+        vuprintf(
+            "ERROR: Unknown command\r\n");
+
         if (hex_active)
             hex_failed = recovery_required = true;
     }
