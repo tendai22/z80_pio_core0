@@ -34,7 +34,7 @@
 // 33: CP/M Step 7-5-4-3: Disk metadata pure function test
 // 34: CP/M Step 7-5-4-4: Disk metadata Flash test
 
-#define Z80_TEST_8_3_MODE 29
+#define Z80_TEST_8_3_MODE 34
 //
 // MODE 31 subtest selection.
 //
@@ -43,6 +43,16 @@
 // 3: Destructive fault injection
 //
 #define RAW31_SUBTEST 1
+
+//
+// MODE 34 subtest selection.
+//
+// 1: Non-destructive metadata READ / parameters
+// 2: Metadata WRITE / INVALIDATE / write skip
+// 3: FLOPPY boundary / metadata protection
+// 4: Metadata fault injection / restoration
+//
+#define RAW34_SUBTEST 1
 
 //
 //
@@ -60,15 +70,7 @@
 
 #endif
 
-//
-// MODE 34 subtest selection.
-//
-// 1: Non-destructive metadata READ / parameters
-// 2: Metadata WRITE / INVALIDATE / write skip
-// 3: FLOPPY boundary / metadata protection
-// 4: Metadata fault injection / restoration
-//
-#define RAW34_SUBTEST 1
+
 
 #define CPM18_FAULT_CASE 0
 

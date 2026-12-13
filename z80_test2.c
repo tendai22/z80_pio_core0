@@ -11092,5 +11092,1350 @@ int z80_test_main(void) {
 #undef M33_GUARD
 
 #endif // MODE 33
+//
+// MODE 34 SUBTEST 1:
+// Disk metadata Flash non-destructive test.
+//
+#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1
+
+#define M341_TIMEOUT_US 30000000u
+#define M341_LOG_MAX    512u
+
+#define M341_OFFSET     0x0003F000u
+#define M341_META_POS   4064u
+
+_Static_assert(NUM_DRIVE == 2u,
+               "MODE34 requires two drives");
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "MODE34 requires 4 MiB Flash");
+
+_Static_assert(DRIVE_A_SIZE == 0x00040000u,
+               "MODE34 requires 256 KiB Drive A");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "MODE34 requires 256 KiB Drive B");
+
+_Static_assert(RAW_BLOCK_SIZE == 4096u,
+               "MODE34 requires 4 KiB RAW blocks");
+
+_Static_assert(DISK_METADATA_SIZE == 32u,
+               "MODE34 requires 32-byte metadata");
+
+typedef struct {
+    const char *label;
+    uint32_t actual;
+    uint32_t expected;
+} m341_log_t;
+
+static m341_log_t m341_log[M341_LOG_MAX];
+
+static uint32_t m341_checks;
+static uint32_t m341_errors;
+
+static atomic_bool m341_done;
+
+//
+// Test-only backup buffers.
+//
+_Alignas(4)
+static uint8_t m341_backup[NUM_DRIVE][RAW_BLOCK_SIZE];
+
+_Alignas(4)
+static uint8_t m341_saved_buffer[RAW_BLOCK_SIZE];
+
+_Alignas(4)
+static uint8_t m341_floppy_buffer[256];
+
+static uint32_t m341_original_crc[NUM_DRIVE];
+static uint32_t m341_final_crc[NUM_DRIVE];
+
+static disk_metadata_result_t m341_status[NUM_DRIVE];
+
+static disk_metadata_t m341_metadata[NUM_DRIVE];
+
+static raw_test_stats_t m341_final_stats;
+
+//
+// Record a test result in RAM.
+//
+static bool m341_check_value(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected)
+{
+    bool pass = actual == expected;
+
+    if (m341_checks >= M341_LOG_MAX) {
+
+        ++m341_errors;
+        return false;
+    }
+
+    m341_log[m341_checks].label = label;
+    m341_log[m341_checks].actual = actual;
+    m341_log[m341_checks].expected = expected;
+
+    ++m341_checks;
+
+    if (!pass)
+        ++m341_errors;
+
+    return pass;
+}
+
+static bool m341_check(
+    const char *label,
+    bool pass)
+{
+    return m341_check_value(
+        label,
+        pass ? 1u : 0u,
+        1u);
+}
+
+static bool m341_flags_idle(void) {
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
+}
+
+static bool m341_check_raw(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected)
+{
+    bool ok = m341_check_value(
+        label, actual, expected);
+
+    ok &= m341_check_value(
+        "RAW detail",
+        raw_get_detail(), 0u);
+
+    ok &= m341_check(
+        "RAW handshake idle",
+        m341_flags_idle());
+
+    return ok;
+}
+
+static bool m341_check_metadata_error(
+    const disk_metadata_error_t *error)
+{
+    bool ok = m341_check_value(
+        "Metadata raw_error",
+        error->raw_error, 0u);
+
+    ok &= m341_check_value(
+        "Metadata raw_detail",
+        error->raw_detail, 0u);
+
+    return ok;
+}
+
+static bool m341_check_session(uint32_t drive) {
+    bool ok = m341_check(
+        "Expected session retained",
+        raw_session_matches(drive));
+
+    ok &= m341_check(
+        "Other session absent",
+        !raw_session_matches(drive ^ 1u));
+
+    ok &= m341_check(
+        "RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    ok &= m341_check(
+        "RAW handshake idle",
+        m341_flags_idle());
+
+    return ok;
+}
+
+static bool m341_check_no_session(void) {
+    bool ok = m341_check(
+        "Drive A session absent",
+        !raw_session_matches(0u));
+
+    ok &= m341_check(
+        "Drive B session absent",
+        !raw_session_matches(1u));
+
+    ok &= m341_check(
+        "Invalid drive session absent",
+        !raw_session_matches(UINT32_MAX));
+
+    ok &= m341_check(
+        "Owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+
+    ok &= m341_check(
+        "RAW handshake idle",
+        m341_flags_idle());
+
+    return ok;
+}
+
+static bool m341_check_stats_delta(
+    const raw_test_stats_t *before,
+    uint32_t expected_reads)
+{
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&after);
+
+    bool ok = m341_check_value(
+        "Normal READ issue delta",
+        after.read_issue_count -
+            before->read_issue_count,
+        expected_reads);
+
+    ok &= m341_check_value(
+        "Tail READ issue delta",
+        after.tail_read_issue_count -
+            before->tail_read_issue_count,
+        0u);
+
+    ok &= m341_check_value(
+        "ERASE state entry delta",
+        after.erase_enter_count -
+            before->erase_enter_count,
+        0u);
+
+    ok &= m341_check_value(
+        "ERASE issue delta",
+        after.erase_issue_count -
+            before->erase_issue_count,
+        0u);
+
+    ok &= m341_check_value(
+        "PROGRAM issue delta",
+        after.program_issue_count -
+            before->program_issue_count,
+        0u);
+
+    ok &= m341_check_value(
+        "Verify READ issue delta",
+        after.verify_read_issue_count -
+            before->verify_read_issue_count,
+        0u);
+
+    ok &= m341_check_value(
+        "Fault pending",
+        after.fault_pending, 0u);
+
+    ok &= m341_check_value(
+        "Fault hits",
+        after.fault_hit_count, 0u);
+
+    return ok;
+}
+
+static void m341_save_raw_buffer(void) {
+    memcpy(
+        m341_saved_buffer,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+}
+
+static bool m341_check_raw_buffer(void) {
+    return m341_check(
+        "RAW buffer retained",
+        memcmp(
+            raw_buffer,
+            m341_saved_buffer,
+            RAW_BLOCK_SIZE) == 0);
+}
+
+static disk_metadata_t m341_make_metadata(void) {
+    disk_metadata_t metadata;
+
+    memset(&metadata, 0, sizeof(metadata));
+
+    metadata.size = 256256u;
+
+    memcpy(
+        metadata.filename,
+        "test.dsk",
+        sizeof("test.dsk"));
+
+    return metadata;
+}
+
+static bool m341_test_ab(void) {
+    bool ok = m341_check_no_session();
+
+    raw_test_stats_t before;
+    raw_test_get_stats(&before);
+
+    m341_save_raw_buffer();
+
+    for (uint32_t drive = 0u;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        disk_metadata_t input =
+            m341_make_metadata();
+
+        disk_metadata_t output;
+        disk_metadata_t saved;
+
+        memset(&output, 0xA5, sizeof(output));
+        memcpy(&saved, &output, sizeof(saved));
+
+        disk_metadata_error_t error = {
+            UINT32_MAX,
+            UINT32_MAX
+        };
+
+        ok &= m341_check_value(
+            "B: READ without session",
+            disk_metadata_read(
+                drive, &output, &error),
+            DISK_METADATA_ERR_SESSION);
+
+        ok &= m341_check_metadata_error(&error);
+
+        ok &= m341_check(
+            "READ output retained",
+            memcmp(
+                &output,
+                &saved,
+                sizeof(output)) == 0);
+
+        error.raw_error = UINT32_MAX;
+        error.raw_detail = UINT32_MAX;
+
+        ok &= m341_check_value(
+            "B: WRITE without session",
+            disk_metadata_write(
+                drive, &input, &error),
+            DISK_METADATA_ERR_SESSION);
+
+        ok &= m341_check_metadata_error(&error);
+
+        error.raw_error = UINT32_MAX;
+        error.raw_detail = UINT32_MAX;
+
+        ok &= m341_check_value(
+            "B: INVALIDATE without session",
+            disk_metadata_invalidate(
+                drive, &error),
+            DISK_METADATA_ERR_SESSION);
+
+        ok &= m341_check_metadata_error(&error);
+
+        //
+        // Optional error pointer.
+        //
+        ok &= m341_check_value(
+            "B: READ without error pointer",
+            disk_metadata_read(
+                drive, &output, NULL),
+            DISK_METADATA_ERR_SESSION);
+    }
+
+    ok &= m341_check_raw_buffer();
+
+    ok &= m341_check_stats_delta(
+        &before, 0u);
+
+    ok &= m341_check_no_session();
+
+    return ok;
+}
+
+static bool m341_test_c(void) {
+    raw_test_stats_t before;
+    raw_test_get_stats(&before);
+
+    m341_save_raw_buffer();
+
+    disk_metadata_t metadata =
+        m341_make_metadata();
+
+    disk_metadata_t output;
+    disk_metadata_t saved;
+
+    memset(&output, 0x5A, sizeof(output));
+    memcpy(&saved, &output, sizeof(saved));
+
+    disk_metadata_error_t error;
+
+    bool ok = true;
+
+    const uint32_t invalid_drives[] = {
+        NUM_DRIVE,
+        UINT32_MAX
+    };
+
+    for (uint32_t i = 0u;
+         i < sizeof(invalid_drives) /
+             sizeof(invalid_drives[0]);
+         ++i) {
+
+        uint32_t drive = invalid_drives[i];
+
+        error.raw_error = UINT32_MAX;
+        error.raw_detail = UINT32_MAX;
+
+        ok &= m341_check_value(
+            "C: Invalid READ drive",
+            disk_metadata_read(
+                drive, &output, &error),
+            DISK_METADATA_ERR_PARAM);
+
+        ok &= m341_check_metadata_error(&error);
+
+        error.raw_error = UINT32_MAX;
+        error.raw_detail = UINT32_MAX;
+
+        ok &= m341_check_value(
+            "C: Invalid WRITE drive",
+            disk_metadata_write(
+                drive, &metadata, &error),
+            DISK_METADATA_ERR_PARAM);
+
+        ok &= m341_check_metadata_error(&error);
+
+        error.raw_error = UINT32_MAX;
+        error.raw_detail = UINT32_MAX;
+
+        ok &= m341_check_value(
+            "C: Invalid INVALIDATE drive",
+            disk_metadata_invalidate(
+                drive, &error),
+            DISK_METADATA_ERR_PARAM);
+
+        ok &= m341_check_metadata_error(&error);
+    }
+
+    error.raw_error = UINT32_MAX;
+    error.raw_detail = UINT32_MAX;
+
+    ok &= m341_check_value(
+        "C: NULL READ output",
+        disk_metadata_read(
+            0u, NULL, &error),
+        DISK_METADATA_ERR_PARAM);
+
+    ok &= m341_check_metadata_error(&error);
+
+    error.raw_error = UINT32_MAX;
+    error.raw_detail = UINT32_MAX;
+
+    ok &= m341_check_value(
+        "C: NULL WRITE input",
+        disk_metadata_write(
+            0u, NULL, &error),
+        DISK_METADATA_ERR_PARAM);
+
+    ok &= m341_check_metadata_error(&error);
+
+    ok &= m341_check(
+        "Metadata output retained",
+        memcmp(
+            &output,
+            &saved,
+            sizeof(output)) == 0);
+
+    ok &= m341_check_raw_buffer();
+
+    ok &= m341_check_stats_delta(
+        &before, 0u);
+
+    ok &= m341_check_no_session();
+
+    return ok;
+}
+
+static bool m341_test_f(uint32_t drive) {
+    uint32_t other = drive ^ 1u;
+
+    raw_test_stats_t before;
+    raw_test_get_stats(&before);
+
+    m341_save_raw_buffer();
+
+    disk_metadata_t input =
+        m341_make_metadata();
+
+    disk_metadata_t output;
+    disk_metadata_t saved;
+
+    memset(&output, 0xA5, sizeof(output));
+    memcpy(&saved, &output, sizeof(saved));
+
+    disk_metadata_error_t error;
+
+    bool ok = true;
+
+    error.raw_error = UINT32_MAX;
+    error.raw_detail = UINT32_MAX;
+
+    ok &= m341_check_value(
+        "F: Wrong session READ",
+        disk_metadata_read(
+            other, &output, &error),
+        DISK_METADATA_ERR_SESSION);
+
+    ok &= m341_check_metadata_error(&error);
+
+    error.raw_error = UINT32_MAX;
+    error.raw_detail = UINT32_MAX;
+
+    ok &= m341_check_value(
+        "F: Wrong session WRITE",
+        disk_metadata_write(
+            other, &input, &error),
+        DISK_METADATA_ERR_SESSION);
+
+    ok &= m341_check_metadata_error(&error);
+
+    error.raw_error = UINT32_MAX;
+    error.raw_detail = UINT32_MAX;
+
+    ok &= m341_check_value(
+        "F: Wrong session INVALIDATE",
+        disk_metadata_invalidate(
+            other, &error),
+        DISK_METADATA_ERR_SESSION);
+
+    ok &= m341_check_metadata_error(&error);
+
+    ok &= m341_check(
+        "F: READ output retained",
+        memcmp(
+            &output,
+            &saved,
+            sizeof(output)) == 0);
+
+    //
+    // Invalid SIZE.
+    //
+    input.size = 129u;
+
+    error.raw_error = UINT32_MAX;
+    error.raw_detail = UINT32_MAX;
+
+    ok &= m341_check_value(
+        "F: Invalid SIZE WRITE",
+        disk_metadata_write(
+            drive, &input, &error),
+        DISK_METADATA_INVALID);
+
+    ok &= m341_check_metadata_error(&error);
+
+    //
+    // Invalid FILENAME.
+    //
+    input = m341_make_metadata();
+    input.filename[0] = '/';
+
+    error.raw_error = UINT32_MAX;
+    error.raw_detail = UINT32_MAX;
+
+    ok &= m341_check_value(
+        "F: Invalid FILENAME WRITE",
+        disk_metadata_write(
+            drive, &input, &error),
+        DISK_METADATA_INVALID);
+
+    ok &= m341_check_metadata_error(&error);
+
+    //
+    // Unterminated FILENAME.
+    //
+    memset(
+        input.filename,
+        'A',
+        sizeof(input.filename));
+
+    error.raw_error = UINT32_MAX;
+    error.raw_detail = UINT32_MAX;
+
+    ok &= m341_check_value(
+        "F: Unterminated FILENAME",
+        disk_metadata_write(
+            drive, &input, &error),
+        DISK_METADATA_INVALID);
+
+    ok &= m341_check_metadata_error(&error);
+
+    ok &= m341_check_raw_buffer();
+
+    ok &= m341_check_stats_delta(
+        &before, 0u);
+
+    ok &= m341_check_session(drive);
+
+    return ok;
+}
+
+static bool m341_test_g(uint32_t drive) {
+    raw_test_stats_t before;
+    raw_test_get_stats(&before);
+
+    m341_save_raw_buffer();
+
+    bool ok = m341_check_raw(
+        "G: First block WRITE rejected",
+        raw_write(0u, RAW_BLOCK_SIZE),
+        RAW_ERR_RANGE);
+
+    ok &= m341_check_raw_buffer();
+
+    ok &= m341_check_raw(
+        "G: Last block WRITE rejected",
+        raw_write(M341_OFFSET, RAW_BLOCK_SIZE),
+        RAW_ERR_RANGE);
+
+    ok &= m341_check_raw_buffer();
+
+    ok &= m341_check_raw(
+        "G: Partial WRITE rejected",
+        raw_write(M341_OFFSET, 128u),
+        RAW_ERR_RANGE);
+
+    ok &= m341_check_raw_buffer();
+
+    ok &= m341_check_stats_delta(
+        &before, 0u);
+
+    ok &= m341_check_session(drive);
+
+    return ok;
+}
+
+static bool m341_test_drive(uint32_t drive) {
+    bool ok = m341_check_raw(
+        drive == 0u ?
+            "D: ACQUIRE Drive A" :
+            "E: ACQUIRE Drive B",
+        raw_acquire(drive),
+        RAW_ERR_OK);
+
+    if (!ok)
+        return false;
+
+    ok &= m341_check_session(drive);
+
+    //
+    // Obtain the reference block.
+    //
+    bool read_ok = m341_check_raw(
+        "Reference block READ",
+        raw_read(M341_OFFSET, RAW_BLOCK_SIZE),
+        RAW_ERR_OK);
+
+    ok &= read_ok;
+
+    if (!read_ok)
+        goto release;
+
+    memcpy(
+        m341_backup[drive],
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m341_original_crc[drive] =
+        crc32_compute(
+            m341_backup[drive],
+            RAW_BLOCK_SIZE);
+
+    //
+    // Reference decode using the previously
+    // verified pure metadata decoder.
+    //
+    disk_metadata_t expected;
+    disk_metadata_t actual;
+    disk_metadata_t saved;
+
+    memset(&expected, 0xA5, sizeof(expected));
+    memset(&actual, 0xA5, sizeof(actual));
+
+    memcpy(&saved, &actual, sizeof(saved));
+
+    disk_metadata_result_t expected_result =
+        disk_metadata_decode(
+            drive,
+            &m341_backup[drive][M341_META_POS],
+            &expected);
+
+    ok &= m341_check(
+        "Reference metadata status",
+        expected_result == DISK_METADATA_OK ||
+        expected_result == DISK_METADATA_EMPTY ||
+        expected_result == DISK_METADATA_INVALID);
+
+    //
+    // Force the metadata API to obtain
+    // the data from Flash again.
+    //
+    memset(raw_buffer, 0x5A, RAW_BLOCK_SIZE);
+
+    raw_test_stats_t before;
+    raw_test_get_stats(&before);
+
+    disk_metadata_error_t error = {
+        UINT32_MAX,
+        UINT32_MAX
+    };
+
+    disk_metadata_result_t result =
+        disk_metadata_read(
+            drive, &actual, &error);
+
+    m341_status[drive] = result;
+
+    ok &= m341_check_value(
+        "Metadata READ result",
+        result, expected_result);
+
+    ok &= m341_check_metadata_error(&error);
+
+    if (result == DISK_METADATA_OK &&
+        expected_result == DISK_METADATA_OK) {
+
+        ok &= m341_check_value(
+            "Metadata SIZE",
+            actual.size, expected.size);
+
+        ok &= m341_check(
+            "Metadata FILENAME",
+            memcmp(
+                actual.filename,
+                expected.filename,
+                sizeof(actual.filename)) == 0);
+
+        m341_metadata[drive] = actual;
+
+    } else if (result != DISK_METADATA_OK) {
+
+        ok &= m341_check(
+            "Metadata output retained",
+            memcmp(
+                &actual,
+                &saved,
+                sizeof(actual)) == 0);
+    }
+
+    ok &= m341_check(
+        "Full RAW buffer comparison",
+        memcmp(
+            raw_buffer,
+            m341_backup[drive],
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m341_check_stats_delta(
+        &before, 1u);
+
+    ok &= m341_check_session(drive);
+
+    //
+    // Repeat READ with optional error=NULL.
+    //
+    raw_test_get_stats(&before);
+
+    memset(&actual, 0xA5, sizeof(actual));
+
+    ok &= m341_check_value(
+        "Metadata READ error=NULL",
+        disk_metadata_read(
+            drive, &actual, NULL),
+        expected_result);
+
+    if (expected_result == DISK_METADATA_OK) {
+
+        ok &= m341_check_value(
+            "Repeated SIZE",
+            actual.size, expected.size);
+
+        ok &= m341_check(
+            "Repeated FILENAME",
+            memcmp(
+                actual.filename,
+                expected.filename,
+                sizeof(actual.filename)) == 0);
+
+    } else {
+
+        ok &= m341_check(
+            "Repeated output retained",
+            memcmp(
+                &actual,
+                &saved,
+                sizeof(actual)) == 0);
+    }
+
+    ok &= m341_check_stats_delta(
+        &before, 1u);
+
+    ok &= m341_check(
+        "Repeated RAW buffer comparison",
+        memcmp(
+            raw_buffer,
+            m341_backup[drive],
+            RAW_BLOCK_SIZE) == 0);
+
+    //
+    // Invalid metadata requests and
+    // destructive operation guards.
+    //
+    if (ok)
+        ok = m341_test_f(drive);
+
+    if (ok)
+        ok = m341_test_g(drive);
+
+release:
+
+    ok &= m341_check_raw(
+        "RELEASE",
+        raw_release(),
+        RAW_ERR_OK);
+
+    ok &= m341_check_no_session();
+
+    return ok;
+}
+
+static bool m341_test_h(void) {
+    bool ok = m341_check_no_session();
+
+    memset(
+        m341_floppy_buffer,
+        0x96,
+        sizeof(m341_floppy_buffer));
+
+    for (uint32_t drive = 0u;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        const uint32_t lbas[] = {
+            0u,
+            2046u
+        };
+
+        for (uint32_t i = 0u;
+             i < sizeof(lbas) / sizeof(lbas[0]);
+             ++i) {
+
+            bool issued = pt_issue_floppy_write(
+                (int)drive,
+                lbas[i],
+                m341_floppy_buffer);
+
+            ok &= m341_check(
+                "H: FLOPPY WRITE rejected",
+                !issued);
+
+            if (issued) {
+
+                //
+                // Unexpected acceptance.
+                // Wait for completion without
+                // releasing or resetting services.
+                //
+                while (!pt_floppy_is_done())
+                    tight_loop_contents();
+
+                (void)pt_floppy_error_code();
+
+                return false;
+            }
+
+            ok &= m341_check(
+                "H: FLOPPY issue ready",
+                pt_floppy_issue_ready());
+
+            ok &= m341_check(
+                "H: Owner NONE",
+                flash_owner_get() ==
+                    FLASH_OWNER_NONE);
+        }
+    }
+
+    bool retained = true;
+
+    for (uint32_t i = 0u;
+         i < sizeof(m341_floppy_buffer);
+         ++i) {
+
+        if (m341_floppy_buffer[i] != 0x96u) {
+            retained = false;
+            break;
+        }
+    }
+
+    ok &= m341_check(
+        "H: FLOPPY buffer retained",
+        retained);
+
+    return ok;
+}
+
+static bool m341_test_i(void) {
+    bool ok = true;
+
+    for (uint32_t drive = 0u;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        bool acquired = m341_check_raw(
+            "I: Final ACQUIRE",
+            raw_acquire(drive),
+            RAW_ERR_OK);
+
+        ok &= acquired;
+
+        if (!acquired)
+            return false;
+
+        bool read_ok = m341_check_raw(
+            "I: Final block READ",
+            raw_read(M341_OFFSET, RAW_BLOCK_SIZE),
+            RAW_ERR_OK);
+
+        ok &= read_ok;
+
+        if (read_ok) {
+
+            m341_final_crc[drive] =
+                crc32_compute(
+                    raw_buffer,
+                    RAW_BLOCK_SIZE);
+
+            ok &= m341_check(
+                "I: Original block retained",
+                memcmp(
+                    raw_buffer,
+                    m341_backup[drive],
+                    RAW_BLOCK_SIZE) == 0);
+
+            ok &= m341_check_value(
+                "I: Original CRC32 retained",
+                m341_final_crc[drive],
+                m341_original_crc[drive]);
+        }
+
+        ok &= m341_check_raw(
+            "I: Final RELEASE",
+            raw_release(),
+            RAW_ERR_OK);
+
+        ok &= m341_check_no_session();
+    }
+
+    return ok;
+}
+
+static void m341_poll(void) {
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static bool m341_all_idle(void) {
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle() &&
+           m341_flags_idle();
+}
+
+static uint8_t m341_memory_pattern(
+    uint32_t address)
+{
+    return (uint8_t)(
+        address ^
+        (address >> 8) ^
+        0x96u);
+}
+
+static void m341_prepare_memory(void) {
+    for (uint32_t i = 0u;
+         i < 65536u;
+         ++i) {
+
+        mem[i] =
+            m341_memory_pattern(i);
+    }
+}
+
+static bool m341_memory_retained(void) {
+    for (uint32_t i = 0u;
+         i < 65536u;
+         ++i) {
+
+        if (mem[i] !=
+            m341_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+static void m341_final_checks(void) {
+    const raw_test_stats_t *s =
+        &m341_final_stats;
+
+    m341_check_value(
+        "I: Total normal READ issues",
+        s->read_issue_count, 8u);
+
+    m341_check_value(
+        "I: Total tail READ issues",
+        s->tail_read_issue_count, 0u);
+
+    m341_check_value(
+        "I: Total ERASE state entries",
+        s->erase_enter_count, 0u);
+
+    m341_check_value(
+        "I: Total ERASE issues",
+        s->erase_issue_count, 0u);
+
+    m341_check_value(
+        "I: Total PROGRAM issues",
+        s->program_issue_count, 0u);
+
+    m341_check_value(
+        "I: Total Verify READ issues",
+        s->verify_read_issue_count, 0u);
+
+    m341_check_value(
+        "I: Total fault hits",
+        s->fault_hit_count, 0u);
+
+    m341_check_value(
+        "I: Final fault pending",
+        s->fault_pending, 0u);
+
+    m341_check(
+        "I: 64 KiB main memory retention",
+        m341_memory_retained());
+
+    m341_check(
+        "I: Final all idle",
+        m341_all_idle());
+}
+
+static const char *m341_status_name(
+    disk_metadata_result_t status)
+{
+    switch (status) {
+
+    case DISK_METADATA_OK:
+        return "VALID";
+
+    case DISK_METADATA_EMPTY:
+        return "EMPTY";
+
+    case DISK_METADATA_INVALID:
+        return "INVALID";
+
+    default:
+        return "ERROR";
+    }
+}
+
+static void m341_print_results(void) {
+    for (uint32_t i = 0u;
+         i < m341_checks;
+         ++i) {
+
+        const m341_log_t *p =
+            &m341_log[i];
+
+        printf(
+            "   %s: %s"
+            " (actual=%lu expected=%lu)\n",
+            p->label,
+            p->actual == p->expected ?
+                "PASS" : "FAIL",
+            (unsigned long)p->actual,
+            (unsigned long)p->expected);
+
+        tud_task();
+    }
+
+    printf("\nMetadata status:\n");
+
+    for (uint32_t drive = 0u;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        printf(
+            "Drive %c: %s\n",
+            (int)('A' + drive),
+            m341_status_name(
+                m341_status[drive]));
+
+        if (m341_status[drive] ==
+            DISK_METADATA_OK) {
+
+            printf(
+                "   SIZE=%lu\n"
+                "   FILENAME=%s\n",
+                (unsigned long)
+                    m341_metadata[drive].size,
+                m341_metadata[drive].filename);
+        }
+
+        printf("   Metadata bytes:");
+
+        for (uint32_t i = 0u;
+             i < DISK_METADATA_SIZE;
+             ++i) {
+
+            printf(
+                " %02X",
+                (unsigned int)
+                    m341_backup[drive]
+                        [M341_META_POS + i]);
+        }
+
+        printf(
+            "\n"
+            "   Original CRC32=%08lX\n"
+            "   Final CRC32=%08lX\n",
+            (unsigned long)
+                m341_original_crc[drive],
+            (unsigned long)
+                m341_final_crc[drive]);
+    }
+
+    const raw_test_stats_t *s =
+        &m341_final_stats;
+
+    printf(
+        "\nRAW statistics:\n"
+        "   Normal READ issues=%lu\n"
+        "   Tail READ issues=%lu\n"
+        "   ERASE state entries=%lu\n"
+        "   ERASE issues=%lu\n"
+        "   PROGRAM issues=%lu\n"
+        "   Verify READ issues=%lu\n"
+        "   Fault hits=%lu\n"
+        "   Fault pending=%lu\n",
+        (unsigned long)s->read_issue_count,
+        (unsigned long)s->tail_read_issue_count,
+        (unsigned long)s->erase_enter_count,
+        (unsigned long)s->erase_issue_count,
+        (unsigned long)s->program_issue_count,
+        (unsigned long)s->verify_read_issue_count,
+        (unsigned long)s->fault_hit_count,
+        (unsigned long)s->fault_pending);
+
+    printf(
+        "\nChecks=%lu errors=%lu\n"
+        "MODE 34 SUBTEST 1: %s\n",
+        (unsigned long)m341_checks,
+        (unsigned long)m341_errors,
+        m341_errors == 0u ?
+            "ALL PASS" : "FAIL");
+}
+
+static void m341_core1_entry(void) {
+    bool ok =
+        m341_test_ab() &&
+        m341_test_c() &&
+        m341_test_drive(0u) &&
+        m341_test_drive(1u) &&
+        m341_test_h() &&
+        m341_test_i();
+
+    raw_test_get_stats(
+        &m341_final_stats);
+
+    m341_check(
+        "Core1 test completion",
+        ok);
+
+    atomic_store_explicit(
+        &m341_done,
+        true,
+        memory_order_release);
+
+    while (true)
+        tight_loop_contents();
+}
+
+int z80_test_main(void) {
+    //
+    // Keep external Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-4-4:\n"
+        "Disk metadata Flash test\n"
+        "Test mode: 34\n"
+        "Subtest: 1\n"
+        "Non-destructive test\n");
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        flp_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    bool geometry_ok =
+        sector_size[0] == 128u &&
+        sector_size[1] == 128u &&
+        drive_size[0] == 2047u &&
+        drive_size[1] == 2047u;
+
+    printf(
+        "Floppy geometry: %s\n",
+        geometry_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok ||
+        !geometry_ok ||
+        !m341_all_idle()) {
+
+        printf(
+            "MODE 34: Initialization FAIL\n");
+
+        while (true) {
+
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m341_checks = 0u;
+    m341_errors = 0u;
+
+    //
+    // Mark untested drives as ERROR.
+    //
+    for (uint32_t drive = 0u;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        m341_status[drive] =
+            DISK_METADATA_ERR_READ;
+    }
+
+    m341_prepare_memory();
+
+    atomic_store_explicit(
+        &m341_done,
+        false,
+        memory_order_relaxed);
+
+    printf("Launching Core1 test...\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m341_core1_entry);
+
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+        &m341_done,
+        memory_order_acquire)) {
+
+        m341_poll();
+
+        if ((uint32_t)(
+                time_us_32() - start) >=
+            M341_TIMEOUT_US) {
+
+            timeout = true;
+            break;
+        }
+    }
+
+    if (timeout) {
+
+        printf(
+            "Overall test timeout: FAIL\n"
+            "Keeping services active...\n");
+
+        //
+        // Do not reset Core1.
+        // Do not clear shared flags.
+        // Do not force ownership release.
+        //
+        while (!atomic_load_explicit(
+            &m341_done,
+            memory_order_acquire)) {
+
+            m341_poll();
+        }
+
+        m341_check(
+            "Overall test timeout",
+            false);
+    }
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    m341_final_checks();
+
+    m341_print_results();
+
+    printf(
+        "Total elapsed=%lu us\n",
+        (unsigned long)elapsed);
+
+    while (true) {
+
+        tud_task();
+        tight_loop_contents();
+    }
+}
+
+#undef M341_TIMEOUT_US
+#undef M341_LOG_MAX
+#undef M341_OFFSET
+#undef M341_META_POS
+
+#endif // MODE 34 SUBTEST 1
+
 
 #endif // MODE >= 19
