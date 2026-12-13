@@ -42,7 +42,7 @@
 // 2: Non-destructive fault injection
 // 3: Destructive fault injection
 //
-#define RAW31_SUBTEST 1
+#define RAW31_SUBTEST 2
 
 //
 // MODE 34 subtest selection.
@@ -52,8 +52,14 @@
 // 3: FLOPPY boundary / metadata protection
 // 4: Metadata fault injection / restoration
 //
-#define RAW34_SUBTEST 1
+#define RAW34_SUBTEST 2
 
+// MODE 34 Subtext2 flash recover process
+#define M342_RECOVERY_ONLY 0
+
+
+#define M342_RECOVERY_BEFORE_CRC 0x53D9EEBBu
+#define M342_RECOVERY_TARGET_CRC 0x8DA151AFu
 //
 //
 //

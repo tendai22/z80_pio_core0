@@ -11099,10 +11099,10 @@ int z80_test_main(void) {
 #if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1
 
 #define M341_TIMEOUT_US 30000000u
-#define M341_LOG_MAX    512u
+#define M341_LOG_MAX 512u
 
-#define M341_OFFSET     0x0003F000u
-#define M341_META_POS   4064u
+#define M341_OFFSET 0x0003F000u
+#define M341_META_POS 4064u
 
 _Static_assert(NUM_DRIVE == 2u,
                "MODE34 requires two drives");
@@ -11138,14 +11138,11 @@ static atomic_bool m341_done;
 //
 // Test-only backup buffers.
 //
-_Alignas(4)
-static uint8_t m341_backup[NUM_DRIVE][RAW_BLOCK_SIZE];
+_Alignas(4) static uint8_t m341_backup[NUM_DRIVE][RAW_BLOCK_SIZE];
 
-_Alignas(4)
-static uint8_t m341_saved_buffer[RAW_BLOCK_SIZE];
+_Alignas(4) static uint8_t m341_saved_buffer[RAW_BLOCK_SIZE];
 
-_Alignas(4)
-static uint8_t m341_floppy_buffer[256];
+_Alignas(4) static uint8_t m341_floppy_buffer[256];
 
 static uint32_t m341_original_crc[NUM_DRIVE];
 static uint32_t m341_final_crc[NUM_DRIVE];
@@ -11162,8 +11159,7 @@ static raw_test_stats_t m341_final_stats;
 static bool m341_check_value(
     const char *label,
     uint32_t actual,
-    uint32_t expected)
-{
+    uint32_t expected) {
     bool pass = actual == expected;
 
     if (m341_checks >= M341_LOG_MAX) {
@@ -11186,8 +11182,7 @@ static bool m341_check_value(
 
 static bool m341_check(
     const char *label,
-    bool pass)
-{
+    bool pass) {
     return m341_check_value(
         label,
         pass ? 1u : 0u,
@@ -11203,8 +11198,7 @@ static bool m341_flags_idle(void) {
 static bool m341_check_raw(
     const char *label,
     uint32_t actual,
-    uint32_t expected)
-{
+    uint32_t expected) {
     bool ok = m341_check_value(
         label, actual, expected);
 
@@ -11220,8 +11214,7 @@ static bool m341_check_raw(
 }
 
 static bool m341_check_metadata_error(
-    const disk_metadata_error_t *error)
-{
+    const disk_metadata_error_t *error) {
     bool ok = m341_check_value(
         "Metadata raw_error",
         error->raw_error, 0u);
@@ -11279,8 +11272,7 @@ static bool m341_check_no_session(void) {
 
 static bool m341_check_stats_delta(
     const raw_test_stats_t *before,
-    uint32_t expected_reads)
-{
+    uint32_t expected_reads) {
     raw_test_stats_t after;
 
     raw_test_get_stats(&after);
@@ -11386,8 +11378,7 @@ static bool m341_test_ab(void) {
 
         disk_metadata_error_t error = {
             UINT32_MAX,
-            UINT32_MAX
-        };
+            UINT32_MAX};
 
         ok &= m341_check_value(
             "B: READ without session",
@@ -11467,12 +11458,11 @@ static bool m341_test_c(void) {
 
     const uint32_t invalid_drives[] = {
         NUM_DRIVE,
-        UINT32_MAX
-    };
+        UINT32_MAX};
 
     for (uint32_t i = 0u;
          i < sizeof(invalid_drives) /
-             sizeof(invalid_drives[0]);
+                 sizeof(invalid_drives[0]);
          ++i) {
 
         uint32_t drive = invalid_drives[i];
@@ -11710,9 +11700,7 @@ static bool m341_test_g(uint32_t drive) {
 
 static bool m341_test_drive(uint32_t drive) {
     bool ok = m341_check_raw(
-        drive == 0u ?
-            "D: ACQUIRE Drive A" :
-            "E: ACQUIRE Drive B",
+        drive == 0u ? "D: ACQUIRE Drive A" : "E: ACQUIRE Drive B",
         raw_acquire(drive),
         RAW_ERR_OK);
 
@@ -11766,8 +11754,8 @@ static bool m341_test_drive(uint32_t drive) {
     ok &= m341_check(
         "Reference metadata status",
         expected_result == DISK_METADATA_OK ||
-        expected_result == DISK_METADATA_EMPTY ||
-        expected_result == DISK_METADATA_INVALID);
+            expected_result == DISK_METADATA_EMPTY ||
+            expected_result == DISK_METADATA_INVALID);
 
     //
     // Force the metadata API to obtain
@@ -11780,8 +11768,7 @@ static bool m341_test_drive(uint32_t drive) {
 
     disk_metadata_error_t error = {
         UINT32_MAX,
-        UINT32_MAX
-    };
+        UINT32_MAX};
 
     disk_metadata_result_t result =
         disk_metadata_read(
@@ -11915,8 +11902,7 @@ static bool m341_test_h(void) {
 
         const uint32_t lbas[] = {
             0u,
-            2046u
-        };
+            2046u};
 
         for (uint32_t i = 0u;
              i < sizeof(lbas) / sizeof(lbas[0]);
@@ -12057,12 +12043,10 @@ static bool m341_all_idle(void) {
 }
 
 static uint8_t m341_memory_pattern(
-    uint32_t address)
-{
-    return (uint8_t)(
-        address ^
-        (address >> 8) ^
-        0x96u);
+    uint32_t address) {
+    return (uint8_t)(address ^
+                     (address >> 8) ^
+                     0x96u);
 }
 
 static void m341_prepare_memory(void) {
@@ -12134,8 +12118,7 @@ static void m341_final_checks(void) {
 }
 
 static const char *m341_status_name(
-    disk_metadata_result_t status)
-{
+    disk_metadata_result_t status) {
     switch (status) {
 
     case DISK_METADATA_OK:
@@ -12164,8 +12147,7 @@ static void m341_print_results(void) {
             "   %s: %s"
             " (actual=%lu expected=%lu)\n",
             p->label,
-            p->actual == p->expected ?
-                "PASS" : "FAIL",
+            p->actual == p->expected ? "PASS" : "FAIL",
             (unsigned long)p->actual,
             (unsigned long)p->expected);
 
@@ -12191,7 +12173,8 @@ static void m341_print_results(void) {
                 "   SIZE=%lu\n"
                 "   FILENAME=%s\n",
                 (unsigned long)
-                    m341_metadata[drive].size,
+                    m341_metadata[drive]
+                        .size,
                 m341_metadata[drive].filename);
         }
 
@@ -12205,7 +12188,7 @@ static void m341_print_results(void) {
                 " %02X",
                 (unsigned int)
                     m341_backup[drive]
-                        [M341_META_POS + i]);
+                               [M341_META_POS + i]);
         }
 
         printf(
@@ -12245,8 +12228,7 @@ static void m341_print_results(void) {
         "MODE 34 SUBTEST 1: %s\n",
         (unsigned long)m341_checks,
         (unsigned long)m341_errors,
-        m341_errors == 0u ?
-            "ALL PASS" : "FAIL");
+        m341_errors == 0u ? "ALL PASS" : "FAIL");
 }
 
 static void m341_core1_entry(void) {
@@ -12380,8 +12362,7 @@ int z80_test_main(void) {
 
         m341_poll();
 
-        if ((uint32_t)(
-                time_us_32() - start) >=
+        if ((uint32_t)(time_us_32() - start) >=
             M341_TIMEOUT_US) {
 
             timeout = true;
@@ -12436,6 +12417,1643 @@ int z80_test_main(void) {
 #undef M341_META_POS
 
 #endif // MODE 34 SUBTEST 1
+//
+// MODE 34 SUBTEST 2:
+// Metadata WRITE / INVALIDATE / write skip.
+//
+#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 2
 
+#define M342_DRIVE 1u
+#define M342_OFFSET 0x0003F000u
+#define M342_ADDRESS 0x003FF000u
+#define M342_META_POS 4064u
+#define M342_PAGE_COUNT 16u
+
+#define M342_TIMEOUT_US 30000000u
+#define M342_LOG_MAX 1024u
+
+_Static_assert(NUM_DRIVE == 2u,
+               "MODE34 requires two drives");
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "MODE34 requires 4 MiB Flash");
+
+_Static_assert(DRIVE_A_SIZE == 0x00040000u,
+               "MODE34 requires 256 KiB Drive A");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "MODE34 requires 256 KiB Drive B");
+
+_Static_assert(RAW_BLOCK_SIZE == 4096u,
+               "MODE34 requires 4 KiB blocks");
+
+_Static_assert(DISK_METADATA_SIZE == 32u,
+               "MODE34 requires 32-byte metadata");
+
+_Static_assert(
+    M342_META_POS ==
+        RAW_BLOCK_SIZE - DISK_METADATA_SIZE,
+    "Invalid metadata position");
+
+_Static_assert(
+    M342_OFFSET ==
+        DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+    "Invalid test offset");
+
+_Static_assert(
+    M342_ADDRESS ==
+        FLASH_SIZE - DRIVE_B_SIZE + M342_OFFSET,
+    "Invalid physical test address");
+
+typedef struct {
+    const char *label;
+    uint32_t actual;
+    uint32_t expected;
+} m342_log_t;
+
+static m342_log_t m342_log[M342_LOG_MAX];
+
+static uint32_t m342_checks;
+static uint32_t m342_errors;
+
+static atomic_bool m342_done;
+
+static uint32_t m342_log_count;
+static uint32_t m342_log_dropped;
+
+//
+// Original block must remain unchanged
+// until restoration has been confirmed.
+//
+_Alignas(4) static uint8_t m342_backup[RAW_BLOCK_SIZE];
+
+_Alignas(4) static uint8_t m342_expected[RAW_BLOCK_SIZE];
+
+static uint32_t m342_original_crc;
+static uint32_t m342_restored_crc;
+
+static bool m342_backup_valid;
+static bool m342_restore_required;
+static bool m342_restore_confirmed;
+
+static raw_test_stats_t m342_final_stats;
+
+static uint32_t m342_write_elapsed;
+static uint32_t m342_skip_elapsed;
+
+static uint32_t m342_invalidate_elapsed;
+static uint32_t m342_invalidate_skip_elapsed;
+
+static bool m342_check_value(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected) {
+    bool pass = actual == expected;
+
+    //
+    // Test judgment is independent
+    // of log storage availability.
+    //
+    ++m342_checks;
+
+    if (!pass)
+        ++m342_errors;
+
+    //
+    // Store the log if space is available.
+    //
+    if (m342_log_count < M342_LOG_MAX) {
+
+        m342_log_t *p =
+            &m342_log[m342_log_count++];
+
+        p->label = label;
+        p->actual = actual;
+        p->expected = expected;
+
+    } else {
+
+        ++m342_log_dropped;
+    }
+
+    return pass;
+}
+
+static bool m342_check(
+    const char *label,
+    bool pass) {
+    return m342_check_value(
+        label, pass ? 1u : 0u, 1u);
+}
+
+static bool m342_flags_idle(void) {
+    return raw_flag_load(&raw_shared.trigger) == 0u &&
+           raw_flag_load(&raw_shared.ack) == 0u &&
+           raw_flag_load(&raw_shared.result) == 0u;
+}
+
+static bool m342_check_raw(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected) {
+    bool ok = m342_check_value(
+        label, actual, expected);
+
+    ok &= m342_check_value(
+        "RAW detail",
+        raw_get_detail(), 0u);
+
+    ok &= m342_check(
+        "RAW handshake idle",
+        m342_flags_idle());
+
+    return ok;
+}
+
+static bool m342_check_session(void) {
+    bool ok = m342_check(
+        "Drive B session retained",
+        raw_session_matches(M342_DRIVE));
+
+    ok &= m342_check(
+        "Drive A session absent",
+        !raw_session_matches(0u));
+
+    ok &= m342_check(
+        "RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    ok &= m342_check(
+        "RAW handshake idle",
+        m342_flags_idle());
+
+    return ok;
+}
+
+static bool m342_check_metadata_error(
+    const disk_metadata_error_t *error) {
+    bool ok = m342_check_value(
+        "Metadata raw_error",
+        error->raw_error, 0u);
+
+    ok &= m342_check_value(
+        "Metadata raw_detail",
+        error->raw_detail, 0u);
+
+    return ok;
+}
+
+static bool m342_check_stats_delta(
+    const raw_test_stats_t *before,
+    uint32_t reads,
+    uint32_t writes) {
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&after);
+
+    bool ok = m342_check_value(
+        "Normal READ issue delta",
+        after.read_issue_count -
+            before->read_issue_count,
+        reads);
+
+    ok &= m342_check_value(
+        "Tail READ issue delta",
+        after.tail_read_issue_count -
+            before->tail_read_issue_count,
+        0u);
+
+    ok &= m342_check_value(
+        "ERASE state entry delta",
+        after.erase_enter_count -
+            before->erase_enter_count,
+        writes);
+
+    ok &= m342_check_value(
+        "ERASE issue delta",
+        after.erase_issue_count -
+            before->erase_issue_count,
+        writes);
+
+    ok &= m342_check_value(
+        "PROGRAM issue delta",
+        after.program_issue_count -
+            before->program_issue_count,
+        writes * M342_PAGE_COUNT);
+
+    ok &= m342_check_value(
+        "Verify READ issue delta",
+        after.verify_read_issue_count -
+            before->verify_read_issue_count,
+        writes);
+
+    ok &= m342_check_value(
+        "Fault pending",
+        after.fault_pending, 0u);
+
+    ok &= m342_check_value(
+        "Fault hits",
+        after.fault_hit_count, 0u);
+
+    return ok;
+}
+
+static const char m342_record_c[] =
+    "FD1:256256,test.dsk,0290";
+
+static const char m342_record_e[] =
+    "FD1:262016,test.dsk,DD33";
+
+static const char m342_record_f[] =
+    "FD1:262016,other.dsk,2E48";
+
+static const char m342_record_g_noncanonical[] =
+    "FD1:000128,test.dsk,5330";
+
+static const char m342_record_g_canonical[] =
+    "FD1:128,test.dsk,AF24";
+
+static const char m342_record_j[] =
+    "FD1:262016,,E540";
+
+static disk_metadata_t m342_make_metadata(
+    uint32_t size,
+    const char *filename) {
+    disk_metadata_t metadata;
+
+    memset(&metadata, 0, sizeof(metadata));
+
+    metadata.size = size;
+
+    size_t length = strlen(filename);
+
+    if (length > DISK_METADATA_FILENAME_MAX)
+        panic("MODE34 test filename too long");
+
+    memcpy(
+        metadata.filename,
+        filename,
+        length + 1u);
+
+    return metadata;
+}
+
+//
+// Build an independent expected record.
+//
+// record == NULL means EMPTY.
+//
+static void m342_make_record(
+    uint8_t buffer[DISK_METADATA_SIZE],
+    const char *record) {
+    memset(
+        buffer,
+        0xFF,
+        DISK_METADATA_SIZE);
+
+    if (record == NULL)
+        return;
+
+    size_t length = strlen(record) + 1u;
+
+    if (length > DISK_METADATA_SIZE)
+        panic("MODE34 test record too long");
+
+    memcpy(buffer, record, length);
+}
+
+static void m342_prepare_expected(
+    const char *record) {
+    memcpy(
+        m342_expected,
+        m342_backup,
+        RAW_BLOCK_SIZE);
+
+    m342_make_record(
+        &m342_expected[M342_META_POS],
+        record);
+}
+
+static bool m342_check_block(void) {
+    bool ok = m342_check(
+        "Non-metadata 4064 B retained",
+        memcmp(
+            raw_buffer,
+            m342_backup,
+            M342_META_POS) == 0);
+
+    ok &= m342_check(
+        "Metadata 32 B comparison",
+        memcmp(
+            &raw_buffer[M342_META_POS],
+            &m342_expected[M342_META_POS],
+            DISK_METADATA_SIZE) == 0);
+
+    ok &= m342_check(
+        "Full 4096 B comparison",
+        memcmp(
+            raw_buffer,
+            m342_expected,
+            RAW_BLOCK_SIZE) == 0);
+
+    return ok;
+}
+
+static bool m342_independent_read(void) {
+    raw_test_stats_t before;
+
+    raw_test_get_stats(&before);
+
+    //
+    // Destroy the previous RAM image so that
+    // stale data cannot satisfy the comparison.
+    //
+    memset(raw_buffer, 0x5A, RAW_BLOCK_SIZE);
+
+    bool ok = m342_check_raw(
+        "Independent block READ",
+        raw_read(M342_OFFSET, RAW_BLOCK_SIZE),
+        RAW_ERR_OK);
+
+    ok &= m342_check_stats_delta(
+        &before, 1u, 0u);
+
+    if (!ok)
+        return false;
+
+    ok &= m342_check_block();
+
+    ok &= m342_check_value(
+        "Independent CRC32 comparison",
+        crc32_compute(raw_buffer, RAW_BLOCK_SIZE),
+        crc32_compute(
+            m342_expected, RAW_BLOCK_SIZE));
+
+    ok &= m342_check_session();
+
+    return ok;
+}
+
+static bool m342_read_metadata(
+    disk_metadata_result_t expected_result,
+    const disk_metadata_t *expected) {
+    disk_metadata_t actual;
+    disk_metadata_t saved;
+
+    memset(&actual, 0xA5, sizeof(actual));
+    memcpy(&saved, &actual, sizeof(saved));
+
+    disk_metadata_error_t error = {
+        UINT32_MAX,
+        UINT32_MAX};
+
+    raw_test_stats_t before;
+
+    raw_test_get_stats(&before);
+
+    memset(raw_buffer, 0x96, RAW_BLOCK_SIZE);
+
+    disk_metadata_result_t result =
+        disk_metadata_read(
+            M342_DRIVE,
+            &actual,
+            &error);
+
+    bool ok = m342_check_value(
+        "Metadata READ status",
+        result,
+        expected_result);
+
+    ok &= m342_check_metadata_error(&error);
+
+    ok &= m342_check_stats_delta(
+        &before, 1u, 0u);
+
+    if (expected_result == DISK_METADATA_OK &&
+        result == DISK_METADATA_OK) {
+
+        ok &= m342_check_value(
+            "Metadata SIZE",
+            actual.size,
+            expected->size);
+
+        ok &= m342_check(
+            "Metadata FILENAME",
+            memcmp(
+                actual.filename,
+                expected->filename,
+                sizeof(actual.filename)) == 0);
+
+    } else if (result != DISK_METADATA_OK) {
+
+        ok &= m342_check(
+            "Metadata output retained",
+            memcmp(
+                &actual,
+                &saved,
+                sizeof(actual)) == 0);
+    }
+
+    ok &= m342_check_block();
+
+    ok &= m342_check_session();
+
+    return ok;
+}
+
+static bool m342_metadata_write_test(
+    const char *label,
+    const disk_metadata_t *metadata,
+    const char *expected_record,
+    bool expect_write,
+    uint32_t *elapsed) {
+    disk_metadata_t saved;
+
+    memcpy(&saved, metadata, sizeof(saved));
+
+    m342_prepare_expected(expected_record);
+
+    disk_metadata_error_t error = {
+        UINT32_MAX,
+        UINT32_MAX};
+
+    raw_test_stats_t before;
+
+    raw_test_get_stats(&before);
+
+    //
+    // Mark restoration as required BEFORE
+    // issuing a potentially destructive API.
+    //
+    m342_restore_required = true;
+
+    uint32_t start = time_us_32();
+
+    disk_metadata_result_t result =
+        disk_metadata_write(
+            M342_DRIVE,
+            metadata,
+            &error);
+
+    uint32_t duration =
+        (uint32_t)(time_us_32() - start);
+
+    if (elapsed != NULL)
+        *elapsed = duration;
+
+    bool ok = m342_check_value(
+        label,
+        result,
+        DISK_METADATA_OK);
+
+    ok &= m342_check_metadata_error(&error);
+
+    ok &= m342_check_stats_delta(
+        &before,
+        1u,
+        expect_write ? 1u : 0u);
+
+    ok &= m342_check(
+        "Metadata input retained",
+        memcmp(
+            metadata,
+            &saved,
+            sizeof(saved)) == 0);
+
+    ok &= m342_check_session();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_check_block();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_independent_read();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_read_metadata(
+        DISK_METADATA_OK,
+        metadata);
+
+    return ok;
+}
+
+static bool m342_invalidate_test(
+    const char *label,
+    bool expect_write,
+    uint32_t *elapsed) {
+    m342_prepare_expected(NULL);
+
+    disk_metadata_error_t error = {
+        UINT32_MAX,
+        UINT32_MAX};
+
+    raw_test_stats_t before;
+
+    raw_test_get_stats(&before);
+
+    m342_restore_required = true;
+
+    uint32_t start = time_us_32();
+
+    disk_metadata_result_t result =
+        disk_metadata_invalidate(
+            M342_DRIVE,
+            &error);
+
+    uint32_t duration =
+        (uint32_t)(time_us_32() - start);
+
+    if (elapsed != NULL)
+        *elapsed = duration;
+
+    bool ok = m342_check_value(
+        label,
+        result,
+        DISK_METADATA_OK);
+
+    ok &= m342_check_metadata_error(&error);
+
+    ok &= m342_check_stats_delta(
+        &before,
+        1u,
+        expect_write ? 1u : 0u);
+
+    ok &= m342_check_session();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_check_block();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_independent_read();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_read_metadata(
+        DISK_METADATA_EMPTY,
+        NULL);
+
+    return ok;
+}
+
+static bool m342_test_a(void) {
+    bool ok = m342_check_raw(
+        "A: ACQUIRE Drive B",
+        raw_acquire(M342_DRIVE),
+        RAW_ERR_OK);
+
+    if (!ok)
+        return false;
+
+    ok &= m342_check_session();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_check_raw(
+        "A: Original block READ",
+        raw_read(M342_OFFSET, RAW_BLOCK_SIZE),
+        RAW_ERR_OK);
+
+    if (!ok)
+        return false;
+
+    memcpy(
+        m342_backup,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m342_original_crc =
+        crc32_compute(
+            m342_backup,
+            RAW_BLOCK_SIZE);
+
+    memcpy(
+        m342_expected,
+        m342_backup,
+        RAW_BLOCK_SIZE);
+
+    //
+    // Verify the backup using a second
+    // independent Flash READ.
+    //
+    ok &= m342_independent_read();
+
+    if (!ok)
+        return false;
+
+    m342_backup_valid = true;
+
+    ok &= m342_check(
+        "A: Backup valid",
+        m342_backup_valid);
+
+    return ok;
+}
+
+static bool m342_test_b(void) {
+    raw_test_stats_t before;
+
+    raw_test_get_stats(&before);
+
+    bool ok = m342_check_raw(
+        "B: First block WRITE rejected",
+        raw_write(0u, RAW_BLOCK_SIZE),
+        RAW_ERR_RANGE);
+
+    ok &= m342_check_block();
+
+    ok &= m342_check_stats_delta(
+        &before, 0u, 0u);
+
+    ok &= m342_check_session();
+
+    return ok;
+}
+
+//
+// Install a test record directly using RAW.
+//
+// Used for INVALID and noncanonical records
+// that cannot be generated by normal WRITE.
+//
+static bool m342_install_record(
+    const char *label,
+    const uint8_t record[DISK_METADATA_SIZE]) {
+    memcpy(
+        m342_expected,
+        m342_backup,
+        RAW_BLOCK_SIZE);
+
+    memcpy(
+        &m342_expected[M342_META_POS],
+        record,
+        DISK_METADATA_SIZE);
+
+    memcpy(
+        raw_buffer,
+        m342_expected,
+        RAW_BLOCK_SIZE);
+
+    raw_test_stats_t before;
+
+    raw_test_get_stats(&before);
+
+    m342_restore_required = true;
+
+    bool ok = m342_check_raw(
+        label,
+        raw_write(M342_OFFSET, RAW_BLOCK_SIZE),
+        RAW_ERR_OK);
+
+    ok &= m342_check_stats_delta(
+        &before, 0u, 1u);
+
+    ok &= m342_check_session();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_check_block();
+
+    if (!ok)
+        return false;
+
+    return m342_independent_read();
+}
+
+static bool m342_test_c(void) {
+    uint8_t invalid[DISK_METADATA_SIZE];
+
+    memset(invalid, 0xEF, sizeof(invalid));
+
+    //
+    // Establish a deterministic INVALID state.
+    //
+    if (memcmp(
+            &m342_backup[M342_META_POS],
+            invalid,
+            DISK_METADATA_SIZE) != 0) {
+
+        if (!m342_install_record(
+                "C: Install INVALID record",
+                invalid))
+            return false;
+    }
+
+    if (!m342_read_metadata(
+            DISK_METADATA_INVALID,
+            NULL))
+        return false;
+
+    disk_metadata_t metadata =
+        m342_make_metadata(
+            256256u, "test.dsk");
+
+    return m342_metadata_write_test(
+        "C: INVALID to VALID",
+        &metadata,
+        m342_record_c,
+        true,
+        &m342_write_elapsed);
+}
+
+static bool m342_test_d(void) {
+    disk_metadata_t metadata =
+        m342_make_metadata(
+            256256u, "test.dsk");
+
+    return m342_metadata_write_test(
+        "D: Identical WRITE skipped",
+        &metadata,
+        m342_record_c,
+        false,
+        &m342_skip_elapsed);
+}
+
+static bool m342_test_e(void) {
+    disk_metadata_t metadata =
+        m342_make_metadata(
+            262016u, "test.dsk");
+
+    return m342_metadata_write_test(
+        "E: Change SIZE",
+        &metadata,
+        m342_record_e,
+        true,
+        NULL);
+}
+
+static bool m342_test_f(void) {
+    disk_metadata_t metadata =
+        m342_make_metadata(
+            262016u, "other.dsk");
+
+    return m342_metadata_write_test(
+        "F: Change FILENAME",
+        &metadata,
+        m342_record_f,
+        true,
+        NULL);
+}
+
+static bool m342_test_g(void) {
+    uint8_t record[DISK_METADATA_SIZE];
+
+    m342_make_record(
+        record,
+        m342_record_g_noncanonical);
+
+    if (!m342_install_record(
+            "G: Install noncanonical record",
+            record))
+        return false;
+
+    disk_metadata_t metadata =
+        m342_make_metadata(
+            128u, "test.dsk");
+
+    //
+    // The noncanonical record must decode
+    // successfully to the same logical metadata.
+    //
+    if (!m342_read_metadata(
+            DISK_METADATA_OK,
+            &metadata))
+        return false;
+
+    //
+    // Logical values are identical,
+    // but serialized bytes are different.
+    //
+    return m342_metadata_write_test(
+        "G: Canonicalization WRITE",
+        &metadata,
+        m342_record_g_canonical,
+        true,
+        NULL);
+}
+
+static bool m342_test_h(void) {
+    return m342_invalidate_test(
+        "H: VALID to EMPTY",
+        true,
+        &m342_invalidate_elapsed);
+}
+
+static bool m342_test_i(void) {
+    return m342_invalidate_test(
+        "I: EMPTY invalidate skipped",
+        false,
+        &m342_invalidate_skip_elapsed);
+}
+
+static bool m342_test_j(void) {
+    disk_metadata_t metadata =
+        m342_make_metadata(
+            262016u, "");
+
+    return m342_metadata_write_test(
+        "J: EMPTY to VALID",
+        &metadata,
+        m342_record_j,
+        true,
+        NULL);
+}
+
+static bool m342_restore(void) {
+    if (!m342_restore_required)
+        return true;
+
+    bool ok = m342_check(
+        "K: Backup available",
+        m342_backup_valid);
+
+    ok &= m342_check_session();
+
+    ok &= m342_check_value(
+        "K: Backup CRC32 retained",
+        crc32_compute(
+            m342_backup,
+            RAW_BLOCK_SIZE),
+        m342_original_crc);
+
+    if (!ok)
+        return false;
+
+    memcpy(
+        m342_expected,
+        m342_backup,
+        RAW_BLOCK_SIZE);
+
+    memcpy(
+        raw_buffer,
+        m342_backup,
+        RAW_BLOCK_SIZE);
+
+    raw_test_stats_t before;
+
+    raw_test_get_stats(&before);
+
+    ok &= m342_check_raw(
+        "K: Restore original block",
+        raw_write(M342_OFFSET, RAW_BLOCK_SIZE),
+        RAW_ERR_OK);
+
+    ok &= m342_check_stats_delta(
+        &before, 0u, 1u);
+
+    if (!ok)
+        return false;
+
+    ok &= m342_check_block();
+
+    if (!ok)
+        return false;
+
+    ok &= m342_independent_read();
+
+    if (!ok)
+        return false;
+
+    m342_restored_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    ok &= m342_check(
+        "K: Original 4096 B restored",
+        memcmp(
+            raw_buffer,
+            m342_backup,
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m342_check_value(
+        "K: Original CRC32 restored",
+        m342_restored_crc,
+        m342_original_crc);
+
+    if (ok) {
+
+        m342_restore_confirmed = true;
+        m342_restore_required = false;
+    }
+
+    return ok;
+}
+
+#if M342_RECOVERY_ONLY
+
+//
+// Check the exact expected block pattern.
+//
+// restored == false:
+//   3840 bytes FF + 224 bytes EF + 32 bytes FF
+//
+// restored == true:
+//   3840 bytes FF + 256 bytes EF
+//
+static bool m342_recovery_pattern(
+    const uint8_t *buffer,
+    bool restored)
+{
+    for (uint32_t i = 0u;
+         i < RAW_BLOCK_SIZE;
+         ++i) {
+
+        uint8_t expected;
+
+        if (i < 3840u) {
+            expected = 0xFFu;
+        } else if (i < M342_META_POS) {
+            expected = 0xEFu;
+        } else {
+            expected = restored ?
+                0xEFu : 0xFFu;
+        }
+
+        if (buffer[i] != expected)
+            return false;
+    }
+
+    return true;
+}
+
+static bool m342_recovery(void) {
+    //
+    // R1: Acquire Drive B only.
+    //
+    bool ok = m342_check_raw(
+        "R1: ACQUIRE Drive B",
+        raw_acquire(M342_DRIVE),
+        RAW_ERR_OK);
+
+    if (!ok)
+        return false;
+
+    if (!m342_check_session())
+        return false;
+
+    //
+    // R2: Read the current physical block.
+    //
+    raw_test_stats_t before;
+
+    raw_test_get_stats(&before);
+
+    ok = m342_check_raw(
+        "R2: Current block READ",
+        raw_read(M342_OFFSET, RAW_BLOCK_SIZE),
+        RAW_ERR_OK);
+
+    ok &= m342_check_stats_delta(
+        &before, 1u, 0u);
+
+    if (!ok)
+        return false;
+
+    uint32_t current_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    //
+    // Preserve the current Flash contents.
+    //
+    memcpy(
+        m342_backup,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m342_backup_valid = true;
+
+    //
+    // R3: Check whether restoration is
+    // already complete.
+    //
+    if (current_crc ==
+            M342_RECOVERY_TARGET_CRC &&
+        m342_recovery_pattern(
+            raw_buffer, true)) {
+
+        m342_original_crc =
+            M342_RECOVERY_TARGET_CRC;
+
+        m342_restored_crc =
+            current_crc;
+
+        m342_restore_required = false;
+        m342_restore_confirmed = true;
+
+        return m342_check(
+            "R3: Already restored",
+            true);
+    }
+
+    //
+    // R4: Validate the current block.
+    // Never WRITE unexpected contents.
+    //
+    ok = m342_check_value(
+        "R4: Current block CRC32",
+        current_crc,
+        M342_RECOVERY_BEFORE_CRC);
+
+    ok &= m342_check(
+        "R4: Current 4096 B pattern",
+        m342_recovery_pattern(
+            raw_buffer, false));
+
+    if (!ok)
+        return false;
+
+    //
+    // R5: Construct the recovery image.
+    //
+    memcpy(
+        m342_expected,
+        m342_backup,
+        RAW_BLOCK_SIZE);
+
+    memset(
+        &m342_expected[M342_META_POS],
+        0xEF,
+        DISK_METADATA_SIZE);
+
+    m342_original_crc =
+        M342_RECOVERY_TARGET_CRC;
+
+    ok = m342_check_value(
+        "R5: Recovery image CRC32",
+        crc32_compute(
+            m342_expected,
+            RAW_BLOCK_SIZE),
+        M342_RECOVERY_TARGET_CRC);
+
+    ok &= m342_check(
+        "R5: Recovery image pattern",
+        m342_recovery_pattern(
+            m342_expected, true));
+
+    ok &= m342_check(
+        "R5: Non-metadata 4064 B retained",
+        memcmp(
+            m342_expected,
+            m342_backup,
+            M342_META_POS) == 0);
+
+    ok &= m342_check_session();
+
+    if (!ok)
+        return false;
+
+    //
+    // R6: Restore the entire 4 KiB block.
+    //
+    memcpy(
+        raw_buffer,
+        m342_expected,
+        RAW_BLOCK_SIZE);
+
+    raw_test_get_stats(&before);
+
+    m342_restore_required = true;
+
+    ok = m342_check_raw(
+        "R6: Recovery WRITE",
+        raw_write(
+            M342_OFFSET,
+            RAW_BLOCK_SIZE),
+        RAW_ERR_OK);
+
+    ok &= m342_check_stats_delta(
+        &before, 0u, 1u);
+
+    if (!ok)
+        return false;
+
+    ok &= m342_check(
+        "R6: RAW verify buffer comparison",
+        memcmp(
+            raw_buffer,
+            m342_expected,
+            RAW_BLOCK_SIZE) == 0);
+
+    if (!ok)
+        return false;
+
+    //
+    // R7: Independent Flash READ.
+    //
+    if (!m342_independent_read())
+        return false;
+
+    //
+    // R8: Final recovery verification.
+    //
+    m342_restored_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    ok = m342_check_value(
+        "R8: Restored CRC32",
+        m342_restored_crc,
+        M342_RECOVERY_TARGET_CRC);
+
+    ok &= m342_check(
+        "R8: Restored 4096 B pattern",
+        m342_recovery_pattern(
+            raw_buffer, true));
+
+    ok &= m342_check(
+        "R8: Non-metadata 4064 B retained",
+        memcmp(
+            raw_buffer,
+            m342_backup,
+            M342_META_POS) == 0);
+
+    if (ok) {
+
+        m342_restore_required = false;
+        m342_restore_confirmed = true;
+    }
+
+    return ok;
+}
+
+#endif // M342_RECOVERY_ONLY
+
+static void m342_core1_entry(void) {
+
+#if M342_RECOVERY_ONLY
+
+    bool ok = m342_recovery();
+
+#else
+
+    bool ok =
+        m342_test_a() &&
+        //m342_test_b() &&
+        m342_test_c() &&
+        m342_test_d() &&
+        m342_test_e() &&
+        m342_test_f() &&
+        m342_test_g() &&
+        m342_test_h() &&
+        m342_test_i() &&
+        m342_test_j();
+
+    //
+    // Restoration must be attempted even
+    // when a previous test has failed.
+    //
+    bool restored = m342_restore();
+
+    ok &= restored;
+
+#endif
+
+    //
+    // Never force RELEASE after a failed
+    // restoration.
+    //
+    if (!m342_restore_required &&
+        raw_session_matches(M342_DRIVE)) {
+
+        ok &= m342_check_raw(
+            "K: RAW RELEASE",
+            raw_release(),
+            RAW_ERR_OK);
+    }
+
+    ok &= m342_check(
+        "K: Session released",
+        !raw_session_matches(M342_DRIVE));
+
+    ok &= m342_check(
+        "K: Owner NONE",
+        flash_owner_get() ==
+            FLASH_OWNER_NONE);
+
+    raw_test_get_stats(
+        &m342_final_stats);
+
+    m342_check(
+        "Core1 test completion",
+        ok);
+
+    atomic_store_explicit(
+        &m342_done,
+        true,
+        memory_order_release);
+
+    while (true)
+        tight_loop_contents();
+}
+
+static void m342_poll(void) {
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static bool m342_all_idle(void) {
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle() &&
+           m342_flags_idle();
+}
+
+static uint8_t m342_memory_pattern(
+    uint32_t address) {
+    return (uint8_t)(address ^
+                     (address >> 8) ^
+                     0x96u);
+}
+
+static void m342_prepare_memory(void) {
+    for (uint32_t i = 0u;
+         i < 65536u;
+         ++i) {
+
+        mem[i] =
+            m342_memory_pattern(i);
+    }
+}
+
+static bool m342_memory_retained(void) {
+    for (uint32_t i = 0u;
+         i < 65536u;
+         ++i) {
+
+        if (mem[i] !=
+            m342_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+static void m342_final_checks(void) {
+    const raw_test_stats_t *s =
+        &m342_final_stats;
+
+    m342_check(
+        "K: Backup valid",
+        m342_backup_valid);
+
+    m342_check(
+        "K: Restoration confirmed",
+        m342_restore_confirmed);
+
+    m342_check(
+        "K: Restoration not pending",
+        !m342_restore_required);
+
+    m342_check_value(
+        "K: Total tail READ issues",
+        s->tail_read_issue_count, 0u);
+
+    m342_check_value(
+        "K: ERASE entry / issue consistency",
+        s->erase_enter_count,
+        s->erase_issue_count);
+
+    m342_check_value(
+        "K: Total PROGRAM consistency",
+        s->program_issue_count,
+        s->erase_issue_count *
+            M342_PAGE_COUNT);
+
+    m342_check_value(
+        "K: Total Verify consistency",
+        s->verify_read_issue_count,
+        s->erase_issue_count);
+
+    m342_check_value(
+        "K: Fault hits",
+        s->fault_hit_count, 0u);
+
+    m342_check_value(
+        "K: Fault pending",
+        s->fault_pending, 0u);
+
+    m342_check(
+        "K: 64 KiB main memory retention",
+        m342_memory_retained());
+
+    m342_check(
+        "K: Final all idle",
+        m342_all_idle());
+}
+
+static void m342_print_results(void) {
+    for (uint32_t i = 0u;
+         i < m342_log_count;
+         ++i) {
+
+        const m342_log_t *p =
+            &m342_log[i];
+
+        printf(
+            "   %s: %s"
+            " (actual=%lu expected=%lu)\n",
+            p->label,
+            p->actual == p->expected ? "PASS" : "FAIL",
+            (unsigned long)p->actual,
+            (unsigned long)p->expected);
+
+        tud_task();
+    }
+
+    printf(
+        "\nOriginal block:\n"
+        "   Backup valid=%u\n"
+        "   Original CRC32=%08lX\n"
+        "   Restored CRC32=%08lX\n"
+        "   Restore required=%u\n"
+        "   Restore confirmed=%u\n",
+        (unsigned int)m342_backup_valid,
+        (unsigned long)m342_original_crc,
+        (unsigned long)m342_restored_crc,
+        (unsigned int)m342_restore_required,
+        (unsigned int)m342_restore_confirmed);
+
+    printf("   Original metadata:");
+
+    for (uint32_t i = 0u;
+         i < DISK_METADATA_SIZE;
+         ++i) {
+
+        printf(
+            " %02X",
+            (unsigned int)
+                m342_backup[M342_META_POS + i]);
+    }
+
+    printf("\n");
+
+    printf(
+        "\nMetadata operation timing:\n"
+        "   WRITE=%lu us\n"
+        "   Identical WRITE=%lu us\n"
+        "   INVALIDATE=%lu us\n"
+        "   EMPTY INVALIDATE=%lu us\n",
+        (unsigned long)m342_write_elapsed,
+        (unsigned long)m342_skip_elapsed,
+        (unsigned long)m342_invalidate_elapsed,
+        (unsigned long)m342_invalidate_skip_elapsed);
+
+    const raw_test_stats_t *s =
+        &m342_final_stats;
+
+    printf(
+        "\nRAW statistics:\n"
+        "   Normal READ issues=%lu\n"
+        "   Tail READ issues=%lu\n"
+        "   ERASE state entries=%lu\n"
+        "   ERASE issues=%lu\n"
+        "   PROGRAM issues=%lu\n"
+        "   Verify READ issues=%lu\n"
+        "   Fault hits=%lu\n"
+        "   Fault pending=%lu\n",
+        (unsigned long)s->read_issue_count,
+        (unsigned long)s->tail_read_issue_count,
+        (unsigned long)s->erase_enter_count,
+        (unsigned long)s->erase_issue_count,
+        (unsigned long)s->program_issue_count,
+        (unsigned long)s->verify_read_issue_count,
+        (unsigned long)s->fault_hit_count,
+        (unsigned long)s->fault_pending);
+
+    printf(
+        "\nChecks=%lu errors=%lu\n"
+        "Logs stored=%lu dropped=%lu\n"
+        "MODE 34 SUBTEST 2: %s\n",
+        (unsigned long)m342_checks,
+        (unsigned long)m342_errors,
+        (unsigned long)m342_log_count,
+        (unsigned long)m342_log_dropped,
+        m342_errors == 0u &&
+                m342_log_dropped == 0u
+            ? "ALL PASS"
+            : "FAIL");
+
+    if (m342_restore_required) {
+
+        printf(
+            "\nWARNING:\n"
+            "Original block restoration failed.\n"
+            "Backup retained in SRAM.\n"
+            "Do not reset or power off.\n");
+    }
+#if M342_RECOVERY_ONLY
+
+    printf(
+        "\nRECOVERY RESULT: %s\n",
+        m342_restore_confirmed &&
+        !m342_restore_required &&
+        m342_errors == 0u &&
+        m342_log_dropped == 0u ?
+            "ALL PASS" : "FAIL");
+
+#endif
+}
+
+int z80_test_main(void) {
+    //
+    // Keep external Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-4-4:\n"
+        "Disk metadata Flash test\n"
+        "Test mode: 34\n"
+        "Subtest: 2\n"
+        "WRITE / INVALIDATE / write skip\n"
+        "Destructive test: Drive B only\n"
+        "Test address: %08lX\n",
+        (unsigned long)M342_ADDRESS);
+#if M342_RECOVERY_ONLY
+    printf(
+        "RECOVERY ONLY MODE\n"
+        "Expected current CRC32: %08lX\n"
+        "Recovery target CRC32: %08lX\n",
+        (unsigned long)
+            M342_RECOVERY_BEFORE_CRC,
+        (unsigned long)
+            M342_RECOVERY_TARGET_CRC);
+#endif
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        flp_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    bool geometry_ok =
+        sector_size[0] == 128u &&
+        sector_size[1] == 128u &&
+        drive_size[0] == 2047u &&
+        drive_size[1] == 2047u;
+
+    printf(
+        "Floppy geometry: %s\n",
+        geometry_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok ||
+        !geometry_ok ||
+        !m342_all_idle()) {
+
+        printf(
+            "MODE 34: Initialization FAIL\n");
+
+        while (true) {
+
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m342_checks = 0u;
+    m342_errors = 0u;
+
+    m342_log_count = 0u;
+    m342_log_dropped = 0u;
+
+    m342_backup_valid = false;
+    m342_restore_required = false;
+    m342_restore_confirmed = false;
+
+    m342_prepare_memory();
+
+    atomic_store_explicit(
+        &m342_done,
+        false,
+        memory_order_relaxed);
+
+    printf("Launching Core1 test...\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m342_core1_entry);
+
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+        &m342_done,
+        memory_order_acquire)) {
+
+        m342_poll();
+
+        if ((uint32_t)(time_us_32() - start) >=
+            M342_TIMEOUT_US) {
+
+            timeout = true;
+            break;
+        }
+    }
+
+    if (timeout) {
+
+        printf(
+            "Overall test timeout: FAIL\n"
+            "Keeping services active...\n");
+
+        //
+        // Never reset Core1 or force ownership
+        // release during a destructive test.
+        //
+        while (!atomic_load_explicit(
+            &m342_done,
+            memory_order_acquire)) {
+
+            m342_poll();
+        }
+
+        m342_check(
+            "Overall test timeout",
+            false);
+    }
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    m342_final_checks();
+
+    m342_print_results();
+
+    printf(
+        "Total elapsed=%lu us\n",
+        (unsigned long)elapsed);
+
+    //
+    // Keep services available, especially
+    // if restoration has failed.
+    //
+    while (true)
+        m342_poll();
+}
+
+#undef M342_DRIVE
+#undef M342_OFFSET
+#undef M342_ADDRESS
+#undef M342_META_POS
+#undef M342_PAGE_COUNT
+#undef M342_TIMEOUT_US
+#undef M342_LOG_MAX
+
+#endif // MODE 34 SUBTEST 2
 
 #endif // MODE >= 19
