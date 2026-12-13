@@ -108,6 +108,8 @@ generate_pt_tables(z80_pio_core0
 #
 target_sources(z80_pio_core0 PRIVATE
     crc32.c
+    crc16.c
+    parse_utils.c
 )
 
 

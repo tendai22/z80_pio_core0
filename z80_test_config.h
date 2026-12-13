@@ -30,8 +30,9 @@
 // 29: CP/M Step 7-5-3-3: RAW WRITE / Verify test
 // 30: CP/M Step 7-5-3-4: RAW Core1 Client test
 // 31: CP/M Step 7-5-3-5: RAW abnormal / exclusion test
+// 32: CP/M Step 7-5-4-2: CRC16 / decimal parsing test
 
-#define Z80_TEST_8_3_MODE 26
+#define Z80_TEST_8_3_MODE 32
 #define TEST_8_8_SUBTEST 1
 //
 // MODE 31 subtest selection.
@@ -44,7 +45,7 @@
 
 #define CPM18_FAULT_CASE 0
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 31
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 32
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 
