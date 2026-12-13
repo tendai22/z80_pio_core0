@@ -35,14 +35,6 @@
 // 34: CP/M Step 7-5-4-4: Disk metadata Flash test
 
 #define Z80_TEST_8_3_MODE 34
-//
-// MODE 31 subtest selection.
-//
-// 1: Invalid requests / exclusion
-// 2: Non-destructive fault injection
-// 3: Destructive fault injection
-//
-#define RAW31_SUBTEST 2
 
 //
 // MODE 34 subtest selection.
@@ -52,7 +44,20 @@
 // 3: FLOPPY boundary / metadata protection
 // 4: Metadata fault injection / restoration
 //
-#define RAW34_SUBTEST 2
+#define RAW34_SUBTEST 3
+
+//
+// MODE 34 SUBTEST 3 geometry selection.
+//
+#define M343_SECTOR_SIZE 128u
+
+#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 3
+
+#if M343_SECTOR_SIZE != 128u && M343_SECTOR_SIZE != 256u
+#error "Invalid M343_SECTOR_SIZE"
+#endif
+
+#endif
 
 // MODE 34 Subtext2 flash recover process
 #define M342_RECOVERY_ONLY 0
@@ -64,6 +69,15 @@
 //
 //
 #define TEST_8_8_SUBTEST 1
+
+//
+// MODE 31 subtest selection.
+//
+// 1: Invalid requests / exclusion
+// 2: Non-destructive fault injection
+// 3: Destructive fault injection
+//
+#define RAW31_SUBTEST 2
 
 //
 // Validate MODE 34 subtest selection.

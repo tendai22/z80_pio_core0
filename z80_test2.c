@@ -14055,5 +14055,1175 @@ int z80_test_main(void) {
 #undef M342_LOG_MAX
 
 #endif // MODE 34 SUBTEST 2
+//
+// MODE 34 SUBTEST 3:
+// FLOPPY boundary / metadata protection.
+//
+
+#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 3
+
+#define M343_DRIVE       1u
+#define M343_OFFSET      0x0003F000u
+#define M343_ADDRESS     0x003FF000u
+#define M343_META_POS    4064u
+#define M343_LOG_MAX     1024u
+#define M343_TIMEOUT_US  30000000u
+
+#if M343_SECTOR_SIZE == 128u
+
+#define M343_SECTOR_COUNT 2047u
+#define M343_LAST_LBA     2046u
+#define M343_DATA_POS     3840u
+
+#else
+
+#define M343_SECTOR_COUNT 1023u
+#define M343_LAST_LBA     1022u
+#define M343_DATA_POS     3584u
+
+#endif
+
+_Static_assert(NUM_DRIVE == 2,
+               "Two drives required");
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "4 MiB Flash required");
+
+_Static_assert(DRIVE_A_SIZE == 0x40000u &&
+               DRIVE_B_SIZE == 0x40000u,
+               "256 KiB drives required");
+
+_Static_assert(RAW_BLOCK_SIZE == 4096u,
+               "4 KiB RAW block required");
+
+_Static_assert(DISK_METADATA_SIZE == 32u,
+               "32-byte metadata required");
+
+_Static_assert(
+    M343_DATA_POS + M343_SECTOR_SIZE <=
+        M343_META_POS,
+    "Test sector overlaps metadata");
+
+typedef struct {
+    const char *label;
+    uint32_t actual;
+    uint32_t expected;
+} m343_log_t;
+
+static m343_log_t m343_log[M343_LOG_MAX];
+
+static uint32_t m343_checks;
+static uint32_t m343_errors;
+static uint32_t m343_log_count;
+static uint32_t m343_log_dropped;
+
+static atomic_bool m343_done;
+
+static bool m343_backup_valid;
+static bool m343_restore_required;
+static bool m343_restore_confirmed;
+
+static uint32_t m343_original_crc;
+static uint32_t m343_modified_crc;
+static uint32_t m343_restored_crc;
+
+static uint32_t m343_write_elapsed;
+static uint32_t m343_read_elapsed;
+
+static _Alignas(4) uint8_t
+    m343_backup[RAW_BLOCK_SIZE];
+
+static _Alignas(4) uint8_t
+    m343_expected[RAW_BLOCK_SIZE];
+
+static _Alignas(4) uint8_t
+    m343_reference[RAW_BLOCK_SIZE];
+
+static uint8_t m343_tx[256];
+static uint8_t m343_rx[256];
+static uint8_t m343_saved[256];
+
+static raw_test_stats_t m343_final_stats;
+
+//
+// Logging must never affect test judgment.
+//
+static bool m343_check_value(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected)
+{
+    bool pass = actual == expected;
+
+    ++m343_checks;
+
+    if (!pass)
+        ++m343_errors;
+
+    if (m343_log_count < M343_LOG_MAX) {
+
+        m343_log_t *p =
+            &m343_log[m343_log_count++];
+
+        p->label = label;
+        p->actual = actual;
+        p->expected = expected;
+
+    } else {
+
+        ++m343_log_dropped;
+    }
+
+    return pass;
+}
+
+static bool m343_check(
+    const char *label,
+    bool pass)
+{
+    return m343_check_value(
+        label, pass ? 1u : 0u, 1u);
+}
+
+static bool m343_flags_idle(void) {
+    return
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+}
+
+static bool m343_check_raw(
+    const char *label,
+    uint32_t result)
+{
+    bool ok = m343_check_value(
+        label, result, RAW_ERR_OK);
+
+    ok &= m343_check_value(
+        "RAW detail",
+        raw_get_detail(), 0u);
+
+    ok &= m343_check(
+        "RAW handshake idle",
+        m343_flags_idle());
+
+    return ok;
+}
+
+static bool m343_no_owner(void) {
+    bool ok = m343_check(
+        "Drive A session absent",
+        !raw_session_matches(0u));
+
+    ok &= m343_check(
+        "Drive B session absent",
+        !raw_session_matches(1u));
+
+    ok &= m343_check(
+        "Owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+
+    ok &= m343_check(
+        "FLOPPY issue ready",
+        pt_floppy_issue_ready());
+
+    ok &= m343_check(
+        "RAW handshake idle",
+        m343_flags_idle());
+
+    return ok;
+}
+
+static bool m343_acquire(uint32_t drive) {
+    if (!m343_no_owner())
+        return false;
+
+    if (!m343_check_raw(
+            "RAW ACQUIRE",
+            raw_acquire(drive)))
+        return false;
+
+    bool ok = m343_check(
+        "RAW session retained",
+        raw_session_matches(drive));
+
+    ok &= m343_check(
+        "RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    return ok;
+}
+
+static bool m343_release(void) {
+    if (!m343_check_raw(
+            "RAW RELEASE",
+            raw_release()))
+        return false;
+
+    return m343_no_owner();
+}
+
+//
+// Wait for both completion and retirement.
+//
+// Never abandon an active operation.
+//
+static bool m343_wait_floppy(void) {
+    while (!pt_floppy_is_done() ||
+           !pt_floppy_issue_ready()) {
+
+        tight_loop_contents();
+    }
+
+    bool ok = m343_check_value(
+        "FLOPPY completion error",
+        (uint32_t)pt_floppy_error_code(),
+        PT_FLOPPY_RESULT_OK);
+
+    ok &= m343_no_owner();
+
+    return ok;
+}
+
+//
+// Core0-only final idle check.
+//
+static bool m343_all_idle(void) {
+    return raw_service_is_idle() &&
+           !raw_service_has_session() &&
+           flash_owner_get() == FLASH_OWNER_NONE &&
+           pt_issue_ready() &&
+           pt_floppy_issue_ready() &&
+           flp_service_is_idle() &&
+           m343_flags_idle();
+}
+
+static bool m343_test_a(void) {
+    if (!m343_acquire(M343_DRIVE))
+        return false;
+
+    if (!m343_check_raw(
+            "A: Original block READ",
+            raw_read(M343_OFFSET,
+                     RAW_BLOCK_SIZE)))
+        return false;
+
+    memcpy(
+        m343_backup,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m343_original_crc =
+        crc32_compute(
+            m343_backup,
+            RAW_BLOCK_SIZE);
+
+    //
+    // Independent backup verification.
+    //
+    memset(raw_buffer, 0x5Au, RAW_BLOCK_SIZE);
+
+    if (!m343_check_raw(
+            "A: Independent block READ",
+            raw_read(M343_OFFSET,
+                     RAW_BLOCK_SIZE)))
+        return false;
+
+    bool ok = m343_check(
+        "A: Backup 4096 B comparison",
+        memcmp(
+            raw_buffer,
+            m343_backup,
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m343_check_value(
+        "A: Backup CRC32",
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE),
+        m343_original_crc);
+
+    if (!ok)
+        return false;
+
+    m343_backup_valid = true;
+
+    return m343_release();
+}
+
+static bool m343_test_b(void) {
+    for (uint32_t drive = 0u;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        if (!m343_acquire(drive))
+            return false;
+
+        if (!m343_check_raw(
+                "B: Reference RAW READ",
+                raw_read(M343_OFFSET,
+                         RAW_BLOCK_SIZE)))
+            return false;
+
+        memcpy(
+            m343_reference,
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+        if (!m343_release())
+            return false;
+
+        memset(m343_rx, 0x5Au,
+               sizeof(m343_rx));
+
+        if (!m343_check(
+                drive == 0u ?
+                    "B: Drive A last LBA READ" :
+                    "B: Drive B last LBA READ",
+                pt_issue_floppy_read(
+                    (int)drive,
+                    M343_LAST_LBA,
+                    m343_rx)))
+            return false;
+
+        if (!m343_wait_floppy())
+            return false;
+
+        bool ok = m343_check(
+            "B: Sector data comparison",
+            memcmp(
+                m343_rx,
+                &m343_reference[M343_DATA_POS],
+                M343_SECTOR_SIZE) == 0);
+
+        //
+        // Check bytes beyond the requested
+        // sector length.
+        //
+        for (uint32_t i = M343_SECTOR_SIZE;
+             i < sizeof(m343_rx);
+             ++i) {
+
+            if (m343_rx[i] != 0x5Au) {
+                ok = false;
+                break;
+            }
+        }
+
+        if (!m343_check(
+                "B: READ buffer bounds", ok))
+            return false;
+    }
+
+    return true;
+}
+
+static bool m343_test_c(void) {
+    const uint32_t invalid_lba[] = {
+        M343_SECTOR_COUNT,
+        M343_SECTOR_COUNT + 1u,
+        UINT32_MAX
+    };
+
+    for (uint32_t drive = 0u;
+         drive < NUM_DRIVE;
+         ++drive) {
+
+        for (uint32_t i = 0u;
+             i < sizeof(invalid_lba) /
+                 sizeof(invalid_lba[0]);
+             ++i) {
+
+            if (!m343_no_owner())
+                return false;
+
+            memset(m343_rx, 0x96u,
+                   sizeof(m343_rx));
+
+            memcpy(m343_saved, m343_rx,
+                   sizeof(m343_rx));
+
+            bool accepted =
+                pt_issue_floppy_read(
+                    (int)drive,
+                    invalid_lba[i],
+                    m343_rx);
+
+            if (!m343_check(
+                    "C: Invalid LBA READ rejected",
+                    !accepted)) {
+
+                m343_wait_floppy();
+                return false;
+            }
+
+            bool ok = m343_check(
+                "C: READ buffer retained",
+                memcmp(
+                    m343_rx,
+                    m343_saved,
+                    sizeof(m343_rx)) == 0);
+
+            ok &= m343_no_owner();
+
+            if (!ok)
+                return false;
+        }
+    }
+
+    return true;
+}
+
+static bool m343_test_d(void) {
+    if (!m343_check(
+            "D: Backup available",
+            m343_backup_valid))
+        return false;
+
+    if (!m343_no_owner())
+        return false;
+
+    //
+    // Use the original contents of the
+    // reserved final physical sector.
+    //
+    memcpy(
+        m343_tx,
+        &m343_backup[
+            RAW_BLOCK_SIZE - M343_SECTOR_SIZE],
+        M343_SECTOR_SIZE);
+
+    memcpy(
+        m343_saved,
+        m343_tx,
+        M343_SECTOR_SIZE);
+
+    //
+    // Conservatively require restoration
+    // before submitting a WRITE request.
+    //
+    m343_restore_required = true;
+
+    bool accepted =
+        pt_issue_floppy_write(
+            M343_DRIVE,
+            M343_SECTOR_COUNT,
+            m343_tx);
+
+    if (!m343_check(
+            "D: Reserved LBA WRITE rejected",
+            !accepted)) {
+
+        m343_wait_floppy();
+        return false;
+    }
+
+    bool ok = m343_check(
+        "D: WRITE buffer retained",
+        memcmp(
+            m343_tx,
+            m343_saved,
+            M343_SECTOR_SIZE) == 0);
+
+    ok &= m343_no_owner();
+
+    return ok;
+}
+
+static bool m343_test_e(void) {
+    if (!m343_check(
+            "E: Backup available",
+            m343_backup_valid))
+        return false;
+
+    if (!m343_no_owner())
+        return false;
+
+    memcpy(
+        m343_expected,
+        m343_backup,
+        RAW_BLOCK_SIZE);
+
+    //
+    // Every byte differs from the original.
+    //
+    for (uint32_t i = 0u;
+         i < M343_SECTOR_SIZE;
+         ++i) {
+
+        m343_tx[i] =
+            m343_backup[M343_DATA_POS + i] ^
+            0xFFu;
+    }
+
+    memcpy(
+        &m343_expected[M343_DATA_POS],
+        m343_tx,
+        M343_SECTOR_SIZE);
+
+    memcpy(
+        m343_saved,
+        m343_tx,
+        M343_SECTOR_SIZE);
+
+    bool ok = m343_check(
+        "E: Metadata excluded from WRITE",
+        memcmp(
+            &m343_expected[M343_META_POS],
+            &m343_backup[M343_META_POS],
+            DISK_METADATA_SIZE) == 0);
+
+    if (!ok)
+        return false;
+
+    m343_restore_required = true;
+
+    uint32_t start = time_us_32();
+
+    if (!m343_check(
+            "E: Last valid LBA WRITE accepted",
+            pt_issue_floppy_write(
+                M343_DRIVE,
+                M343_LAST_LBA,
+                m343_tx)))
+        return false;
+
+    if (!m343_wait_floppy())
+        return false;
+
+    m343_write_elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    return m343_check(
+        "E: WRITE input retained",
+        memcmp(
+            m343_tx,
+            m343_saved,
+            M343_SECTOR_SIZE) == 0);
+}
+
+static bool m343_test_f(void) {
+    memset(m343_rx, 0x5Au,
+           sizeof(m343_rx));
+
+    uint32_t start = time_us_32();
+
+    if (!m343_check(
+            "F: Last LBA READ accepted",
+            pt_issue_floppy_read(
+                M343_DRIVE,
+                M343_LAST_LBA,
+                m343_rx)))
+        return false;
+
+    if (!m343_wait_floppy())
+        return false;
+
+    m343_read_elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    return m343_check(
+        "F: Written sector comparison",
+        memcmp(
+            m343_rx,
+            m343_tx,
+            M343_SECTOR_SIZE) == 0);
+}
+
+static bool m343_test_g(void) {
+    if (!m343_acquire(M343_DRIVE))
+        return false;
+
+    if (!m343_check_raw(
+            "G: Independent RAW READ",
+            raw_read(M343_OFFSET,
+                     RAW_BLOCK_SIZE)))
+        return false;
+
+    m343_modified_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    bool ok = m343_check(
+        "G: Written sector comparison",
+        memcmp(
+            &raw_buffer[M343_DATA_POS],
+            m343_tx,
+            M343_SECTOR_SIZE) == 0);
+
+    ok &= m343_check(
+        "G: Prefix retained",
+        memcmp(
+            raw_buffer,
+            m343_backup,
+            M343_DATA_POS) == 0);
+
+    const uint32_t tail =
+        M343_DATA_POS + M343_SECTOR_SIZE;
+
+    ok &= m343_check(
+        "G: Suffix retained",
+        memcmp(
+            &raw_buffer[tail],
+            &m343_backup[tail],
+            RAW_BLOCK_SIZE - tail) == 0);
+
+    ok &= m343_check(
+        "G: Metadata 32 B retained",
+        memcmp(
+            &raw_buffer[M343_META_POS],
+            &m343_backup[M343_META_POS],
+            DISK_METADATA_SIZE) == 0);
+
+    ok &= m343_check(
+        "G: Full 4096 B comparison",
+        memcmp(
+            raw_buffer,
+            m343_expected,
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m343_check_value(
+        "G: Modified block CRC32",
+        m343_modified_crc,
+        crc32_compute(
+            m343_expected,
+            RAW_BLOCK_SIZE));
+
+    //
+    // Keep RAW ownership for restoration.
+    //
+    return ok;
+}
+
+static bool m343_restore(void) {
+    if (!m343_restore_required)
+        return true;
+
+    bool ok = m343_check(
+        "H: Backup valid",
+        m343_backup_valid);
+
+    ok &= m343_check_value(
+        "H: Backup CRC32 retained",
+        crc32_compute(
+            m343_backup,
+            RAW_BLOCK_SIZE),
+        m343_original_crc);
+
+    if (!ok)
+        return false;
+
+    //
+    // Acquire RAW ownership if Group G
+    // was not reached.
+    //
+    if (!raw_session_matches(M343_DRIVE)) {
+
+        if (!m343_acquire(M343_DRIVE))
+            return false;
+    }
+
+    ok = m343_check(
+        "H: RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    ok &= m343_check(
+        "H: FLOPPY issue ready",
+        pt_floppy_issue_ready());
+
+    ok &= m343_check(
+        "H: RAW handshake idle",
+        m343_flags_idle());
+
+    if (!ok)
+        return false;
+
+    memcpy(
+        raw_buffer,
+        m343_backup,
+        RAW_BLOCK_SIZE);
+
+    if (!m343_check_raw(
+            "H: Restore original block",
+            raw_write(M343_OFFSET,
+                      RAW_BLOCK_SIZE)))
+        return false;
+
+    memset(raw_buffer, 0x5Au,
+           RAW_BLOCK_SIZE);
+
+    if (!m343_check_raw(
+            "H: Independent restored READ",
+            raw_read(M343_OFFSET,
+                     RAW_BLOCK_SIZE)))
+        return false;
+
+    m343_restored_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    ok = m343_check(
+        "H: Original 4096 B restored",
+        memcmp(
+            raw_buffer,
+            m343_backup,
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m343_check_value(
+        "H: Original CRC32 restored",
+        m343_restored_crc,
+        m343_original_crc);
+
+    if (!ok)
+        return false;
+
+    m343_restore_required = false;
+    m343_restore_confirmed = true;
+
+    return true;
+}
+
+static void m343_core1_entry(void) {
+    bool ok =
+        m343_test_a() &&
+        m343_test_b() &&
+        m343_test_c() &&
+        m343_test_d() &&
+        m343_test_e() &&
+        m343_test_f() &&
+        m343_test_g();
+
+    //
+    // Always attempt restoration,
+    // independently of test result.
+    //
+    bool restored = m343_restore();
+
+    ok &= restored;
+
+    //
+    // Release any remaining session only
+    // when restoration is not pending.
+    //
+    if (!m343_restore_required) {
+
+        if (raw_session_matches(0u) ||
+            raw_session_matches(1u)) {
+
+            ok &= m343_release();
+        }
+    }
+
+    ok &= m343_no_owner();
+
+    raw_test_get_stats(
+        &m343_final_stats);
+
+    m343_check(
+        "Core1 test completion", ok);
+
+    atomic_store_explicit(
+        &m343_done,
+        true,
+        memory_order_release);
+
+    while (true)
+        tight_loop_contents();
+}
+
+static void m343_poll(void) {
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    //
+    // No CP/M shared-register requests
+    // are processed in this test.
+    //
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static uint8_t m343_memory_pattern(
+    uint32_t address)
+{
+    return (uint8_t)(
+        address ^
+        (address >> 8) ^
+        0x96u);
+}
+
+static void m343_prepare_memory(void) {
+    for (uint32_t i = 0u;
+         i < 65536u;
+         ++i) {
+
+        mem[i] = m343_memory_pattern(i);
+    }
+}
+
+static bool m343_memory_retained(void) {
+    for (uint32_t i = 0u;
+         i < 65536u;
+         ++i) {
+
+        if (mem[i] !=
+            m343_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+static void m343_final_checks(void) {
+    const raw_test_stats_t *s =
+        &m343_final_stats;
+
+    m343_check(
+        "I: Backup valid",
+        m343_backup_valid);
+
+    m343_check(
+        "I: Restoration confirmed",
+        m343_restore_confirmed);
+
+    m343_check(
+        "I: Restoration not pending",
+        !m343_restore_required);
+
+    m343_check_value(
+        "I: RAW normal READ issues",
+        s->read_issue_count, 6u);
+
+    m343_check_value(
+        "I: RAW tail READ issues",
+        s->tail_read_issue_count, 0u);
+
+    m343_check_value(
+        "I: RAW ERASE entries",
+        s->erase_enter_count, 1u);
+
+    m343_check_value(
+        "I: RAW ERASE issues",
+        s->erase_issue_count, 1u);
+
+    m343_check_value(
+        "I: RAW PROGRAM issues",
+        s->program_issue_count, 16u);
+
+    m343_check_value(
+        "I: RAW Verify READ issues",
+        s->verify_read_issue_count, 1u);
+
+    m343_check_value(
+        "I: Fault hits",
+        s->fault_hit_count, 0u);
+
+    m343_check_value(
+        "I: Fault pending",
+        s->fault_pending, 0u);
+
+    m343_check(
+        "I: 64 KiB memory retention",
+        m343_memory_retained());
+
+    m343_check(
+        "I: Final all idle",
+        m343_all_idle());
+}
+
+static void m343_print_results(void) {
+    for (uint32_t i = 0u;
+         i < m343_log_count;
+         ++i) {
+
+        const m343_log_t *p =
+            &m343_log[i];
+
+        printf(
+            "   %s: %s"
+            " (actual=%lu expected=%lu)\n",
+            p->label,
+            p->actual == p->expected ?
+                "PASS" : "FAIL",
+            (unsigned long)p->actual,
+            (unsigned long)p->expected);
+
+        tud_task();
+    }
+
+    printf(
+        "\nBlock verification:\n"
+        "   Backup valid=%u\n"
+        "   Original CRC32=%08lX\n"
+        "   Modified CRC32=%08lX\n"
+        "   Restored CRC32=%08lX\n"
+        "   Restore required=%u\n"
+        "   Restore confirmed=%u\n",
+        (unsigned int)m343_backup_valid,
+        (unsigned long)m343_original_crc,
+        (unsigned long)m343_modified_crc,
+        (unsigned long)m343_restored_crc,
+        (unsigned int)m343_restore_required,
+        (unsigned int)m343_restore_confirmed);
+
+    printf("   Original metadata:");
+
+    for (uint32_t i = 0u;
+         i < DISK_METADATA_SIZE;
+         ++i) {
+
+        printf(
+            " %02X",
+            (unsigned int)
+                m343_backup[M343_META_POS + i]);
+    }
+
+    printf(
+        "\n\nFLOPPY operation timing:\n"
+        "   WRITE=%lu us\n"
+        "   READ=%lu us\n",
+        (unsigned long)m343_write_elapsed,
+        (unsigned long)m343_read_elapsed);
+
+    const raw_test_stats_t *s =
+        &m343_final_stats;
+
+    printf(
+        "\nRAW statistics:\n"
+        "   Normal READ issues=%lu\n"
+        "   Tail READ issues=%lu\n"
+        "   ERASE state entries=%lu\n"
+        "   ERASE issues=%lu\n"
+        "   PROGRAM issues=%lu\n"
+        "   Verify READ issues=%lu\n"
+        "   Fault hits=%lu\n"
+        "   Fault pending=%lu\n",
+        (unsigned long)s->read_issue_count,
+        (unsigned long)s->tail_read_issue_count,
+        (unsigned long)s->erase_enter_count,
+        (unsigned long)s->erase_issue_count,
+        (unsigned long)s->program_issue_count,
+        (unsigned long)s->verify_read_issue_count,
+        (unsigned long)s->fault_hit_count,
+        (unsigned long)s->fault_pending);
+
+    printf(
+        "\nChecks=%lu errors=%lu\n"
+        "Logs stored=%lu dropped=%lu\n"
+        "MODE 34 SUBTEST 3 (%u B): %s\n",
+        (unsigned long)m343_checks,
+        (unsigned long)m343_errors,
+        (unsigned long)m343_log_count,
+        (unsigned long)m343_log_dropped,
+        (unsigned int)M343_SECTOR_SIZE,
+        m343_errors == 0u &&
+        m343_log_dropped == 0u &&
+        m343_restore_confirmed &&
+        !m343_restore_required ?
+            "ALL PASS" : "FAIL");
+
+    if (m343_restore_required) {
+
+        printf(
+            "\nWARNING:\n"
+            "Original block restoration failed.\n"
+            "Backup retained in SRAM.\n"
+            "Do not reset or power off.\n");
+    }
+}
+
+int z80_test_main(void) {
+    //
+    // Keep external Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-4-4:\n"
+        "Disk metadata Flash test\n"
+        "Test mode: 34\n"
+        "Subtest: 3\n"
+        "FLOPPY boundary / metadata protection\n"
+        "Sector size: %u B\n"
+        "Expected sector count: %lu\n"
+        "Last valid LBA: %lu\n"
+        "First invalid LBA: %lu\n"
+        "Destructive test: Drive B only\n"
+        "Test address: %08lX\n",
+        (unsigned int)M343_SECTOR_SIZE,
+        (unsigned long)M343_SECTOR_COUNT,
+        (unsigned long)M343_LAST_LBA,
+        (unsigned long)M343_SECTOR_COUNT,
+        (unsigned long)M343_ADDRESS);
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    //
+    // Override the default 128-byte
+    // geometry before launching Core1.
+    //
+    bool geometry_init_ok = flp_ok;
+
+#if M343_SECTOR_SIZE == 256u
+
+    if (flp_ok) {
+
+        sector_size[0] = 256u;
+        sector_size[1] = 256u;
+
+        geometry_init_ok =
+            pt_qmi_floppy_init();
+    }
+
+#endif
+
+    bool geometry_ok =
+        geometry_init_ok &&
+        sector_size[0] == M343_SECTOR_SIZE &&
+        sector_size[1] == M343_SECTOR_SIZE &&
+        drive_size[0] == M343_SECTOR_COUNT &&
+        drive_size[1] == M343_SECTOR_COUNT;
+
+    printf(
+        "Drive A: sector=%lu count=%lu\n"
+        "Drive B: sector=%lu count=%lu\n"
+        "Floppy geometry: %s\n",
+        (unsigned long)sector_size[0],
+        (unsigned long)drive_size[0],
+        (unsigned long)sector_size[1],
+        (unsigned long)drive_size[1],
+        geometry_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        geometry_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok || !m343_all_idle()) {
+
+        printf("Initialization: FAIL\n");
+
+        while (true) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m343_checks = 0u;
+    m343_errors = 0u;
+    m343_log_count = 0u;
+    m343_log_dropped = 0u;
+
+    m343_backup_valid = false;
+    m343_restore_required = false;
+    m343_restore_confirmed = false;
+
+    m343_original_crc = 0u;
+    m343_modified_crc = 0u;
+    m343_restored_crc = 0u;
+
+    m343_write_elapsed = 0u;
+    m343_read_elapsed = 0u;
+
+    m343_prepare_memory();
+
+    atomic_store_explicit(
+        &m343_done,
+        false,
+        memory_order_relaxed);
+
+    printf("Launching Core1 test...\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m343_core1_entry);
+
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+        &m343_done,
+        memory_order_acquire)) {
+
+        m343_poll();
+
+        if (!timeout &&
+            (uint32_t)(time_us_32() - start) >=
+                M343_TIMEOUT_US) {
+
+            timeout = true;
+
+            printf(
+                "Overall test timeout: FAIL\n"
+                "Keeping services active...\n");
+        }
+    }
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    if (timeout) {
+
+        m343_check(
+            "Overall test timeout",
+            false);
+    }
+
+    m343_final_checks();
+    m343_print_results();
+
+    printf(
+        "Total elapsed=%lu us\n",
+        (unsigned long)elapsed);
+
+    while (true)
+        m343_poll();
+}
+
+#undef M343_DRIVE
+#undef M343_OFFSET
+#undef M343_ADDRESS
+#undef M343_META_POS
+#undef M343_LOG_MAX
+#undef M343_TIMEOUT_US
+#undef M343_SECTOR_COUNT
+#undef M343_LAST_LBA
+#undef M343_DATA_POS
+
+#endif // MODE 34 SUBTEST 3
 
 #endif // MODE >= 19
