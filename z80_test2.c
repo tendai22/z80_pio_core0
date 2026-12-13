@@ -15225,5 +15225,1612 @@ int z80_test_main(void) {
 #undef M343_DATA_POS
 
 #endif // MODE 34 SUBTEST 3
+//
+// MODE 34 SUBTEST 4:
+// Metadata fault injection / restoration.
+//
+
+#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 4
+
+#if !RAW_TEST_ENABLE_STATS || \
+    !RAW_TEST_ENABLE_FAULT || \
+    !RAW_TEST_ENABLE_DESTRUCTIVE_FAULT
+
+#error "MODE 34 SUBTEST 4 requires RAW test features"
+
+#endif
+
+#define M344_DRIVE       1u
+#define M344_OFFSET      0x0003F000u
+#define M344_ADDRESS     0x003FF000u
+#define M344_META_POS    4064u
+#define M344_PAGE_SIZE   256u
+#define M344_PAGE_COUNT  16u
+#define M344_LOG_MAX     2048u
+#define M344_TIMEOUT_US  30000000u
+
+_Static_assert(NUM_DRIVE == 2,
+               "Two drives required");
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "4 MiB Flash required");
+
+_Static_assert(DRIVE_A_SIZE == 0x40000u &&
+               DRIVE_B_SIZE == 0x40000u,
+               "256 KiB drives required");
+
+_Static_assert(RAW_BLOCK_SIZE == 4096u,
+               "4 KiB RAW block required");
+
+_Static_assert(DISK_METADATA_SIZE == 32u,
+               "32-byte metadata required");
+
+_Static_assert(PAGE_SIZE == M344_PAGE_SIZE,
+               "Invalid Flash page size");
+
+_Static_assert(
+    M344_OFFSET == DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+    "Invalid test offset");
+
+_Static_assert(
+    FLASH_SIZE - DRIVE_B_SIZE + M344_OFFSET ==
+        M344_ADDRESS,
+    "Invalid test address");
+
+_Static_assert(
+    M344_META_POS ==
+        RAW_BLOCK_SIZE - DISK_METADATA_SIZE,
+    "Invalid metadata position");
+
+_Static_assert(
+    M344_PAGE_SIZE * M344_PAGE_COUNT ==
+        RAW_BLOCK_SIZE,
+    "Invalid page geometry");
+
+//
+// Metadata API operation.
+//
+typedef enum {
+
+    M344_OP_READ = 0,
+    M344_OP_WRITE,
+    M344_OP_INVALIDATE
+
+} m344_operation_t;
+
+//
+// Test case descriptor.
+//
+typedef struct {
+
+    const char *name;
+
+    m344_operation_t operation;
+
+    raw_test_fault_t fault;
+    uint32_t fault_page;
+
+    disk_metadata_result_t expected_result;
+
+    uint32_t expected_raw_error;
+    uint32_t expected_raw_detail;
+
+    uint32_t expected_erase;
+    uint32_t expected_program;
+    uint32_t expected_verify;
+
+} m344_case_t;
+
+static const m344_case_t m344_cases[] = {
+
+    {
+        "B: Metadata READ fault",
+        M344_OP_READ,
+        RAW_TEST_FAULT_READ, 0u,
+        DISK_METADATA_ERR_READ,
+        RAW_ERR_READ, 2u,
+        0u, 0u, 0u
+    },
+
+    {
+        "C: WRITE initial READ fault",
+        M344_OP_WRITE,
+        RAW_TEST_FAULT_READ, 0u,
+        DISK_METADATA_ERR_READ,
+        RAW_ERR_READ, 2u,
+        0u, 0u, 0u
+    },
+
+    {
+        "D: INVALIDATE initial READ fault",
+        M344_OP_INVALIDATE,
+        RAW_TEST_FAULT_READ, 0u,
+        DISK_METADATA_ERR_READ,
+        RAW_ERR_READ, 2u,
+        0u, 0u, 0u
+    },
+
+    {
+        "E: WRITE ERASE completion fault",
+        M344_OP_WRITE,
+        RAW_TEST_FAULT_ERASE, 0u,
+        DISK_METADATA_ERR_WRITE,
+        RAW_ERR_ERASE, 2u,
+        1u, 0u, 0u
+    },
+
+    {
+        "F: WRITE PROGRAM page 1 fault",
+        M344_OP_WRITE,
+        RAW_TEST_FAULT_PROGRAM, 1u,
+        DISK_METADATA_ERR_WRITE,
+        RAW_ERR_PROGRAM, 2u,
+        1u, 1u, 0u
+    },
+
+    {
+        "G: WRITE PROGRAM page 8 fault",
+        M344_OP_WRITE,
+        RAW_TEST_FAULT_PROGRAM, 8u,
+        DISK_METADATA_ERR_WRITE,
+        RAW_ERR_PROGRAM, 2u,
+        1u, 8u, 0u
+    },
+
+    {
+        "H: WRITE Verify READ fault",
+        M344_OP_WRITE,
+        RAW_TEST_FAULT_VERIFY_READ, 0u,
+        DISK_METADATA_ERR_WRITE,
+        RAW_ERR_READ, 2u,
+        1u, 16u, 1u
+    },
+
+    {
+        "I: WRITE Verify CRC fault",
+        M344_OP_WRITE,
+        RAW_TEST_FAULT_VERIFY_CRC, 0u,
+        DISK_METADATA_ERR_WRITE,
+        RAW_ERR_VERIFY, 0u,
+        1u, 16u, 1u
+    },
+
+    {
+        "J: INVALIDATE ERASE fault",
+        M344_OP_INVALIDATE,
+        RAW_TEST_FAULT_ERASE, 0u,
+        DISK_METADATA_ERR_WRITE,
+        RAW_ERR_ERASE, 2u,
+        1u, 0u, 0u
+    }
+};
+
+#define M344_CASE_COUNT \
+    (sizeof(m344_cases) / sizeof(m344_cases[0]))
+
+//
+// Deferred test log.
+//
+typedef struct {
+
+    const char *label;
+    uint32_t actual;
+    uint32_t expected;
+
+} m344_log_t;
+
+static m344_log_t m344_log[M344_LOG_MAX];
+
+static uint32_t m344_checks;
+static uint32_t m344_errors;
+static uint32_t m344_log_count;
+static uint32_t m344_log_dropped;
+
+static uint32_t m344_cases_completed;
+static uint32_t m344_restore_count;
+
+static atomic_bool m344_done;
+
+static bool m344_backup_valid;
+static bool m344_restore_required;
+static bool m344_restore_confirmed;
+
+static uint32_t m344_original_crc;
+static uint32_t m344_restored_crc;
+
+static _Alignas(4) uint8_t
+    m344_backup[RAW_BLOCK_SIZE];
+
+static _Alignas(4) uint8_t
+    m344_expected[RAW_BLOCK_SIZE];
+
+static _Alignas(4) uint8_t
+    m344_target[RAW_BLOCK_SIZE];
+
+static disk_metadata_t m344_metadata;
+
+static uint8_t
+    m344_encoded[DISK_METADATA_SIZE];
+
+static raw_test_stats_t m344_final_stats;
+
+//
+// Logging must not affect test judgment.
+//
+static bool m344_check_value(
+    const char *label,
+    uint32_t actual,
+    uint32_t expected)
+{
+    bool pass = actual == expected;
+
+    ++m344_checks;
+
+    if (!pass)
+        ++m344_errors;
+
+    if (m344_log_count < M344_LOG_MAX) {
+
+        m344_log_t *p =
+            &m344_log[m344_log_count++];
+
+        p->label = label;
+        p->actual = actual;
+        p->expected = expected;
+
+    } else {
+
+        ++m344_log_dropped;
+    }
+
+    return pass;
+}
+
+static bool m344_check(
+    const char *label,
+    bool pass)
+{
+    return m344_check_value(
+        label, pass ? 1u : 0u, 1u);
+}
+
+static bool m344_flags_idle(void) {
+    return
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+}
+
+//
+// Core1-visible session state.
+//
+// Do not inspect Core0-private service state.
+//
+static bool m344_session_safe(void) {
+    return
+        raw_session_matches(M344_DRIVE) &&
+        !raw_session_matches(0u) &&
+        flash_owner_get() == FLASH_OWNER_RAW &&
+        pt_floppy_issue_ready() &&
+        m344_flags_idle();
+}
+
+static bool m344_check_session(void) {
+    bool ok = m344_check(
+        "Drive B session retained",
+        raw_session_matches(M344_DRIVE));
+
+    ok &= m344_check(
+        "Drive A session absent",
+        !raw_session_matches(0u));
+
+    ok &= m344_check(
+        "RAW owner retained",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    ok &= m344_check(
+        "FLOPPY issue ready",
+        pt_floppy_issue_ready());
+
+    ok &= m344_check(
+        "RAW handshake idle",
+        m344_flags_idle());
+
+    return ok;
+}
+
+static bool m344_check_raw(
+    const char *label,
+    uint32_t result)
+{
+    bool ok = m344_check_value(
+        label, result, RAW_ERR_OK);
+
+    ok &= m344_check_value(
+        "RAW detail",
+        raw_get_detail(), 0u);
+
+    ok &= m344_check(
+        "RAW handshake idle",
+        m344_flags_idle());
+
+    return ok;
+}
+
+//
+// Core0-only idle check.
+//
+static bool m344_all_idle(void) {
+    return
+        raw_service_is_idle() &&
+        !raw_service_has_session() &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        pt_issue_ready() &&
+        pt_floppy_issue_ready() &&
+        flp_service_is_idle() &&
+        m344_flags_idle();
+}
+
+static bool m344_check_stats_delta(
+    const raw_test_stats_t *before,
+    const raw_test_stats_t *after,
+    uint32_t reads,
+    uint32_t erases,
+    uint32_t programs,
+    uint32_t verifies,
+    uint32_t faults)
+{
+    bool ok = m344_check_value(
+        "Normal READ delta",
+        after->read_issue_count -
+            before->read_issue_count,
+        reads);
+
+    ok &= m344_check_value(
+        "Tail READ delta",
+        after->tail_read_issue_count -
+            before->tail_read_issue_count,
+        0u);
+
+    ok &= m344_check_value(
+        "ERASE entry delta",
+        after->erase_enter_count -
+            before->erase_enter_count,
+        erases);
+
+    ok &= m344_check_value(
+        "ERASE issue delta",
+        after->erase_issue_count -
+            before->erase_issue_count,
+        erases);
+
+    ok &= m344_check_value(
+        "PROGRAM issue delta",
+        after->program_issue_count -
+            before->program_issue_count,
+        programs);
+
+    ok &= m344_check_value(
+        "Verify READ delta",
+        after->verify_read_issue_count -
+            before->verify_read_issue_count,
+        verifies);
+
+    ok &= m344_check_value(
+        "Fault hit delta",
+        after->fault_hit_count -
+            before->fault_hit_count,
+        faults);
+
+    ok &= m344_check_value(
+        "Fault pending",
+        after->fault_pending,
+        0u);
+
+    return ok;
+}
+
+static bool m344_verify_block(
+    const char *label,
+    const uint8_t *expected)
+{
+    if (!m344_check_session())
+        return false;
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    if (!m344_check_value(
+            "Verify: Fault pending before READ",
+            before.fault_pending, 0u))
+        return false;
+
+    memset(raw_buffer, 0x5Au,
+           RAW_BLOCK_SIZE);
+
+    uint32_t result =
+        raw_read(M344_OFFSET,
+                 RAW_BLOCK_SIZE);
+
+    raw_test_get_stats(&after);
+
+    bool ok = m344_check_raw(
+        label, result);
+
+    ok &= m344_check_stats_delta(
+        &before, &after,
+        1u, 0u, 0u, 0u, 0u);
+
+    if (result != RAW_ERR_OK)
+        return false;
+
+    ok &= m344_check(
+        "Physical data area comparison",
+        memcmp(
+            raw_buffer,
+            expected,
+            M344_META_POS) == 0);
+
+    ok &= m344_check(
+        "Physical metadata comparison",
+        memcmp(
+            &raw_buffer[M344_META_POS],
+            &expected[M344_META_POS],
+            DISK_METADATA_SIZE) == 0);
+
+    ok &= m344_check(
+        "Physical full 4096 B comparison",
+        memcmp(
+            raw_buffer,
+            expected,
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m344_check_value(
+        "Physical block CRC32",
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE),
+        crc32_compute(
+            expected,
+            RAW_BLOCK_SIZE));
+
+    ok &= m344_check_session();
+
+    return ok;
+}
+
+static bool m344_test_a(void) {
+    bool ok = m344_check(
+        "A: Initial owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+
+    ok &= m344_check(
+        "A: Initial handshake idle",
+        m344_flags_idle());
+
+    ok &= m344_check(
+        "A: Initial session absent",
+        !raw_session_matches(0u) &&
+        !raw_session_matches(1u));
+
+    if (!ok)
+        return false;
+
+    if (!m344_check_raw(
+            "A: RAW ACQUIRE Drive B",
+            raw_acquire(M344_DRIVE)))
+        return false;
+
+    if (!m344_check_session())
+        return false;
+
+    if (!m344_check_raw(
+            "A: Original block READ",
+            raw_read(M344_OFFSET,
+                     RAW_BLOCK_SIZE)))
+        return false;
+
+    memcpy(
+        m344_backup,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m344_original_crc =
+        crc32_compute(
+            m344_backup,
+            RAW_BLOCK_SIZE);
+
+    if (!m344_verify_block(
+            "A: Independent backup READ",
+            m344_backup))
+        return false;
+
+    m344_backup_valid = true;
+
+    //
+    // Construct valid metadata different
+    // from the original physical record.
+    //
+    memset(
+        &m344_metadata,
+        0,
+        sizeof(m344_metadata));
+
+    m344_metadata.size = 256256u;
+
+    memcpy(
+        m344_metadata.filename,
+        "fault.dsk",
+        sizeof("fault.dsk"));
+
+    if (!m344_check_value(
+            "A: Test metadata encode",
+            disk_metadata_encode(
+                M344_DRIVE,
+                &m344_metadata,
+                m344_encoded),
+            DISK_METADATA_OK))
+        return false;
+
+    //
+    // Avoid WRITE skip even if the original
+    // metadata already equals fault.dsk.
+    //
+    if (memcmp(
+            m344_encoded,
+            &m344_backup[M344_META_POS],
+            DISK_METADATA_SIZE) == 0) {
+
+        m344_metadata.size = 128u;
+
+        if (!m344_check_value(
+                "A: Alternate metadata encode",
+                disk_metadata_encode(
+                    M344_DRIVE,
+                    &m344_metadata,
+                    m344_encoded),
+                DISK_METADATA_OK))
+            return false;
+    }
+
+    ok = m344_check(
+        "A: WRITE target differs",
+        memcmp(
+            m344_encoded,
+            &m344_backup[M344_META_POS],
+            DISK_METADATA_SIZE) != 0);
+
+    //
+    // INVALIDATE must also require WRITE.
+    //
+    bool original_empty = true;
+
+    for (uint32_t i = 0u;
+         i < DISK_METADATA_SIZE;
+         ++i) {
+
+        if (m344_backup[M344_META_POS + i]
+                != 0xFFu) {
+
+            original_empty = false;
+            break;
+        }
+    }
+
+    ok &= m344_check(
+        "A: INVALIDATE target differs",
+        !original_empty);
+
+    return ok;
+}
+
+static void m344_prepare_expected(
+    const m344_case_t *tc)
+{
+    //
+    // Construct the complete WRITE target.
+    //
+    memcpy(
+        m344_target,
+        m344_backup,
+        RAW_BLOCK_SIZE);
+
+    switch (tc->operation) {
+
+    case M344_OP_READ:
+
+        break;
+
+    case M344_OP_WRITE:
+
+        memcpy(
+            &m344_target[M344_META_POS],
+            m344_encoded,
+            DISK_METADATA_SIZE);
+
+        break;
+
+    case M344_OP_INVALIDATE:
+
+        memset(
+            &m344_target[M344_META_POS],
+            0xFFu,
+            DISK_METADATA_SIZE);
+
+        break;
+    }
+
+    //
+    // No ERASE:
+    // physical Flash must remain unchanged.
+    //
+    if (tc->expected_erase == 0u) {
+
+        memcpy(
+            m344_expected,
+            m344_backup,
+            RAW_BLOCK_SIZE);
+
+        return;
+    }
+
+    //
+    // ERASE has physically completed.
+    //
+    memset(
+        m344_expected,
+        0xFFu,
+        RAW_BLOCK_SIZE);
+
+    //
+    // Completion faults are injected after
+    // the specified PROGRAM has completed.
+    //
+    uint32_t programmed_bytes =
+        tc->expected_program *
+        M344_PAGE_SIZE;
+
+    memcpy(
+        m344_expected,
+        m344_target,
+        programmed_bytes);
+}
+
+//
+// Restore original physical block.
+//
+// Never restore while a fault remains armed.
+// Never release ownership before restoration
+// has been independently verified.
+//
+static bool m344_restore(void) {
+    if (!m344_restore_required)
+        return true;
+
+    bool ok = m344_check(
+        "Restore: Backup valid",
+        m344_backup_valid);
+
+    ok &= m344_check_value(
+        "Restore: Backup CRC32",
+        crc32_compute(
+            m344_backup,
+            RAW_BLOCK_SIZE),
+        m344_original_crc);
+
+    ok &= m344_check(
+        "Restore: Session safe",
+        m344_session_safe());
+
+    if (!ok)
+        return false;
+
+    //
+    // Cancel any unconsumed fault before
+    // issuing restoration requests.
+    //
+    if (!m344_check(
+            "Restore: Fault disarm",
+            raw_test_disarm()))
+        return false;
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    if (!m344_check_value(
+            "Restore: Fault pending",
+            before.fault_pending,
+            0u))
+        return false;
+
+    memcpy(
+        raw_buffer,
+        m344_backup,
+        RAW_BLOCK_SIZE);
+
+    uint32_t result =
+        raw_write(M344_OFFSET,
+                  RAW_BLOCK_SIZE);
+
+    raw_test_get_stats(&after);
+
+    bool write_ok = m344_check_raw(
+        "Restore: Original block WRITE",
+        result);
+
+    bool stats_ok =
+        m344_check_stats_delta(
+            &before, &after,
+            0u, 1u, 16u, 1u, 0u);
+
+    if (result != RAW_ERR_OK ||
+        !m344_session_safe())
+        return false;
+
+    //
+    // Do not skip physical verification
+    // merely because a statistics check failed.
+    //
+    bool verified =
+        m344_verify_block(
+            "Restore: Independent READ",
+            m344_backup);
+
+    if (!verified)
+        return false;
+
+    m344_restored_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    bool crc_ok = m344_check_value(
+        "Restore: Original CRC32",
+        m344_restored_crc,
+        m344_original_crc);
+
+    if (!crc_ok)
+        return false;
+
+    m344_restore_required = false;
+    m344_restore_confirmed = true;
+
+    ++m344_restore_count;
+
+    return write_ok && stats_ok;
+}
+
+static bool m344_run_case(
+    const m344_case_t *tc)
+{
+    m344_check(tc->name, true);
+
+    bool ok = m344_check(
+        "Case: Backup valid",
+        m344_backup_valid);
+
+    ok &= m344_check(
+        "Case: Restoration not pending",
+        !m344_restore_required);
+
+    ok &= m344_check_session();
+
+    if (!ok)
+        return false;
+
+    m344_prepare_expected(tc);
+
+    //
+    // Prepare input/output sentinels.
+    //
+    disk_metadata_t output;
+    disk_metadata_t output_saved;
+    disk_metadata_t input;
+    disk_metadata_t input_saved;
+
+    memset(&output, 0xA5u,
+           sizeof(output));
+
+    memcpy(
+        &output_saved,
+        &output,
+        sizeof(output));
+
+    memcpy(
+        &input,
+        &m344_metadata,
+        sizeof(input));
+
+    memcpy(
+        &input_saved,
+        &input,
+        sizeof(input));
+
+    disk_metadata_error_t error = {
+        UINT32_MAX,
+        UINT32_MAX
+    };
+
+    raw_test_stats_t before;
+    raw_test_stats_t armed;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    if (!m344_check_value(
+            "Case: Initial fault pending",
+            before.fault_pending, 0u))
+        return false;
+
+    //
+    // Arm one-shot fault.
+    //
+    bool arm_ok;
+
+    if (tc->fault ==
+            RAW_TEST_FAULT_PROGRAM) {
+
+        arm_ok =
+            raw_test_arm_program(
+                tc->fault_page);
+
+    } else {
+
+        arm_ok =
+            raw_test_arm(tc->fault);
+    }
+
+    if (!m344_check(
+            "Case: Fault armed",
+            arm_ok))
+        return false;
+
+    raw_test_get_stats(&armed);
+
+    if (!m344_check(
+            "Case: Fault pending after arm",
+            armed.fault_pending != 0u))
+        return false;
+
+    //
+    // Any WRITE / INVALIDATE may modify Flash
+    // if the fault or product code is defective.
+    //
+    // Set restoration required BEFORE the API.
+    //
+    if (tc->operation != M344_OP_READ) {
+
+        m344_restore_required = true;
+        m344_restore_confirmed = false;
+    }
+
+    disk_metadata_result_t result;
+
+    switch (tc->operation) {
+
+    case M344_OP_READ:
+
+        result = disk_metadata_read(
+            M344_DRIVE,
+            &output,
+            &error);
+
+        break;
+
+    case M344_OP_WRITE:
+
+        result = disk_metadata_write(
+            M344_DRIVE,
+            &input,
+            &error);
+
+        break;
+
+    case M344_OP_INVALIDATE:
+
+        result = disk_metadata_invalidate(
+            M344_DRIVE,
+            &error);
+
+        break;
+
+    default:
+
+        m344_check(
+            "Case: Invalid operation",
+            false);
+
+        return false;
+    }
+
+    //
+    // Capture all failure information before
+    // issuing another RAW request.
+    //
+    uint32_t client_detail =
+        raw_get_detail();
+
+    raw_test_get_stats(&after);
+
+    ok = m344_check_value(
+        "Case: Metadata API result",
+        (uint32_t)result,
+        (uint32_t)tc->expected_result);
+
+    ok &= m344_check_value(
+        "Case: Metadata RAW error",
+        error.raw_error,
+        tc->expected_raw_error);
+
+    ok &= m344_check_value(
+        "Case: Metadata RAW detail",
+        error.raw_detail,
+        tc->expected_raw_detail);
+
+    ok &= m344_check_value(
+        "Case: RAW client detail",
+        client_detail,
+        tc->expected_raw_detail);
+
+    ok &= m344_check_stats_delta(
+        &before, &after,
+        1u,
+        tc->expected_erase,
+        tc->expected_program,
+        tc->expected_verify,
+        1u);
+
+    if (tc->operation == M344_OP_READ) {
+
+        ok &= m344_check(
+            "Case: READ output retained",
+            memcmp(
+                &output,
+                &output_saved,
+                sizeof(output)) == 0);
+    }
+
+    if (tc->operation == M344_OP_WRITE) {
+
+        ok &= m344_check(
+            "Case: WRITE input retained",
+            memcmp(
+                &input,
+                &input_saved,
+                sizeof(input)) == 0);
+    }
+
+    ok &= m344_check_session();
+
+    //
+    // Cancel a possible unconsumed fault
+    // before independent physical READ.
+    //
+    if (!m344_session_safe())
+        return false;
+
+    if (!m344_check(
+            "Case: Fault disarm",
+            raw_test_disarm()))
+        return false;
+
+    //
+    // Independently verify actual Flash.
+    // Run even when API result checks failed.
+    //
+    bool physical_ok =
+        m344_verify_block(
+            "Case: Independent physical READ",
+            m344_expected);
+
+    ok &= physical_ok;
+
+    //
+    // If the physical block is confirmed
+    // unchanged, no restoration WRITE is needed.
+    //
+    if (physical_ok &&
+        tc->expected_erase == 0u) {
+
+        m344_restore_required = false;
+        m344_restore_confirmed = true;
+    }
+
+    //
+    // Unexpected modification during READ
+    // also requires restoration.
+    //
+    if (!physical_ok) {
+
+        m344_restore_required = true;
+        m344_restore_confirmed = false;
+    }
+
+    //
+    // Restore after every destructive case,
+    // even when the case itself failed.
+    //
+    bool restored = m344_restore();
+
+    ok &= restored;
+
+    if (ok)
+        ++m344_cases_completed;
+
+    return m344_check(
+        "Case: Completion", ok);
+}
+
+static bool m344_test_k(void) {
+    bool ok = m344_check(
+        "K: Backup valid",
+        m344_backup_valid);
+
+    ok &= m344_check(
+        "K: Restoration not pending",
+        !m344_restore_required);
+
+    ok &= m344_check_session();
+
+    if (!ok)
+        return false;
+
+    if (!m344_check(
+            "K: Fault disarm",
+            raw_test_disarm()))
+        return false;
+
+    bool verified =
+        m344_verify_block(
+            "K: Final original block READ",
+            m344_backup);
+
+    if (!verified) {
+
+        m344_restore_required = true;
+        m344_restore_confirmed = false;
+
+        return false;
+    }
+
+    m344_restored_crc =
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+
+    ok = m344_check_value(
+        "K: Final original CRC32",
+        m344_restored_crc,
+        m344_original_crc);
+
+    if (!ok) {
+
+        m344_restore_required = true;
+        m344_restore_confirmed = false;
+
+        return false;
+    }
+
+    m344_restore_confirmed = true;
+
+    return true;
+}
+
+static bool m344_release(void) {
+    if (!m344_check(
+            "Release: Restoration not pending",
+            !m344_restore_required))
+        return false;
+
+    if (!m344_check(
+            "Release: Session safe",
+            m344_session_safe()))
+        return false;
+
+    if (!m344_check(
+            "Release: Fault disarm",
+            raw_test_disarm()))
+        return false;
+
+    if (!m344_check_raw(
+            "K: RAW RELEASE",
+            raw_release()))
+        return false;
+
+    bool ok = m344_check(
+        "K: Drive A session absent",
+        !raw_session_matches(0u));
+
+    ok &= m344_check(
+        "K: Drive B session absent",
+        !raw_session_matches(M344_DRIVE));
+
+    ok &= m344_check(
+        "K: Owner NONE",
+        flash_owner_get() == FLASH_OWNER_NONE);
+
+    return ok;
+}
+
+static void m344_core1_entry(void) {
+    bool ok = m344_test_a();
+
+    //
+    // Execute B-J in order.
+    // Stop at the first failed case.
+    //
+    if (ok) {
+
+        for (uint32_t i = 0u;
+             i < M344_CASE_COUNT;
+             ++i) {
+
+            if (!m344_run_case(
+                    &m344_cases[i])) {
+
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    if (ok)
+        ok = m344_test_k();
+
+    //
+    // Cleanup is independent of test success.
+    //
+    // If a restoration attempt already failed,
+    // retain the backup and ownership rather
+    // than automatically retrying.
+    //
+    if (m344_restore_required) {
+
+        m344_check(
+            "Cleanup: Restoration pending",
+            false);
+
+        ok = false;
+    }
+
+    //
+    // Cancel faults whenever the handshake
+    // is safely idle.
+    //
+    if (m344_flags_idle()) {
+
+        ok &= m344_check(
+            "Cleanup: Fault disarm",
+            raw_test_disarm());
+
+    } else {
+
+        ok &= m344_check(
+            "Cleanup: Handshake idle",
+            false);
+    }
+
+    //
+    // Release only after restoration has
+    // been confirmed or no WRITE was attempted.
+    //
+    if (!m344_restore_required &&
+        raw_session_matches(M344_DRIVE)) {
+
+        ok &= m344_release();
+    }
+
+    raw_test_get_stats(
+        &m344_final_stats);
+
+    m344_check(
+        "Core1 test completion", ok);
+
+    atomic_store_explicit(
+        &m344_done,
+        true,
+        memory_order_release);
+
+    while (true)
+        tight_loop_contents();
+}
+
+static void m344_poll(void) {
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+static uint8_t m344_memory_pattern(
+    uint32_t address)
+{
+    return (uint8_t)(
+        address ^
+        (address >> 8) ^
+        0x96u);
+}
+
+static void m344_prepare_memory(void) {
+    for (uint32_t i = 0u;
+         i < 65536u;
+         ++i) {
+
+        mem[i] =
+            m344_memory_pattern(i);
+    }
+}
+
+static bool m344_memory_retained(void) {
+    for (uint32_t i = 0u;
+         i < 65536u;
+         ++i) {
+
+        if (mem[i] !=
+            m344_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+static void m344_final_checks(void) {
+    const raw_test_stats_t *s =
+        &m344_final_stats;
+
+    m344_check_value(
+        "L: Completed fault cases",
+        m344_cases_completed,
+        M344_CASE_COUNT);
+
+    m344_check_value(
+        "L: Restoration count",
+        m344_restore_count,
+        6u);
+
+    m344_check(
+        "L: Backup valid",
+        m344_backup_valid);
+
+    m344_check(
+        "L: Restoration confirmed",
+        m344_restore_confirmed);
+
+    m344_check(
+        "L: Restoration not pending",
+        !m344_restore_required);
+
+    m344_check_value(
+        "L: Restored CRC32",
+        m344_restored_crc,
+        m344_original_crc);
+
+    m344_check_value(
+        "L: RAW normal READ issues",
+        s->read_issue_count,
+        27u);
+
+    m344_check_value(
+        "L: RAW tail READ issues",
+        s->tail_read_issue_count,
+        0u);
+
+    m344_check_value(
+        "L: RAW ERASE entries",
+        s->erase_enter_count,
+        12u);
+
+    m344_check_value(
+        "L: RAW ERASE issues",
+        s->erase_issue_count,
+        12u);
+
+    m344_check_value(
+        "L: RAW PROGRAM issues",
+        s->program_issue_count,
+        137u);
+
+    m344_check_value(
+        "L: RAW Verify READ issues",
+        s->verify_read_issue_count,
+        8u);
+
+    m344_check_value(
+        "L: Fault hits",
+        s->fault_hit_count,
+        9u);
+
+    m344_check_value(
+        "L: Fault pending",
+        s->fault_pending,
+        0u);
+
+    m344_check(
+        "L: 64 KiB memory retention",
+        m344_memory_retained());
+
+    m344_check(
+        "L: Final all idle",
+        m344_all_idle());
+}
+
+static void m344_print_results(void) {
+    for (uint32_t i = 0u;
+         i < m344_log_count;
+         ++i) {
+
+        const m344_log_t *p =
+            &m344_log[i];
+
+        printf(
+            "   %s: %s"
+            " (actual=%lu expected=%lu)\n",
+            p->label,
+            p->actual == p->expected ?
+                "PASS" : "FAIL",
+            (unsigned long)p->actual,
+            (unsigned long)p->expected);
+
+        tud_task();
+    }
+
+    printf(
+        "\nFault test summary:\n"
+        "   Cases completed=%lu/%lu\n"
+        "   Restoration count=%lu\n",
+        (unsigned long)m344_cases_completed,
+        (unsigned long)M344_CASE_COUNT,
+        (unsigned long)m344_restore_count);
+
+    printf(
+        "\nBlock verification:\n"
+        "   Backup valid=%u\n"
+        "   Original CRC32=%08lX\n"
+        "   Restored CRC32=%08lX\n"
+        "   Restore required=%u\n"
+        "   Restore confirmed=%u\n",
+        (unsigned int)m344_backup_valid,
+        (unsigned long)m344_original_crc,
+        (unsigned long)m344_restored_crc,
+        (unsigned int)m344_restore_required,
+        (unsigned int)m344_restore_confirmed);
+
+    printf("   Original metadata:");
+
+    for (uint32_t i = 0u;
+         i < DISK_METADATA_SIZE;
+         ++i) {
+
+        printf(
+            " %02X",
+            (unsigned int)
+                m344_backup[M344_META_POS + i]);
+    }
+
+    printf("\n");
+
+    const raw_test_stats_t *s =
+        &m344_final_stats;
+
+    printf(
+        "\nRAW statistics:\n"
+        "   Normal READ issues=%lu\n"
+        "   Tail READ issues=%lu\n"
+        "   ERASE state entries=%lu\n"
+        "   ERASE issues=%lu\n"
+        "   PROGRAM issues=%lu\n"
+        "   Verify READ issues=%lu\n"
+        "   Fault hits=%lu\n"
+        "   Fault pending=%lu\n",
+        (unsigned long)s->read_issue_count,
+        (unsigned long)s->tail_read_issue_count,
+        (unsigned long)s->erase_enter_count,
+        (unsigned long)s->erase_issue_count,
+        (unsigned long)s->program_issue_count,
+        (unsigned long)s->verify_read_issue_count,
+        (unsigned long)s->fault_hit_count,
+        (unsigned long)s->fault_pending);
+
+    printf(
+        "\nChecks=%lu errors=%lu\n"
+        "Logs stored=%lu dropped=%lu\n"
+        "MODE 34 SUBTEST 4: %s\n",
+        (unsigned long)m344_checks,
+        (unsigned long)m344_errors,
+        (unsigned long)m344_log_count,
+        (unsigned long)m344_log_dropped,
+        m344_errors == 0u &&
+        m344_log_dropped == 0u &&
+        m344_restore_confirmed &&
+        !m344_restore_required ?
+            "ALL PASS" : "FAIL");
+
+    if (m344_restore_required) {
+
+        printf(
+            "\nWARNING:\n"
+            "Original block restoration "
+            "is not confirmed.\n"
+            "Backup retained in SRAM.\n"
+            "Do not reset or power off.\n");
+    }
+
+    if (flash_owner_get() != FLASH_OWNER_NONE) {
+
+        printf(
+            "\nWARNING:\n"
+            "Flash ownership not released.\n"
+            "Do not start Z80.\n");
+    }
+}
+
+int z80_test_main(void) {
+    //
+    // Keep external Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\n------ rp2350 start ------\n"
+        "CP/M Step 7-5-4-4:\n"
+        "Disk metadata Flash test\n"
+        "Test mode: 34\n"
+        "Subtest: 4\n"
+        "Metadata fault injection / restoration\n"
+        "Destructive test: Drive B only\n"
+        "Test address: %08lX\n"
+        "Fault cases: %lu\n",
+        (unsigned long)M344_ADDRESS,
+        (unsigned long)M344_CASE_COUNT);
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool geometry_ok =
+        flp_ok &&
+        sector_size[0] == 128u &&
+        sector_size[1] == 128u &&
+        drive_size[0] == 2047u &&
+        drive_size[1] == 2047u;
+
+    printf(
+        "Floppy geometry: %s\n",
+        geometry_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        geometry_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    if (!raw_ok || !m344_all_idle()) {
+
+        printf("Initialization: FAIL\n");
+
+        while (true) {
+
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m344_checks = 0u;
+    m344_errors = 0u;
+    m344_log_count = 0u;
+    m344_log_dropped = 0u;
+
+    m344_cases_completed = 0u;
+    m344_restore_count = 0u;
+
+    m344_backup_valid = false;
+    m344_restore_required = false;
+    m344_restore_confirmed = false;
+
+    m344_original_crc = 0u;
+    m344_restored_crc = 0u;
+
+    m344_prepare_memory();
+
+    atomic_store_explicit(
+        &m344_done,
+        false,
+        memory_order_relaxed);
+
+    printf(
+        "Launching Core1 fault tests...\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m344_core1_entry);
+
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+        &m344_done,
+        memory_order_acquire)) {
+
+        m344_poll();
+
+        if (!timeout &&
+            (uint32_t)(time_us_32() - start) >=
+                M344_TIMEOUT_US) {
+
+            timeout = true;
+
+            printf(
+                "Overall test timeout: FAIL\n"
+                "Keeping services active...\n"
+                "Do not reset or power off.\n");
+        }
+    }
+
+    uint32_t elapsed =
+        (uint32_t)(time_us_32() - start);
+
+    if (timeout) {
+
+        m344_check(
+            "Overall test timeout",
+            false);
+    }
+
+    m344_final_checks();
+    m344_print_results();
+
+    printf(
+        "Total elapsed=%lu us\n",
+        (unsigned long)elapsed);
+
+    while (true)
+        m344_poll();
+}
+
+#undef M344_DRIVE
+#undef M344_OFFSET
+#undef M344_ADDRESS
+#undef M344_META_POS
+#undef M344_PAGE_SIZE
+#undef M344_PAGE_COUNT
+#undef M344_LOG_MAX
+#undef M344_TIMEOUT_US
+#undef M344_CASE_COUNT
+
+#endif // MODE 34 SUBTEST 4
 
 #endif // MODE >= 19

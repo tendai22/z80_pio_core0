@@ -44,7 +44,7 @@
 // 3: FLOPPY boundary / metadata protection
 // 4: Metadata fault injection / restoration
 //
-#define RAW34_SUBTEST 3
+#define RAW34_SUBTEST 4
 
 //
 // MODE 34 SUBTEST 3 geometry selection.
