@@ -427,19 +427,11 @@ int z80_test_main(void) {
     stdio_init_all();
     cdc_wait_connected();
     printf("\r\n------ rp2350b start ---------------\r\n"
-#if XS35_SUBTEST == 3
-           "CP/M Step 35-4-3: xs Flash integration\r\n"
+            "CP/M Step 35-2: xs argument parsing test\r\n"
            "Test mode: 35\r\n"
-           "Subtest: 3\r\n"
-           "Destructive test: Drive B only\r\n"
-#else
-           "CP/M Step 35-6-2: xs fault injection\r\n"
-           "Test mode: 35\r\n"
-           "Subtest: 4\r\n"
-           "Phase 1: Non-destructive tests\r\n"
-#endif
-           "Test address: %08lX\r\n",
-           (unsigned long)M353_ADDRESS);
+           "Subtest: %u\r\n"
+           "Core0 only / No Flash access\r\n",
+           (unsigned)XS35_SUBTEST);
 
     checks = 0u;
     errors = 0u;
