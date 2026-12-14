@@ -46,12 +46,13 @@
 // 3: xs Flash integration
 // 4: xs fault injection / restoration
 // 5: xs RELEASE failure interlock
+// 6: Boot Monitor RELEASE interlock
 //
-#define XS35_SUBTEST 5
+#define XS35_SUBTEST 6
 
 #if Z80_TEST_8_3_MODE == 35
 
-#if XS35_SUBTEST < 1 || XS35_SUBTEST > 5
+#if XS35_SUBTEST < 1 || XS35_SUBTEST > 6
 #error "Invalid XS35_SUBTEST"
 #endif
 
@@ -159,7 +160,7 @@
 //
 // RAW RELEASE fault injection.
 //
-#if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 5
+#if Z80_TEST_8_3_MODE == 35 && (XS35_SUBTEST == 5 || XS35_SUBTEST == 6)
 
 #define RAW_TEST_ENABLE_RELEASE_FAULT 1
 

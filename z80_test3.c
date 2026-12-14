@@ -3478,5 +3478,275 @@ int z80_test_main(void)
 #undef M355_TIMEOUT_US
 
 #endif // MODE 35 SUBTEST 5
+#if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 6
+
+//
+// MODE 35 SUBTEST 6:
+//
+// Interactive Boot Monitor RELEASE interlock.
+//
+// Core0: CDC / QMI / FLOPPY / RAW services.
+// Core1: Boot Monitor.
+//
+// Non-destructive test.
+// Z80 remains in RESET.
+//
+
+#define M356_DRIVE   1u
+#define M356_OFFSET  0x0003F000u
+
+_Static_assert(NUM_DRIVE == 2u,
+               "Invalid drive count");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "Invalid Drive B capacity");
+
+_Static_assert(RAW_BLOCK_SIZE == 4096u,
+               "Invalid RAW block size");
+
+_Static_assert(M356_OFFSET ==
+                   DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+               "Invalid test offset");
+
+//
+// Verify the original physical block
+// before arming RELEASE fault.
+//
+static bool m356_check_original(void)
+{
+    if (raw_acquire(M356_DRIVE) != RAW_ERR_OK) {
+
+        vuprintf(
+            "Initial RAW ACQUIRE: FAIL\r\n");
+
+        return false;
+    }
+
+    uint32_t error =
+        raw_read(
+            M356_OFFSET,
+            RAW_BLOCK_SIZE);
+
+    uint32_t crc = 0u;
+
+    if (error == RAW_ERR_OK) {
+
+        crc = crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE);
+    }
+
+    //
+    // Release once, even if READ failed.
+    //
+    uint32_t release_error =
+        raw_release();
+
+    if (release_error != RAW_ERR_OK) {
+
+        vuprintf(
+            "Initial RAW RELEASE: FAIL\r\n");
+
+        return false;
+    }
+
+    if (error != RAW_ERR_OK) {
+
+        vuprintf(
+            "Initial physical READ: FAIL\r\n");
+
+        return false;
+    }
+
+    vuprintf(
+        "Original CRC32=%08lX\r\n",
+        (unsigned long)crc);
+
+    return true;
+}
+
+//
+// Core1 entry.
+//
+static void m356_core1_entry(void)
+{
+    if (!m356_check_original()) {
+
+        vuprintf(
+            "Original block check: FAIL\r\n");
+
+        for (;;)
+            tight_loop_contents();
+    }
+
+    if (bm_test_raw_release_failed() ||
+        raw_session_matches(0u) ||
+        raw_session_matches(1u) ||
+        flash_owner_get() != FLASH_OWNER_NONE) {
+
+        vuprintf(
+            "Initial session state: FAIL\r\n");
+
+        for (;;)
+            tight_loop_contents();
+    }
+
+    vuprintf(
+        "Initial session state: PASS\r\n");
+
+    //
+    // Arm one-shot RELEASE failure.
+    //
+    if (!raw_test_arm(
+            RAW_TEST_FAULT_RELEASE)) {
+
+        vuprintf(
+            "Arm RELEASE fault: FAIL\r\n");
+
+        for (;;)
+            tight_loop_contents();
+    }
+
+    vuprintf(
+        "Arm RELEASE fault: PASS\r\n"
+        "Enter xs b as the first command.\r\n");
+
+    //
+    // Run the actual production Boot Monitor.
+    //
+    boot_monitor_run();
+
+    //
+    // Returning from Boot Monitor is unexpected.
+    // Never start Z80 in this test.
+    //
+    vuprintf(
+        "\r\nFAIL: Boot Monitor returned.\r\n"
+        "Z80 startup inhibited by test.\r\n");
+
+    for (;;)
+        tight_loop_contents();
+}
+
+//
+// Core0 service polling.
+//
+static void m356_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+//
+// MODE 35 SUBTEST 6 entry.
+//
+int z80_test_main(void)
+{
+    //
+    // Keep Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "------ rp2350b start ---------------\r\n"
+        "\r\n"
+        "CP/M Step 35-6-3: Boot Monitor interlock\r\n"
+        "Test mode: 35\r\n"
+        "Subtest: 6\r\n"
+        "Non-destructive interactive test\r\n");
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok =
+        flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\r\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool geometry_ok =
+        flp_ok &&
+        sector_size[0] == 128u &&
+        sector_size[1] == 128u &&
+        drive_size[0] == 2047u &&
+        drive_size[1] == 2047u;
+
+    printf(
+        "Floppy geometry: %s\r\n",
+        geometry_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        geometry_ok &&
+        raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\r\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    bool initial_idle =
+        raw_ok &&
+        raw_service_is_idle() &&
+        !raw_service_has_session() &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        pt_issue_ready() &&
+        pt_floppy_issue_ready() &&
+        flp_service_is_idle() &&
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+
+    printf(
+        "Initial service idle: %s\r\n",
+        initial_idle ? "PASS" : "FAIL");
+
+    if (!initial_idle) {
+
+        for (;;) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    printf(
+        "Launching Core1 Boot Monitor...\r\n");
+
+    multicore_launch_core1(
+        m356_core1_entry);
+
+    for (;;)
+        m356_poll();
+}
+
+#undef M356_DRIVE
+#undef M356_OFFSET
+
+#endif // MODE 35 SUBTEST 6
 
 #endif // MODE >= 35

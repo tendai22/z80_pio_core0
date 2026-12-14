@@ -875,7 +875,7 @@ static bool raw_crc_poll(void) {
 static bool raw_write_allowed(void) {
 
 #if (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1) || \
-    (Z80_TEST_8_3_MODE == 35 && (XS35_SUBTEST <= 2 || XS35_SUBTEST == 5))
+    (Z80_TEST_8_3_MODE == 35 && (XS35_SUBTEST <= 2 || XS35_SUBTEST >= 5))
 
     //
     // Non-destructive tests.
