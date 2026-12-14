@@ -3594,21 +3594,38 @@ static void m356_core1_entry(void)
     vuprintf(
         "Initial session state: PASS\r\n");
 
-    //
-    // Arm one-shot RELEASE failure.
-    //
-    if (!raw_test_arm(
-            RAW_TEST_FAULT_RELEASE)) {
+//
+// Select fault injection sequence.
+//
+#if M356_DOUBLE_FAULT == 1
+
+    const raw_test_fault_t fault =
+        RAW_TEST_FAULT_READ_RELEASE;
+
+    vuprintf(
+        "Fault sequence: READ + RELEASE\r\n");
+
+#else
+
+    const raw_test_fault_t fault =
+        RAW_TEST_FAULT_RELEASE;
+
+    vuprintf(
+        "Fault sequence: RELEASE only\r\n");
+
+#endif
+
+    if (!raw_test_arm(fault)) {
 
         vuprintf(
-            "Arm RELEASE fault: FAIL\r\n");
+            "Arm fault: FAIL\r\n");
 
         for (;;)
             tight_loop_contents();
     }
 
     vuprintf(
-        "Arm RELEASE fault: PASS\r\n"
+        "Arm fault: PASS\r\n"
         "Enter xs b as the first command.\r\n");
 
     //

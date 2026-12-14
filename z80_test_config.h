@@ -36,7 +36,7 @@
 // 35: CP/M Step 7-5-4-5: xs command test
 
 
-#define Z80_TEST_8_3_MODE 35
+#define Z80_TEST_8_3_MODE 26
 
 //
 // MODE 35 subtest selection.
@@ -48,7 +48,24 @@
 // 5: xs RELEASE failure interlock
 // 6: Boot Monitor RELEASE interlock
 //
-#define XS35_SUBTEST 6
+#define XS35_SUBTEST 5
+
+
+//
+// MODE 35 SUBTEST 6 fault selection.
+//
+// 0: RELEASE failure only.
+// 1: READ followed by RELEASE failure.
+//
+#define M356_DOUBLE_FAULT 1
+
+#if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 6
+
+#if M356_DOUBLE_FAULT != 0 && M356_DOUBLE_FAULT != 1
+#error "Invalid M356_DOUBLE_FAULT"
+#endif
+
+#endif
 
 #if Z80_TEST_8_3_MODE == 35
 

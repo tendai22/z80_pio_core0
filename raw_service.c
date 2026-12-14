@@ -245,6 +245,7 @@ bool raw_test_arm(raw_test_fault_t fault)
 #if RAW_TEST_ENABLE_RELEASE_FAULT
 
     case RAW_TEST_FAULT_RELEASE:
+    case RAW_TEST_FAULT_READ_RELEASE:
 
 #endif
         break;
@@ -313,6 +314,38 @@ static bool raw_test_take_fault(
     raw_test_fault_t fault,
     uint32_t page)
 {
+#if RAW_TEST_ENABLE_RELEASE_FAULT
+
+    //
+    // Combined READ / RELEASE fault.
+    //
+    // Consume READ fault and leave
+    // RELEASE fault pending.
+    //
+    if (fault == RAW_TEST_FAULT_READ &&
+        page == 0u) {
+
+        unsigned int expected =
+            RAW_TEST_FAULT_READ_RELEASE;
+
+        if (atomic_compare_exchange_strong_explicit(
+                &raw_test_fault,
+                &expected,
+                RAW_TEST_FAULT_RELEASE,
+                memory_order_acq_rel,
+                memory_order_acquire)) {
+
+            RAW_TEST_COUNT(raw_test_fault_hits);
+
+            return true;
+        }
+    }
+
+#endif
+
+    //
+    // Existing one-shot fault processing.
+    //
     unsigned int expected =
         raw_test_encode(fault, page);
 
