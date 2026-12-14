@@ -36,7 +36,7 @@
 // 35: CP/M Step 7-5-4-5: xs command test
 
 
-#define Z80_TEST_8_3_MODE 35
+#define Z80_TEST_8_3_MODE 26
 
 //
 // MODE 35 subtest selection.
@@ -46,7 +46,7 @@
 // 3: xs Flash integration
 // 4: xs fault injection / restoration
 //
-#define XS35_SUBTEST 4
+#define XS35_SUBTEST 3
 
 #if Z80_TEST_8_3_MODE == 35
 

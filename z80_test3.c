@@ -1063,6 +1063,7 @@ static uint32_t m353_restored_crc;
 static bool m353_backup_valid;
 static bool m353_restore_required;
 static bool m353_restore_confirmed;
+static bool m353_restore_attempted;
 
 static uint32_t m353_checks;
 static uint32_t m353_errors;
@@ -1540,6 +1541,9 @@ static bool m353_test_guard(void) {
     return m353_verify_expected();
 }
 
+
+
+
 //
 // Core1 integration test sequence.
 //
@@ -1676,6 +1680,307 @@ static bool m353_run_tests(void) {
 
 #endif // XS35_SUBTEST == 3
 #if XS35_SUBTEST == 4
+
+//
+// Verify physical Flash state after
+// destructive fault injection.
+//
+static bool m354_verify_fault_block(void) {
+    if (!m353_acquire())
+        return false;
+
+    bool ok = m353_read_block();
+
+    if (ok) {
+
+        uint32_t actual_crc =
+            crc32_compute(
+                raw_buffer,
+                RAW_BLOCK_SIZE);
+
+        uint32_t expected_crc =
+            crc32_compute(
+                m353_expected,
+                RAW_BLOCK_SIZE);
+
+        vuprintf(
+            "   Expected CRC32=%08lX\r\n"
+            "   Actual   CRC32=%08lX\r\n",
+            (unsigned long)expected_crc,
+            (unsigned long)actual_crc);
+
+        ok &= m353_check(
+            "Fault block CRC32",
+            actual_crc == expected_crc);
+
+        ok &= m353_check(
+            "Fault block full compare",
+            memcmp(
+                raw_buffer,
+                m353_expected,
+                RAW_BLOCK_SIZE) == 0);
+    }
+
+    bool released = m353_release();
+
+    return ok && released;
+}
+
+static bool m353_restore(void);
+
+//
+// Execute one destructive xs fault test.
+//
+// Each case starts from the original block
+// and restores it before returning.
+//
+static bool m354_test_write_fault(
+    const char *name,
+    raw_test_fault_t fault,
+    uint32_t page)
+{
+    vuprintf("\r\n%s\r\n", name);
+
+    //
+    // Determine expected operation counts.
+    //
+    uint32_t programs;
+    uint32_t verifies;
+
+    switch (fault) {
+
+    case RAW_TEST_FAULT_ERASE:
+
+        programs = 0u;
+        verifies = 0u;
+        break;
+
+    case RAW_TEST_FAULT_PROGRAM:
+
+        if (!m353_check(
+                "Fault page range",
+                page >= 1u && page <= 16u))
+            return false;
+
+        programs = page;
+        verifies = 0u;
+        break;
+
+    case RAW_TEST_FAULT_VERIFY_READ:
+    case RAW_TEST_FAULT_VERIFY_CRC:
+
+        programs = 16u;
+        verifies = 1u;
+        break;
+
+    default:
+
+        return m353_check(
+            "Invalid fault type", false);
+    }
+
+    //
+    // Safety checks before destructive test.
+    //
+    if (!m353_check(
+            "Destructive test safety",
+            m353_backup_valid &&
+            !m353_restore_required &&
+            m353_session_released() &&
+            !bm_test_raw_release_failed() &&
+            crc32_compute(
+                m353_backup,
+                RAW_BLOCK_SIZE)
+                    == m353_original_crc))
+        return false;
+
+    //
+    // Verify original physical block.
+    //
+    memcpy(
+        m353_expected,
+        m353_backup,
+        RAW_BLOCK_SIZE);
+
+    if (!m353_verify_expected())
+        return false;
+
+    //
+    // Build expected complete WRITE image.
+    //
+    if (!m353_expect_valid(
+            256256u, "fault.dsk"))
+        return false;
+
+    //
+    // Ensure this is not an identical update.
+    //
+    if (!m353_check(
+            "Metadata update required",
+            memcmp(
+                m353_expected + M353_META_POS,
+                m353_backup + M353_META_POS,
+                DISK_METADATA_SIZE) != 0))
+        return false;
+
+    //
+    // Convert complete WRITE image into
+    // expected physical state after fault.
+    //
+    uint32_t programmed_bytes =
+        programs * 256u;
+
+    memset(
+        m353_expected + programmed_bytes,
+        0xFF,
+        RAW_BLOCK_SIZE - programmed_bytes);
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    if (!m353_check(
+            "No pending fault",
+            before.fault_pending == 0u))
+        return false;
+
+    //
+    // Arm one-shot fault.
+    //
+    bool armed;
+
+    if (fault == RAW_TEST_FAULT_PROGRAM)
+        armed = raw_test_arm_program(page);
+    else
+        armed = raw_test_arm(fault);
+
+    if (!m353_check(
+            "Arm WRITE fault",
+            armed))
+        return false;
+
+    //
+    // Mark restoration necessary BEFORE
+    // executing the destructive command.
+    //
+    m353_restore_required = true;
+    m353_restore_confirmed = false;
+    m353_restore_attempted = false;
+
+    char text[] = "xs b 256256 fault.dsk";
+
+    vuprintf(
+        "\r\n] xs b 256256 fault.dsk\r\n");
+
+    bool result =
+        bm_test_xs_execute(text);
+
+    raw_test_get_stats(&after);
+
+    //
+    // Check command result and ownership.
+    //
+    bool ok = m353_check(
+        "Command rejected",
+        !result);
+
+    ok &= m353_check(
+        "Fault consumed",
+        after.fault_pending == 0u);
+
+    ok &= m353_check(
+        "Exactly one fault hit",
+        after.fault_hit_count -
+            before.fault_hit_count == 1u);
+
+    ok &= m353_check(
+        "RAW session released",
+        m353_session_released());
+
+    ok &= m353_check(
+        "Release failure not latched",
+        !bm_test_raw_release_failed());
+
+    //
+    // Check RAW operation counts.
+    //
+    ok &= m353_check(
+        "Normal READ count",
+        after.read_issue_count -
+            before.read_issue_count == 2u);
+
+    ok &= m353_check(
+        "Tail READ count",
+        after.tail_read_issue_count -
+            before.tail_read_issue_count == 0u);
+
+    ok &= m353_check(
+        "ERASE entry count",
+        after.erase_enter_count -
+            before.erase_enter_count == 1u);
+
+    ok &= m353_check(
+        "ERASE issue count",
+        after.erase_issue_count -
+            before.erase_issue_count == 1u);
+
+    ok &= m353_check(
+        "PROGRAM issue count",
+        after.program_issue_count -
+            before.program_issue_count == programs);
+
+    ok &= m353_check(
+        "Verify READ count",
+        after.verify_read_issue_count -
+            before.verify_read_issue_count == verifies);
+
+    //
+    // Remove any unexpected pending fault
+    // before verification or restoration.
+    //
+    if (after.fault_pending != 0u) {
+
+        bool disarmed = raw_test_disarm();
+
+        m353_check(
+            "Disarm pending fault",
+            disarmed);
+
+        if (!disarmed)
+            return false;
+    }
+
+    //
+    // Never access Flash if ownership
+    // release cannot be confirmed.
+    //
+    if (!m353_session_released() ||
+        bm_test_raw_release_failed())
+        return false;
+
+    //
+    // Independent physical verification.
+    //
+    bool verified =
+        m354_verify_fault_block();
+
+    ok &= m353_check(
+        "Physical fault state",
+        verified);
+
+    //
+    // Restore even if verification failed.
+    //
+    bool restored =
+        m353_restore();
+
+    ok &= m353_check(
+        "Original block restored",
+        restored);
+
+    return ok;
+}
 
 //
 // Check that no destructive operation
@@ -1915,11 +2220,79 @@ static bool m353_run_tests(void) {
         return false;
 
     //
-    // No destructive operation was required.
+    // Non-destructive phase completed.
     //
-    return m353_check(
-        "Restoration not required",
+    if (!m353_check(
+            "Restoration not required",
+            !m353_restore_required))
+        return false;
+
+    //
+    // D: ERASE completion fault.
+    //
+    if (!m354_test_write_fault(
+            "D: ERASE completion fault",
+            RAW_TEST_FAULT_ERASE,
+            0u))
+        return false;
+
+    //
+    // E-1: PROGRAM page 1 fault.
+    //
+    if (!m354_test_write_fault(
+            "E-1: PROGRAM page 1 fault",
+            RAW_TEST_FAULT_PROGRAM,
+            1u))
+        return false;
+
+    //
+    // E-2: PROGRAM page 8 fault.
+    //
+    if (!m354_test_write_fault(
+            "E-2: PROGRAM page 8 fault",
+            RAW_TEST_FAULT_PROGRAM,
+            8u))
+        return false;
+
+    //
+    // F: Verify READ fault.
+    //
+    if (!m354_test_write_fault(
+            "F: Verify READ fault",
+            RAW_TEST_FAULT_VERIFY_READ,
+            0u))
+        return false;
+
+    //
+    // G: Verify CRC fault.
+    //
+    if (!m354_test_write_fault(
+            "G: Verify CRC fault",
+            RAW_TEST_FAULT_VERIFY_CRC,
+            0u))
+        return false;
+
+    //
+    // Final fault injection state.
+    //
+    raw_test_stats_t stats;
+
+    raw_test_get_stats(&stats);
+
+    bool ok = m353_check(
+        "Total fault hits",
+        stats.fault_hit_count == 7u);
+
+    ok &= m353_check(
+        "No pending fault",
+        stats.fault_pending == 0u);
+
+    ok &= m353_check(
+        "Final restoration confirmed",
+        m353_restore_confirmed &&
         !m353_restore_required);
+
+    return ok;
 }
 
 #endif // XS35_SUBTEST == 4
@@ -1943,6 +2316,21 @@ static bool m353_restore(void) {
             "Restoration permitted",
             !bm_test_raw_release_failed()))
         return false;
+
+    m353_restore_attempted = true;
+
+#if XS35_SUBTEST == 4
+
+    raw_test_stats_t stats;
+
+    raw_test_get_stats(&stats);
+
+    if (!m353_check(
+            "No pending fault before restoration",
+            stats.fault_pending == 0u))
+        return false;
+
+#endif
 
     //
     // Reuse the existing session only when
@@ -2018,7 +2406,7 @@ static void m353_core1_entry(void) {
     // Restoration is required even if the
     // integration sequence failed.
     //
-    if (m353_restore_required) {
+    if (m353_restore_required && !m353_restore_attempted) {
 
         bool restored = m353_restore();
 
@@ -2140,9 +2528,14 @@ int z80_test_main(void) {
     printf(
         "------ rp2350b start ---------------\r\n"
         "\r\n"
+#if XS35_SUBTEST == 3
         "CP/M Step 35-4-3: xs Flash integration\r\n"
+#else
+        "CP/M Step 35-6-2: xs fault injection\r\n"
+#endif
         "Test mode: 35\r\n"
-        "Subtest: 3\r\n"
+        "Subtest: %u\r\n", (unsigned)XS35_SUBTEST);
+    printf(
         "Destructive test: Drive B only\r\n"
         "Test address: %08lX\r\n",
         (unsigned long)M353_ADDRESS);
@@ -2203,6 +2596,7 @@ int z80_test_main(void) {
     m353_backup_valid = false;
     m353_restore_required = false;
     m353_restore_confirmed = false;
+    m353_restore_attempted = false;
 
     m353_original_crc = 0u;
     m353_restored_crc = 0u;
@@ -2259,22 +2653,18 @@ int z80_test_main(void) {
             m353_backup,
             RAW_BLOCK_SIZE) == m353_original_crc);
 
-#if XS35_SUBTEST == 3
-
     m353_final_check(
         "Restoration confirmed",
         m353_restore_confirmed);
 
     m353_final_check(
+        "Restoration not pending",
+        !m353_restore_required);
+
+    m353_final_check(
         "Original / restored CRC32",
         m353_original_crc ==
             m353_restored_crc);
-
-#elif XS35_SUBTEST == 4
-    m353_final_check(
-        "No restoration performed",
-        !m353_restore_confirmed);
-#endif
 
     m353_final_check(
         "64 KiB memory retained",
