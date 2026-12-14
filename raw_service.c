@@ -242,7 +242,11 @@ bool raw_test_arm(raw_test_fault_t fault)
     case RAW_TEST_FAULT_VERIFY_CRC:
 
 #endif
+#if RAW_TEST_ENABLE_RELEASE_FAULT
 
+    case RAW_TEST_FAULT_RELEASE:
+
+#endif
         break;
 
     default:
@@ -696,6 +700,23 @@ static void raw_execute_release(void) {
         return;
     }
 
+#if RAW_TEST_ENABLE_RELEASE_FAULT
+
+    //
+    // Inject RELEASE failure before changing
+    // ownership or session state.
+    //
+    if (raw_test_take_fault(
+            RAW_TEST_FAULT_RELEASE, 0u)) {
+
+        raw_publish_result(
+            RAW_ERR_INTERNAL, 0u);
+
+        return;
+    }
+
+#endif
+
     if (!flash_owner_release(FLASH_OWNER_RAW)) {
 
         raw_publish_result(RAW_ERR_INTERNAL, 0u);
@@ -854,7 +875,7 @@ static bool raw_crc_poll(void) {
 static bool raw_write_allowed(void) {
 
 #if (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1) || \
-    (Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST <= 2)
+    (Z80_TEST_8_3_MODE == 35 && (XS35_SUBTEST <= 2 || XS35_SUBTEST == 5))
 
     //
     // Non-destructive tests.

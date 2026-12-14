@@ -2718,5 +2718,765 @@ int z80_test_main(void) {
 #undef M353_TIMEOUT_US
 
 #endif // MODE 35 SUBTEST 3
+#if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 5
+
+//
+// MODE 35 SUBTEST 5:
+//
+// RAW RELEASE failure interlock.
+//
+// Non-destructive test.
+// Z80 remains in RESET.
+// RAW session intentionally remains active.
+//
+
+#define M355_DRIVE       1u
+#define M355_OFFSET      0x0003F000u
+#define M355_ADDRESS     0x003FF000u
+#define M355_TIMEOUT_US  30000000u
+
+_Static_assert(NUM_DRIVE == 2u,
+               "Invalid drive count");
+
+_Static_assert(FLASH_SIZE == 0x00400000u,
+               "Invalid Flash capacity");
+
+_Static_assert(DRIVE_B_SIZE == 0x00040000u,
+               "Invalid Drive B capacity");
+
+_Static_assert(RAW_BLOCK_SIZE == 4096u,
+               "Invalid RAW block size");
+
+_Static_assert(M355_OFFSET ==
+                   DRIVE_B_SIZE - RAW_BLOCK_SIZE,
+               "Invalid test offset");
+
+_Static_assert(M355_ADDRESS ==
+                   FLASH_SIZE - RAW_BLOCK_SIZE,
+               "Invalid test address");
+
+static _Alignas(4) uint8_t
+    m355_backup[RAW_BLOCK_SIZE];
+
+static uint32_t m355_original_crc;
+
+static bool m355_backup_valid;
+
+static uint32_t m355_checks;
+static uint32_t m355_errors;
+
+static atomic_bool m355_done;
+
+//
+// Core1 check and report.
+//
+static bool m355_check(
+    const char *name,
+    bool pass)
+{
+    ++m355_checks;
+
+    if (!pass)
+        ++m355_errors;
+
+    vuprintf(
+        "   %s: %s\r\n",
+        name,
+        pass ? "PASS" : "FAIL");
+
+    return pass;
+}
+
+//
+// RAW handshake idle.
+//
+static bool m355_flags_idle(void)
+{
+    return
+        raw_flag_load(&raw_shared.trigger) == 0u &&
+        raw_flag_load(&raw_shared.ack) == 0u &&
+        raw_flag_load(&raw_shared.result) == 0u;
+}
+
+//
+// Core1 session released.
+//
+static bool m355_session_released(void)
+{
+    return
+        !raw_session_matches(0u) &&
+        !raw_session_matches(M355_DRIVE) &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        m355_flags_idle();
+}
+
+//
+// Core1 session retained.
+//
+static bool m355_session_retained(void)
+{
+    return
+        !raw_session_matches(0u) &&
+        raw_session_matches(M355_DRIVE) &&
+        flash_owner_get() == FLASH_OWNER_RAW &&
+        m355_flags_idle();
+}
+
+//
+// Check absence of destructive operations.
+//
+static bool m355_no_write(
+    const raw_test_stats_t *stats)
+{
+    return
+        stats->tail_read_issue_count == 0u &&
+        stats->erase_enter_count == 0u &&
+        stats->erase_issue_count == 0u &&
+        stats->program_issue_count == 0u &&
+        stats->verify_read_issue_count == 0u;
+}
+
+//
+// A: Backup original physical block.
+//
+static bool m355_backup_block(void)
+{
+    vuprintf(
+        "\r\nA: Backup original block\r\n");
+
+    if (!m355_check(
+            "Initial session released",
+            m355_session_released()))
+        return false;
+
+    if (!m355_check(
+            "Initial RELEASE latch clear",
+            !bm_test_raw_release_failed()))
+        return false;
+
+    if (!m355_check(
+            "RAW ACQUIRE",
+            raw_acquire(M355_DRIVE) == RAW_ERR_OK))
+        return false;
+
+    if (!m355_check(
+            "Drive B session",
+            m355_session_retained()))
+        return false;
+
+    if (!m355_check(
+            "Physical READ",
+            raw_read(
+                M355_OFFSET,
+                RAW_BLOCK_SIZE) == RAW_ERR_OK))
+        return false;
+
+    memcpy(
+        m355_backup,
+        raw_buffer,
+        RAW_BLOCK_SIZE);
+
+    m355_original_crc =
+        crc32_compute(
+            m355_backup,
+            RAW_BLOCK_SIZE);
+
+    //
+    // Independent second READ.
+    //
+    memset(
+        raw_buffer,
+        0x5A,
+        RAW_BLOCK_SIZE);
+
+    if (!m355_check(
+            "Second physical READ",
+            raw_read(
+                M355_OFFSET,
+                RAW_BLOCK_SIZE) == RAW_ERR_OK))
+        return false;
+
+    bool ok = m355_check(
+        "Backup full block compare",
+        memcmp(
+            raw_buffer,
+            m355_backup,
+            RAW_BLOCK_SIZE) == 0);
+
+    ok &= m355_check(
+        "Backup CRC32",
+        crc32_compute(
+            raw_buffer,
+            RAW_BLOCK_SIZE) == m355_original_crc);
+
+    m355_backup_valid = ok;
+
+    vuprintf(
+        "   Original CRC32=%08lX\r\n",
+        (unsigned long)m355_original_crc);
+
+    bool released = m355_check(
+        "RAW RELEASE",
+        raw_release() == RAW_ERR_OK);
+
+    ok &= released;
+
+    ok &= m355_check(
+        "RAW session released",
+        m355_session_released());
+
+    return ok;
+}
+
+//
+// B/C: RELEASE fault and latch.
+//
+static bool m355_test_release_fault(void)
+{
+    vuprintf(
+        "\r\nB/C: RELEASE fault and latch\r\n");
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    if (!m355_check(
+            "Initial session released",
+            m355_session_released()))
+        return false;
+
+    if (!m355_check(
+            "Initial RELEASE latch clear",
+            !bm_test_raw_release_failed()))
+        return false;
+
+    if (!m355_check(
+            "No pending fault",
+            before.fault_pending == 0u))
+        return false;
+
+    if (!m355_check(
+            "Arm RELEASE fault",
+            raw_test_arm(
+                RAW_TEST_FAULT_RELEASE)))
+        return false;
+
+    //
+    // Execute display-only command.
+    //
+    char text[] = "xs b";
+
+    vuprintf("\r\n] xs b\r\n");
+
+    bool result =
+        bm_test_xs_execute(text);
+
+    raw_test_get_stats(&after);
+
+    bool ok = m355_check(
+        "Command rejected",
+        !result);
+
+    ok &= m355_check(
+        "Fault consumed",
+        after.fault_pending == 0u);
+
+    ok &= m355_check(
+        "Exactly one fault hit",
+        after.fault_hit_count -
+            before.fault_hit_count == 1u);
+
+    ok &= m355_check(
+        "Exactly one normal READ",
+        after.read_issue_count -
+            before.read_issue_count == 1u);
+
+    ok &= m355_check(
+        "RELEASE error latched",
+        bm_test_raw_release_failed());
+
+    ok &= m355_check(
+        "RAW session retained",
+        m355_session_retained());
+
+    ok &= m355_check(
+        "RAW handshake idle",
+        m355_flags_idle());
+
+    ok &= m355_check(
+        "No destructive operation",
+        m355_no_write(&after));
+
+    return ok;
+}
+
+//
+// D: Reject xs command after RELEASE failure.
+//
+static bool m355_test_blocked_command(
+    const char *command)
+{
+    char text[128];
+
+    size_t length = strlen(command);
+
+    if (!m355_check(
+            "Command length",
+            length < sizeof(text)))
+        return false;
+
+    memcpy(
+        text,
+        command,
+        length + 1u);
+
+    if (!m355_check(
+            "RELEASE latch already set",
+            bm_test_raw_release_failed()))
+        return false;
+
+    if (!m355_check(
+            "Initial session retained",
+            m355_session_retained()))
+        return false;
+
+    raw_test_stats_t before;
+    raw_test_stats_t after;
+
+    raw_test_get_stats(&before);
+
+    //
+    // Preserve shared RAW request fields.
+    //
+    uint32_t saved_command = raw_shared.command;
+    uint32_t saved_drive   = raw_shared.drive;
+    uint32_t saved_offset  = raw_shared.offset;
+    uint32_t saved_length  = raw_shared.length;
+    uint32_t saved_error   = raw_shared.error;
+    uint32_t saved_detail  = raw_shared.detail;
+
+    vuprintf("\r\n] %s\r\n", command);
+
+    bool result =
+        bm_test_xs_execute(text);
+
+    raw_test_get_stats(&after);
+
+    bool ok = m355_check(
+        "Command rejected",
+        !result);
+
+    ok &= m355_check(
+        "RELEASE latch retained",
+        bm_test_raw_release_failed());
+
+    ok &= m355_check(
+        "RAW session retained",
+        m355_session_retained());
+
+    ok &= m355_check(
+        "No normal READ",
+        after.read_issue_count ==
+            before.read_issue_count);
+
+    ok &= m355_check(
+        "No destructive operation",
+        m355_no_write(&after));
+
+    ok &= m355_check(
+        "Fault hit count unchanged",
+        after.fault_hit_count ==
+            before.fault_hit_count);
+
+    ok &= m355_check(
+        "No pending fault",
+        after.fault_pending == 0u);
+
+    ok &= m355_check(
+        "RAW request fields retained",
+        raw_shared.command == saved_command &&
+        raw_shared.drive   == saved_drive &&
+        raw_shared.offset  == saved_offset &&
+        raw_shared.length  == saved_length);
+
+    ok &= m355_check(
+        "RAW result fields retained",
+        raw_shared.error  == saved_error &&
+        raw_shared.detail == saved_detail);
+
+    return ok;
+}
+
+//
+// Core1 test sequence.
+//
+static bool m355_run_tests(void)
+{
+    if (!m355_backup_block())
+        return false;
+
+    if (!m355_test_release_fault())
+        return false;
+
+    vuprintf(
+        "\r\nD: Commands blocked by latch\r\n");
+
+    static const char *const commands[] = {
+        "xs a",
+        "xs b",
+        "xs a 256256 fault.dsk",
+        "xs b 256256 fault.dsk",
+        "xs b *"
+    };
+
+    for (size_t i = 0u;
+         i < sizeof(commands) / sizeof(commands[0]);
+         ++i) {
+
+        if (!m355_test_blocked_command(
+                commands[i]))
+            return false;
+    }
+
+    //
+    // E: Final Core1 state.
+    //
+    vuprintf(
+        "\r\nE: Final Core1 state\r\n");
+
+    raw_test_stats_t stats;
+
+    raw_test_get_stats(&stats);
+
+    bool ok = m355_check(
+        "RELEASE latch retained",
+        bm_test_raw_release_failed());
+
+    ok &= m355_check(
+        "RAW session retained",
+        m355_session_retained());
+
+    ok &= m355_check(
+        "Total fault hits",
+        stats.fault_hit_count == 1u);
+
+    ok &= m355_check(
+        "No pending fault",
+        stats.fault_pending == 0u);
+
+    ok &= m355_check(
+        "Total normal READ count",
+        stats.read_issue_count == 3u);
+
+    ok &= m355_check(
+        "No destructive operation",
+        m355_no_write(&stats));
+
+    return ok;
+}
+
+//
+// Core1 entry.
+//
+// Never retry RELEASE.
+// Never force ownership release.
+//
+static void m355_core1_entry(void)
+{
+    bool ok = m355_run_tests();
+
+    m355_check(
+        "Integration sequence",
+        ok);
+
+    vuprintf(
+        "\r\nCore1 tests completed.\r\n");
+
+    while (!(vuart_read_status() & USART_TXRDY))
+        tight_loop_contents();
+
+    atomic_store_explicit(
+        &m355_done,
+        true,
+        memory_order_release);
+
+    for (;;)
+        tight_loop_contents();
+}
+
+//
+// Core0 service polling.
+//
+static void m355_poll(void)
+{
+    tud_task();
+
+    cdc_send_poll();
+    cdc_receive_poll();
+
+    pt_qmi_flash_poll();
+    pt_qmi_floppy_poll();
+
+    flp_service_poll();
+    raw_service_poll();
+
+    tight_loop_contents();
+}
+
+//
+// Memory retention sentinel.
+//
+static uint8_t m355_memory_pattern(
+    uint32_t address)
+{
+    return (uint8_t)(
+        address ^
+        (address >> 8) ^
+        0x96u);
+}
+
+static void m355_prepare_memory(void)
+{
+    for (uint32_t i = 0u; i < 65536u; ++i)
+        mem[i] = m355_memory_pattern(i);
+}
+
+static bool m355_memory_retained(void)
+{
+    for (uint32_t i = 0u; i < 65536u; ++i) {
+
+        if (mem[i] != m355_memory_pattern(i))
+            return false;
+    }
+
+    return true;
+}
+
+//
+// Core0 final check.
+//
+static void m355_final_check(
+    const char *name,
+    bool pass)
+{
+    ++m355_checks;
+
+    if (!pass)
+        ++m355_errors;
+
+    printf(
+        "   %s: %s\r\n",
+        name,
+        pass ? "PASS" : "FAIL");
+}
+
+//
+// MODE 35 SUBTEST 5 entry.
+//
+int z80_test_main(void)
+{
+    //
+    // Keep Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "------ rp2350b start ---------------\r\n"
+        "\r\n"
+        "CP/M Step 35-6-3: RAW RELEASE interlock\r\n"
+        "Test mode: 35\r\n"
+        "Subtest: 5\r\n"
+        "Non-destructive test\r\n"
+        "Test address: %08lX\r\n",
+        (unsigned long)M355_ADDRESS);
+
+    z80_pio_init();
+    z80_mem_init();
+    io_shared_init();
+
+    atomic_store_explicit(
+        &z80_reset_request,
+        false,
+        memory_order_relaxed);
+
+    atomic_store_explicit(
+        &z80_restart_request,
+        false,
+        memory_order_relaxed);
+
+    qmi_init();
+
+    bool flp_ok = flp_service_init();
+
+    printf(
+        "Floppy service initialization: %s\r\n",
+        flp_ok ? "PASS" : "FAIL");
+
+    bool geometry_ok =
+        flp_ok &&
+        sector_size[0] == 128u &&
+        sector_size[1] == 128u &&
+        drive_size[0] == 2047u &&
+        drive_size[1] == 2047u;
+
+    printf(
+        "Floppy geometry: %s\r\n",
+        geometry_ok ? "PASS" : "FAIL");
+
+    bool raw_ok =
+        geometry_ok && raw_service_init();
+
+    printf(
+        "RAW service initialization: %s\r\n",
+        raw_ok ? "PASS" : "FAIL");
+
+    bool initial_idle =
+        raw_ok &&
+        raw_service_is_idle() &&
+        !raw_service_has_session() &&
+        flash_owner_get() == FLASH_OWNER_NONE &&
+        pt_issue_ready() &&
+        pt_floppy_issue_ready() &&
+        flp_service_is_idle() &&
+        m355_flags_idle();
+
+    printf(
+        "Initial service idle: %s\r\n",
+        initial_idle ? "PASS" : "FAIL");
+
+    if (!initial_idle) {
+
+        for (;;) {
+            tud_task();
+            tight_loop_contents();
+        }
+    }
+
+    m355_checks = 0u;
+    m355_errors = 0u;
+    m355_backup_valid = false;
+    m355_original_crc = 0u;
+
+    m355_prepare_memory();
+
+    atomic_store_explicit(
+        &m355_done,
+        false,
+        memory_order_relaxed);
+
+    printf(
+        "Launching Core1 RELEASE tests...\r\n");
+
+    uint32_t start = time_us_32();
+
+    multicore_launch_core1(
+        m355_core1_entry);
+
+    bool timeout = false;
+
+    while (!atomic_load_explicit(
+        &m355_done,
+        memory_order_acquire)) {
+
+        m355_poll();
+
+        if (!timeout &&
+            (uint32_t)(time_us_32() - start)
+                >= M355_TIMEOUT_US) {
+
+            timeout = true;
+        }
+    }
+
+    uint32_t elapsed =
+        time_us_32() - start;
+
+    //
+    // F: Final Core0 verification.
+    //
+    printf(
+        "\r\nF: Final verification\r\n");
+
+    m355_final_check(
+        "Overall timeout",
+        !timeout);
+
+    m355_final_check(
+        "Backup valid",
+        m355_backup_valid);
+
+    m355_final_check(
+        "Backup CRC32 retained",
+        crc32_compute(
+            m355_backup,
+            RAW_BLOCK_SIZE) == m355_original_crc);
+
+    m355_final_check(
+        "64 KiB memory retained",
+        m355_memory_retained());
+
+    m355_final_check(
+        "RAW service idle",
+        raw_service_is_idle());
+
+    m355_final_check(
+        "Core0 RAW session retained",
+        raw_service_has_session());
+
+    m355_final_check(
+        "Flash owner RAW",
+        flash_owner_get() == FLASH_OWNER_RAW);
+
+    m355_final_check(
+        "RAW handshake idle",
+        m355_flags_idle());
+
+    m355_final_check(
+        "Lower Flash idle",
+        pt_issue_ready());
+
+    m355_final_check(
+        "Lower floppy idle",
+        pt_floppy_issue_ready());
+
+    m355_final_check(
+        "Floppy service idle",
+        flp_service_is_idle());
+
+    printf(
+        "\r\n"
+        "Original CRC32=%08lX\r\n"
+        "Checks=%lu\r\n"
+        "Errors=%lu\r\n"
+        "Elapsed=%lu us\r\n"
+        "MODE 35 SUBTEST 5: %s\r\n",
+        (unsigned long)m355_original_crc,
+        (unsigned long)m355_checks,
+        (unsigned long)m355_errors,
+        (unsigned long)elapsed,
+        m355_errors == 0u
+            ? "ALL PASS"
+            : "FAIL");
+
+    printf(
+        "\r\n"
+        "RAW session intentionally retained.\r\n"
+        "No automatic RELEASE retry.\r\n"
+        "Reset RP2350 before further operation.\r\n");
+
+    for (;;)
+        m355_poll();
+}
+
+#undef M355_DRIVE
+#undef M355_OFFSET
+#undef M355_ADDRESS
+#undef M355_TIMEOUT_US
+
+#endif // MODE 35 SUBTEST 5
 
 #endif // MODE >= 35

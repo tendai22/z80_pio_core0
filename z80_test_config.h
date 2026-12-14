@@ -36,7 +36,7 @@
 // 35: CP/M Step 7-5-4-5: xs command test
 
 
-#define Z80_TEST_8_3_MODE 26
+#define Z80_TEST_8_3_MODE 35
 
 //
 // MODE 35 subtest selection.
@@ -45,12 +45,13 @@
 // 2: xs metadata building
 // 3: xs Flash integration
 // 4: xs fault injection / restoration
+// 5: xs RELEASE failure interlock
 //
-#define XS35_SUBTEST 3
+#define XS35_SUBTEST 5
 
 #if Z80_TEST_8_3_MODE == 35
 
-#if XS35_SUBTEST < 1 || XS35_SUBTEST > 4
+#if XS35_SUBTEST < 1 || XS35_SUBTEST > 5
 #error "Invalid XS35_SUBTEST"
 #endif
 
@@ -145,7 +146,7 @@
 //
 #if (Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST >= 2) || \
     (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 4) || \
-    (Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 4)
+    (Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST >= 4)
 
 #define RAW_TEST_ENABLE_FAULT 1
 
@@ -153,6 +154,23 @@
 
 #define RAW_TEST_ENABLE_FAULT 0
 
+#endif
+
+//
+// RAW RELEASE fault injection.
+//
+#if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 5
+
+#define RAW_TEST_ENABLE_RELEASE_FAULT 1
+
+#else
+
+#define RAW_TEST_ENABLE_RELEASE_FAULT 0
+
+#endif
+
+#if RAW_TEST_ENABLE_RELEASE_FAULT && !RAW_TEST_ENABLE_FAULT
+#error "RAW RELEASE fault injection requires fault injection"
 #endif
 
 //
