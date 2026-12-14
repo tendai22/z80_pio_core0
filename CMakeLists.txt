@@ -112,6 +112,7 @@ target_sources(z80_pio_core0 PRIVATE
     crc16.c
     parse_utils.c
     disk_metadata.c
+    xmodem_packet.c
 )
 
 

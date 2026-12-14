@@ -33,10 +33,9 @@
 // 32: CP/M Step 7-5-4-2: CRC16 / decimal parsing test
 // 33: CP/M Step 7-5-4-3: Disk metadata pure function test
 // 34: CP/M Step 7-5-4-4: Disk metadata Flash test
-// 35: CP/M Step 7-5-4-5: xs command test
+// 36: CP/M Step 7-5-4-6: XMODEM packet test
 
-
-#define Z80_TEST_8_3_MODE 35
+#define Z80_TEST_8_3_MODE 26
 
 //
 // MODE 35 subtest selection.
@@ -133,7 +132,7 @@
 
 #define CPM18_FAULT_CASE 0
 
-#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 35
+#if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 36
 #error "Invalid Z80_TEST_8_3_MODE"
 #endif
 

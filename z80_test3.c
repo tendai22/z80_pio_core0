@@ -34,6 +34,7 @@
 #include "vuart.h"
 #include "z80_pio_internal.h"
 #include "z80_test.h"
+#include "xmodem_packet.h"
 
 #if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 1
 
@@ -3757,5 +3758,1267 @@ int z80_test_main(void)
 #undef M356_OFFSET
 
 #endif // MODE 35 SUBTEST 6
+#if Z80_TEST_8_3_MODE == 36
+
+//
+// MODE 36:
+// XMODEM packet unit test.
+//
+// Core0 only.
+// No Flash access.
+// No Core1 launch.
+//
+
+static uint32_t m36_checks;
+static uint32_t m36_errors;
+
+static void m36_check(
+    const char *name,
+    bool condition)
+{
+    ++m36_checks;
+
+    if (!condition)
+        ++m36_errors;
+
+    printf(
+        "   %s: %s\r\n",
+        name,
+        condition ? "PASS" : "FAIL");
+}
+
+//
+// A: Packet constants and payload size.
+//
+static void m36_test_constants(void)
+{
+    printf("\r\nA: Packet constants\r\n");
+
+    m36_check(
+        "SOH packet size",
+        XMODEM_SOH_PACKET_SIZE == 133u);
+
+    m36_check(
+        "STX packet size",
+        XMODEM_STX_PACKET_SIZE == 1029u);
+
+    m36_check(
+        "Maximum packet size",
+        XMODEM_MAX_PACKET_SIZE == 1029u);
+
+    m36_check(
+        "Packet overhead",
+        XMODEM_PACKET_OVERHEAD == 5u);
+
+    m36_check(
+        "First packet number",
+        XMODEM_FIRST_PACKET_NO == 1u);
+
+    printf("\r\nB: Payload size\r\n");
+
+    m36_check(
+        "SOH payload size",
+        xmodem_packet_data_length(
+            XMODEM_SOH) == 128u);
+
+    m36_check(
+        "STX payload size",
+        xmodem_packet_data_length(
+            XMODEM_STX) == 1024u);
+
+    m36_check(
+        "EOT rejected",
+        xmodem_packet_data_length(
+            XMODEM_EOT) == 0u);
+
+    m36_check(
+        "ACK rejected",
+        xmodem_packet_data_length(
+            XMODEM_ACK) == 0u);
+
+    m36_check(
+        "NAK rejected",
+        xmodem_packet_data_length(
+            XMODEM_NAK) == 0u);
+
+    m36_check(
+        "CAN rejected",
+        xmodem_packet_data_length(
+            XMODEM_CAN) == 0u);
+
+    m36_check(
+        "CRC request rejected",
+        xmodem_packet_data_length(
+            XMODEM_C) == 0u);
+
+    m36_check(
+        "00 rejected",
+        xmodem_packet_data_length(
+            0x00u) == 0u);
+
+    m36_check(
+        "FF rejected",
+        xmodem_packet_data_length(
+            0xFFu) == 0u);
+}
+
+//
+// Packet build test buffers.
+//
+static uint8_t m36_data[XMODEM_STX_DATA_SIZE];
+static uint8_t m36_packet[XMODEM_MAX_PACKET_SIZE + 2u];
+static uint8_t m36_expected[XMODEM_MAX_PACKET_SIZE];
+
+//
+// Test one packet build.
+//
+static void m36_test_build(
+    const char *name,
+    size_t data_length,
+    uint8_t packet_no,
+    uint8_t expected_type,
+    uint8_t expected_no_inv,
+    uint16_t expected_crc)
+{
+    printf("\r\n%s\r\n", name);
+
+    //
+    // Prepare source data.
+    //
+    for (size_t i = 0u; i < sizeof(m36_data); ++i)
+        m36_data[i] = (uint8_t)i;
+
+    //
+    // Initialize destination and guard bytes.
+    //
+    memset(m36_packet, 0xA5, sizeof(m36_packet));
+
+    uint8_t *packet = &m36_packet[1];
+
+    size_t expected_length =
+        data_length + 5u;
+
+    size_t packet_length = 0u;
+
+    //
+    // Prepare independent expected packet.
+    //
+    m36_expected[0] = expected_type;
+    m36_expected[1] = packet_no;
+    m36_expected[2] = expected_no_inv;
+
+    for (size_t i = 0u; i < data_length; ++i)
+        m36_expected[3u + i] = (uint8_t)i;
+
+    m36_expected[expected_length - 2u] =
+        (uint8_t)(expected_crc >> 8);
+
+    m36_expected[expected_length - 1u] =
+        (uint8_t)expected_crc;
+
+    //
+    // Build packet with exact capacity.
+    //
+    xmodem_packet_result_t result =
+        xmodem_packet_build(
+            packet,
+            expected_length,
+            packet_no,
+            m36_data,
+            data_length,
+            &packet_length);
+
+    m36_check(
+        "Build result",
+        result == XMODEM_PACKET_OK);
+
+    m36_check(
+        "Packet length",
+        packet_length == expected_length);
+
+    m36_check(
+        "Packet type",
+        packet[0] == expected_type);
+
+    m36_check(
+        "Packet number",
+        packet[1] == packet_no);
+
+    m36_check(
+        "Packet number complement",
+        packet[2] == expected_no_inv);
+
+    m36_check(
+        "Payload",
+        memcmp(
+            &packet[3],
+            &m36_expected[3],
+            data_length) == 0);
+
+    m36_check(
+        "CRC high byte",
+        packet[expected_length - 2u] ==
+            (uint8_t)(expected_crc >> 8));
+
+    m36_check(
+        "CRC low byte",
+        packet[expected_length - 1u] ==
+            (uint8_t)expected_crc);
+
+    m36_check(
+        "Complete packet",
+        memcmp(
+            packet,
+            m36_expected,
+            expected_length) == 0);
+
+    //
+    // Verify source data retention.
+    //
+    bool source_ok = true;
+
+    for (size_t i = 0u; i < sizeof(m36_data); ++i) {
+
+        if (m36_data[i] != (uint8_t)i) {
+            source_ok = false;
+            break;
+        }
+    }
+
+    m36_check(
+        "Source data retained",
+        source_ok);
+
+    //
+    // Verify destination boundaries.
+    //
+    m36_check(
+        "Leading guard",
+        m36_packet[0] == 0xA5u);
+
+    bool trailing_ok = true;
+
+    for (size_t i = expected_length + 1u;
+         i < sizeof(m36_packet);
+         ++i) {
+
+        if (m36_packet[i] != 0xA5u) {
+            trailing_ok = false;
+            break;
+        }
+    }
+
+    m36_check(
+        "Trailing guard / unused area",
+        trailing_ok);
+
+    printf(
+        "   Length: %lu bytes\r\n"
+        "   CRC16: %02X%02X\r\n",
+        (unsigned long)packet_length,
+        (unsigned)packet[expected_length - 2u],
+        (unsigned)packet[expected_length - 1u]);
+}
+
+//
+// C / D: SOH and STX packet build.
+//
+static void m36_test_build_packets(void)
+{
+    m36_test_build(
+        "C: SOH packet build",
+        128u,
+        0x01u,
+        0x01u,
+        0xFEu,
+        0xE80Au);
+
+    m36_test_build(
+        "D: STX packet build",
+        1024u,
+        0xA5u,
+        0x02u,
+        0x5Au,
+        0xC2E0u);
+}
+
+//
+// Test one valid received packet.
+//
+static void m36_test_validate(
+    const char *name,
+    size_t data_length,
+    uint8_t packet_type,
+    uint8_t packet_no,
+    uint8_t packet_no_inv,
+    uint16_t expected_crc)
+{
+    printf("\r\n%s\r\n", name);
+
+    size_t packet_length =
+        data_length + 5u;
+
+    //
+    // Prepare an independent received packet.
+    // Do not use xmodem_packet_build().
+    //
+    m36_expected[0] = packet_type;
+    m36_expected[1] = packet_no;
+    m36_expected[2] = packet_no_inv;
+
+    for (size_t i = 0u; i < data_length; ++i)
+        m36_expected[3u + i] = (uint8_t)i;
+
+    m36_expected[packet_length - 2u] =
+        (uint8_t)(expected_crc >> 8);
+
+    m36_expected[packet_length - 1u] =
+        (uint8_t)expected_crc;
+
+    //
+    // Prepare receive buffer and guards.
+    //
+    memset(m36_packet, 0xA5, sizeof(m36_packet));
+
+    uint8_t *packet = &m36_packet[1];
+
+    memcpy(
+        packet,
+        m36_expected,
+        packet_length);
+
+    //
+    // Initialize output information.
+    //
+    xmodem_packet_info_t info = {
+        .packet_no = 0xCCu,
+        .data = NULL,
+        .data_length = 0u
+    };
+
+    //
+    // Validate received packet.
+    //
+    xmodem_packet_result_t result =
+        xmodem_packet_validate(
+            packet,
+            packet_length,
+            &info);
+
+    m36_check(
+        "Validate result",
+        result == XMODEM_PACKET_OK);
+
+    m36_check(
+        "Packet number",
+        info.packet_no == packet_no);
+
+    m36_check(
+        "Payload length",
+        info.data_length == data_length);
+
+    m36_check(
+        "Payload pointer",
+        info.data == &packet[3]);
+
+    //
+    // Check payload only when the returned
+    // pointer and length are valid.
+    //
+    bool payload_ok =
+        result == XMODEM_PACKET_OK &&
+        info.data == &packet[3] &&
+        info.data_length == data_length &&
+        memcmp(
+            info.data,
+            &m36_expected[3],
+            data_length) == 0;
+
+    m36_check(
+        "Payload contents",
+        payload_ok);
+
+    //
+    // Verify complete packet retention.
+    //
+    m36_check(
+        "Received packet retained",
+        memcmp(
+            packet,
+            m36_expected,
+            packet_length) == 0);
+
+    //
+    // Verify guard bytes and unused area.
+    //
+    m36_check(
+        "Leading guard",
+        m36_packet[0] == 0xA5u);
+
+    bool trailing_ok = true;
+
+    for (size_t i = packet_length + 1u;
+         i < sizeof(m36_packet);
+         ++i) {
+
+        if (m36_packet[i] != 0xA5u) {
+            trailing_ok = false;
+            break;
+        }
+    }
+
+    m36_check(
+        "Trailing guard / unused area",
+        trailing_ok);
+
+    printf(
+        "   Packet number: %02X\r\n"
+        "   Payload length: %lu bytes\r\n",
+        (unsigned)info.packet_no,
+        (unsigned long)info.data_length);
+}
+
+//
+// E / F: SOH and STX packet validation.
+//
+static void m36_test_validate_packets(void)
+{
+    m36_test_validate(
+        "E: SOH packet validation",
+        128u,
+        0x01u,
+        0x01u,
+        0xFEu,
+        0xE80Au);
+
+    m36_test_validate(
+        "F: STX packet validation",
+        1024u,
+        0x02u,
+        0xA5u,
+        0x5Au,
+        0xC2E0u);
+}
+
+//
+// G: Packet number arithmetic.
+//
+static void m36_test_packet_numbers(void)
+{
+    printf("\r\nG: Packet number arithmetic\r\n");
+
+    uint32_t next_errors = 0u;
+    uint32_t prev_errors = 0u;
+    uint32_t next_prev_errors = 0u;
+    uint32_t prev_next_errors = 0u;
+
+    for (unsigned i = 0u; i < 256u; ++i) {
+
+        uint8_t no = (uint8_t)i;
+
+        //
+        // Independent expected values.
+        //
+        uint8_t expected_next =
+            i == 255u ? 0u : (uint8_t)(i + 1u);
+
+        uint8_t expected_prev =
+            i == 0u ? 255u : (uint8_t)(i - 1u);
+
+        uint8_t next =
+            xmodem_packet_next_no(no);
+
+        uint8_t prev =
+            xmodem_packet_prev_no(no);
+
+        if (next != expected_next)
+            ++next_errors;
+
+        if (prev != expected_prev)
+            ++prev_errors;
+
+        if (xmodem_packet_prev_no(next) != no)
+            ++next_prev_errors;
+
+        if (xmodem_packet_next_no(prev) != no)
+            ++prev_next_errors;
+    }
+
+    m36_check(
+        "next_no: all 256 values",
+        next_errors == 0u);
+
+    m36_check(
+        "prev_no: all 256 values",
+        prev_errors == 0u);
+
+    m36_check(
+        "prev(next(no)): all 256 values",
+        next_prev_errors == 0u);
+
+    m36_check(
+        "next(prev(no)): all 256 values",
+        prev_next_errors == 0u);
+
+    //
+    // Explicit wraparound checks.
+    //
+    m36_check(
+        "254 -> 255",
+        xmodem_packet_next_no(254u) == 255u);
+
+    m36_check(
+        "255 -> 0",
+        xmodem_packet_next_no(255u) == 0u);
+
+    m36_check(
+        "0 -> 1",
+        xmodem_packet_next_no(0u) == 1u);
+
+    m36_check(
+        "1 -> 0",
+        xmodem_packet_prev_no(1u) == 0u);
+
+    m36_check(
+        "0 -> 255",
+        xmodem_packet_prev_no(0u) == 255u);
+
+    m36_check(
+        "255 -> 254",
+        xmodem_packet_prev_no(255u) == 254u);
+
+    printf(
+        "   next errors: %lu\r\n"
+        "   prev errors: %lu\r\n"
+        "   prev(next) errors: %lu\r\n"
+        "   next(prev) errors: %lu\r\n",
+        (unsigned long)next_errors,
+        (unsigned long)prev_errors,
+        (unsigned long)next_prev_errors,
+        (unsigned long)prev_next_errors);
+}
+
+//
+// H: Build / validate all SOH packet numbers.
+//
+static void m36_test_all_packet_numbers(void)
+{
+    printf("\r\nH: All SOH packet numbers\r\n");
+
+    uint32_t build_errors = 0u;
+    uint32_t header_errors = 0u;
+    uint32_t validate_errors = 0u;
+    uint32_t info_errors = 0u;
+    uint32_t crc_errors = 0u;
+
+    //
+    // Same payload for every packet.
+    //
+    for (size_t i = 0u; i < sizeof(m36_data); ++i)
+        m36_data[i] = (uint8_t)i;
+
+    uint8_t *packet = &m36_packet[1];
+
+    for (unsigned i = 0u; i < 256u; ++i) {
+
+        uint8_t no = (uint8_t)i;
+
+        size_t packet_length = 0u;
+
+        xmodem_packet_result_t result =
+            xmodem_packet_build(
+                packet,
+                XMODEM_SOH_PACKET_SIZE,
+                no,
+                m36_data,
+                XMODEM_SOH_DATA_SIZE,
+                &packet_length);
+
+        if (result != XMODEM_PACKET_OK ||
+            packet_length != 133u) {
+
+            ++build_errors;
+            continue;
+        }
+
+        //
+        // Independent header expectation.
+        //
+        if (packet[0] != 0x01u ||
+            packet[1] != no ||
+            packet[2] != (uint8_t)(255u - i)) {
+
+            ++header_errors;
+        }
+
+        //
+        // CRC must be independent of packet number.
+        //
+        if (packet[131] != 0xE8u ||
+            packet[132] != 0x0Au) {
+
+            ++crc_errors;
+        }
+
+        xmodem_packet_info_t info = {
+            .packet_no = 0xCCu,
+            .data = NULL,
+            .data_length = 0u
+        };
+
+        result = xmodem_packet_validate(
+            packet,
+            packet_length,
+            &info);
+
+        if (result != XMODEM_PACKET_OK) {
+
+            ++validate_errors;
+            continue;
+        }
+
+        if (info.packet_no != no ||
+            info.data != &packet[3] ||
+            info.data_length != 128u) {
+
+            ++info_errors;
+        }
+    }
+
+    m36_check(
+        "Build: all 256 values",
+        build_errors == 0u);
+
+    m36_check(
+        "Header: all 256 values",
+        build_errors == 0u &&
+        header_errors == 0u);
+
+    m36_check(
+        "CRC independent of packet number",
+        build_errors == 0u &&
+        crc_errors == 0u);
+
+    m36_check(
+        "Validate: all 256 values",
+        build_errors == 0u &&
+        validate_errors == 0u);
+
+    m36_check(
+        "Packet information: all 256 values",
+        build_errors == 0u &&
+        validate_errors == 0u &&
+        info_errors == 0u);
+
+    printf(
+        "   Packet numbers tested: 256\r\n"
+        "   Build errors: %lu\r\n"
+        "   Header errors: %lu\r\n"
+        "   CRC errors: %lu\r\n"
+        "   Validate errors: %lu\r\n"
+        "   Information errors: %lu\r\n",
+        (unsigned long)build_errors,
+        (unsigned long)header_errors,
+        (unsigned long)crc_errors,
+        (unsigned long)validate_errors,
+        (unsigned long)info_errors);
+}
+
+//
+// I: STX packet number boundaries.
+//
+static void m36_test_stx_number_boundaries(void)
+{
+    m36_test_build(
+        "I-1: STX build / No.255",
+        1024u,
+        0xFFu,
+        0x02u,
+        0x00u,
+        0xC2E0u);
+
+    m36_test_validate(
+        "I-2: STX validate / No.255",
+        1024u,
+        0x02u,
+        0xFFu,
+        0x00u,
+        0xC2E0u);
+
+    m36_test_build(
+        "I-3: STX build / No.0",
+        1024u,
+        0x00u,
+        0x02u,
+        0xFFu,
+        0xC2E0u);
+
+    m36_test_validate(
+        "I-4: STX validate / No.0",
+        1024u,
+        0x02u,
+        0x00u,
+        0xFFu,
+        0xC2E0u);
+}
+
+//
+// J: Packet build error tests.
+//
+static void m36_test_build_error(
+    const char *name,
+    size_t data_length,
+    size_t packet_capacity,
+    bool null_packet,
+    bool null_data,
+    bool null_length,
+    xmodem_packet_result_t expected)
+{
+    printf("\r\n%s\r\n", name);
+
+    memset(m36_packet, 0xA5, sizeof(m36_packet));
+
+    for (size_t i = 0u; i < sizeof(m36_data); ++i)
+        m36_data[i] = (uint8_t)i;
+
+    size_t packet_length = SIZE_MAX;
+
+    xmodem_packet_result_t result =
+        xmodem_packet_build(
+            null_packet ? NULL : &m36_packet[1],
+            packet_capacity,
+            0x01u,
+            null_data ? NULL : m36_data,
+            data_length,
+            null_length ? NULL : &packet_length);
+
+    printf(
+        "   Expected=%u Actual=%u\r\n",
+        (unsigned)expected,
+        (unsigned)result);
+
+    m36_check(
+        "Error result",
+        result == expected);
+
+    bool packet_ok = true;
+
+    for (size_t i = 0u; i < sizeof(m36_packet); ++i) {
+
+        if (m36_packet[i] != 0xA5u) {
+            packet_ok = false;
+            break;
+        }
+    }
+
+    m36_check(
+        "Output buffer retained",
+        packet_ok);
+
+    m36_check(
+        "Output length retained",
+        packet_length == SIZE_MAX);
+
+    bool data_ok = true;
+
+    for (size_t i = 0u; i < sizeof(m36_data); ++i) {
+
+        if (m36_data[i] != (uint8_t)i) {
+            data_ok = false;
+            break;
+        }
+    }
+
+    m36_check(
+        "Source data retained",
+        data_ok);
+}
+
+static void m36_test_build_errors(void)
+{
+    m36_test_build_error(
+        "J-01: NULL packet",
+        128u, 133u,
+        true, false, false,
+        XMODEM_PACKET_ERR_PARAM);
+
+    m36_test_build_error(
+        "J-02: NULL data",
+        128u, 133u,
+        false, true, false,
+        XMODEM_PACKET_ERR_PARAM);
+
+    m36_test_build_error(
+        "J-03: NULL packet length",
+        128u, 133u,
+        false, false, true,
+        XMODEM_PACKET_ERR_PARAM);
+
+    static const size_t invalid_lengths[] = {
+        0u, 1u, 127u, 129u,
+        1023u, 1025u, SIZE_MAX
+    };
+
+    for (size_t i = 0u;
+         i < sizeof(invalid_lengths) /
+             sizeof(invalid_lengths[0]);
+         ++i) {
+
+        printf(
+            "\r\n   Invalid DATA length: %lu\r\n",
+            (unsigned long)invalid_lengths[i]);
+
+        m36_test_build_error(
+            "J: Invalid DATA length",
+            invalid_lengths[i],
+            XMODEM_MAX_PACKET_SIZE,
+            false, false, false,
+            XMODEM_PACKET_ERR_LENGTH);
+    }
+
+    m36_test_build_error(
+        "J-11: SOH capacity 0",
+        128u, 0u,
+        false, false, false,
+        XMODEM_PACKET_ERR_CAPACITY);
+
+    m36_test_build_error(
+        "J-12: SOH capacity 132",
+        128u, 132u,
+        false, false, false,
+        XMODEM_PACKET_ERR_CAPACITY);
+
+    m36_test_build_error(
+        "J-13: STX capacity 1028",
+        1024u, 1028u,
+        false, false, false,
+        XMODEM_PACKET_ERR_CAPACITY);
+}
+
+//
+// Prepare independent packet for error tests.
+//
+static void m36_prepare_packet(bool stx)
+{
+    size_t data_length =
+        stx ? 1024u : 128u;
+
+    uint16_t crc =
+        stx ? 0xC2E0u : 0xE80Au;
+
+    memset(m36_packet, 0xA5, sizeof(m36_packet));
+
+    uint8_t *packet = &m36_packet[1];
+
+    packet[0] = stx ? 0x02u : 0x01u;
+    packet[1] = 0x01u;
+    packet[2] = 0xFEu;
+
+    for (size_t i = 0u; i < data_length; ++i)
+        packet[3u + i] = (uint8_t)i;
+
+    packet[3u + data_length] =
+        (uint8_t)(crc >> 8);
+
+    packet[4u + data_length] =
+        (uint8_t)crc;
+}
+
+//
+// Snapshot of receive buffer.
+//
+static uint8_t m36_snapshot[sizeof(m36_packet)];
+
+//
+// Validate error and output retention.
+//
+static void m36_test_validate_error(
+    const char *name,
+    size_t packet_length,
+    bool null_packet,
+    bool null_info,
+    xmodem_packet_result_t expected)
+{
+    printf("\r\n%s\r\n", name);
+
+    memcpy(
+        m36_snapshot,
+        m36_packet,
+        sizeof(m36_packet));
+
+    xmodem_packet_info_t info = {
+        .packet_no = 0xCCu,
+        .data = m36_data,
+        .data_length = SIZE_MAX
+    };
+
+    xmodem_packet_result_t result =
+        xmodem_packet_validate(
+            null_packet ? NULL : &m36_packet[1],
+            packet_length,
+            null_info ? NULL : &info);
+
+    printf(
+        "   Expected=%u Actual=%u\r\n",
+        (unsigned)expected,
+        (unsigned)result);
+
+    m36_check(
+        "Error result",
+        result == expected);
+
+    m36_check(
+        "Output packet number retained",
+        info.packet_no == 0xCCu);
+
+    m36_check(
+        "Output data pointer retained",
+        info.data == m36_data);
+
+    m36_check(
+        "Output data length retained",
+        info.data_length == SIZE_MAX);
+
+    m36_check(
+        "Receive buffer retained",
+        memcmp(
+            m36_packet,
+            m36_snapshot,
+            sizeof(m36_packet)) == 0);
+}
+
+//
+// K: Packet validation error tests.
+//
+static void m36_test_validate_errors(void)
+{
+    uint8_t *packet = &m36_packet[1];
+
+    m36_prepare_packet(false);
+
+    m36_test_validate_error(
+        "K-01: NULL packet",
+        133u, true, false,
+        XMODEM_PACKET_ERR_PARAM);
+
+    m36_test_validate_error(
+        "K-02: NULL info",
+        133u, false, true,
+        XMODEM_PACKET_ERR_PARAM);
+
+    m36_test_validate_error(
+        "K-03: Zero packet length",
+        0u, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    packet[0] = 0x00u;
+
+    m36_test_validate_error(
+        "K-04: Invalid type 00",
+        133u, false, false,
+        XMODEM_PACKET_ERR_TYPE);
+
+    packet[0] = 0x04u;
+
+    m36_test_validate_error(
+        "K-05: EOT as packet",
+        133u, false, false,
+        XMODEM_PACKET_ERR_TYPE);
+
+    packet[0] = 0xFFu;
+
+    m36_test_validate_error(
+        "K-06: Invalid type FF",
+        133u, false, false,
+        XMODEM_PACKET_ERR_TYPE);
+
+    m36_prepare_packet(false);
+
+    m36_test_validate_error(
+        "K-07: SOH length 1",
+        1u, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    m36_test_validate_error(
+        "K-08: SOH length 132",
+        132u, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    m36_test_validate_error(
+        "K-09: SOH length 134",
+        134u, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    m36_prepare_packet(true);
+
+    m36_test_validate_error(
+        "K-10: STX length 1028",
+        1028u, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    m36_test_validate_error(
+        "K-11: STX length 1030",
+        1030u, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    m36_test_validate_error(
+        "K-12: Packet length SIZE_MAX",
+        SIZE_MAX, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    m36_prepare_packet(false);
+    packet[2] ^= 0x01u;
+
+    m36_test_validate_error(
+        "K-13: Invalid complement",
+        133u, false, false,
+        XMODEM_PACKET_ERR_NUMBER);
+
+    m36_prepare_packet(false);
+    packet[3] ^= 0x01u;
+
+    m36_test_validate_error(
+        "K-14: First DATA byte corrupted",
+        133u, false, false,
+        XMODEM_PACKET_ERR_CRC);
+
+    m36_prepare_packet(false);
+    packet[130] ^= 0x01u;
+
+    m36_test_validate_error(
+        "K-15: Last DATA byte corrupted",
+        133u, false, false,
+        XMODEM_PACKET_ERR_CRC);
+
+    m36_prepare_packet(false);
+    packet[131] ^= 0x01u;
+
+    m36_test_validate_error(
+        "K-16: CRC high byte corrupted",
+        133u, false, false,
+        XMODEM_PACKET_ERR_CRC);
+
+    m36_prepare_packet(false);
+    packet[132] ^= 0x01u;
+
+    m36_test_validate_error(
+        "K-17: CRC low byte corrupted",
+        133u, false, false,
+        XMODEM_PACKET_ERR_CRC);
+
+    m36_prepare_packet(false);
+    packet[131] = 0x0Au;
+    packet[132] = 0xE8u;
+
+    m36_test_validate_error(
+        "K-18: CRC byte order reversed",
+        133u, false, false,
+        XMODEM_PACKET_ERR_CRC);
+
+    m36_prepare_packet(true);
+    packet[2] ^= 0x01u;
+
+    m36_test_validate_error(
+        "K-19: STX invalid complement",
+        1029u, false, false,
+        XMODEM_PACKET_ERR_NUMBER);
+
+    m36_prepare_packet(true);
+    packet[1026] ^= 0x01u;
+
+    m36_test_validate_error(
+        "K-20: STX last DATA byte corrupted",
+        1029u, false, false,
+        XMODEM_PACKET_ERR_CRC);
+}
+
+//
+// L: Error precedence.
+//
+static void m36_test_error_precedence(void)
+{
+    m36_test_build_error(
+        "L-01: PARAM before LENGTH/CAPACITY",
+        127u, 0u,
+        true, false, false,
+        XMODEM_PACKET_ERR_PARAM);
+
+    m36_test_build_error(
+        "L-02: LENGTH before CAPACITY",
+        127u, 0u,
+        false, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    uint8_t *packet = &m36_packet[1];
+
+    m36_prepare_packet(false);
+    packet[0] = 0xFFu;
+
+    m36_test_validate_error(
+        "L-03: PARAM before LENGTH",
+        0u, true, false,
+        XMODEM_PACKET_ERR_PARAM);
+
+    m36_test_validate_error(
+        "L-04: Minimum LENGTH before TYPE",
+        0u, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    m36_test_validate_error(
+        "L-05: TYPE before exact LENGTH",
+        132u, false, false,
+        XMODEM_PACKET_ERR_TYPE);
+
+    m36_prepare_packet(false);
+    packet[2] ^= 0x01u;
+
+    m36_test_validate_error(
+        "L-06: LENGTH before NUMBER",
+        132u, false, false,
+        XMODEM_PACKET_ERR_LENGTH);
+
+    packet[3] ^= 0x01u;
+
+    m36_test_validate_error(
+        "L-07: NUMBER before CRC",
+        133u, false, false,
+        XMODEM_PACKET_ERR_NUMBER);
+}
+
+//
+// M: SOH build into maximum capacity buffer.
+//
+static void m36_test_extra_capacity(void)
+{
+    printf("\r\nM: SOH with extra capacity\r\n");
+
+    memset(m36_packet, 0xA5, sizeof(m36_packet));
+
+    for (size_t i = 0u; i < sizeof(m36_data); ++i)
+        m36_data[i] = (uint8_t)i;
+
+    uint8_t *packet = &m36_packet[1];
+
+    size_t packet_length = 0u;
+
+    xmodem_packet_result_t result =
+        xmodem_packet_build(
+            packet,
+            XMODEM_MAX_PACKET_SIZE,
+            0x01u,
+            m36_data,
+            128u,
+            &packet_length);
+
+    m36_check(
+        "Build result",
+        result == XMODEM_PACKET_OK);
+
+    m36_check(
+        "Actual packet length",
+        packet_length == 133u);
+
+    m36_check(
+        "Header",
+        packet[0] == 0x01u &&
+        packet[1] == 0x01u &&
+        packet[2] == 0xFEu);
+
+    bool payload_ok = true;
+
+    for (size_t i = 0u; i < 128u; ++i) {
+
+        if (packet[3u + i] != (uint8_t)i) {
+            payload_ok = false;
+            break;
+        }
+    }
+
+    m36_check(
+        "Payload",
+        payload_ok);
+
+    m36_check(
+        "CRC16",
+        packet[131] == 0xE8u &&
+        packet[132] == 0x0Au);
+
+    m36_check(
+        "Leading guard",
+        m36_packet[0] == 0xA5u);
+
+    bool trailing_ok = true;
+
+    for (size_t i = 134u;
+         i < sizeof(m36_packet);
+         ++i) {
+
+        if (m36_packet[i] != 0xA5u) {
+            trailing_ok = false;
+            break;
+        }
+    }
+
+    m36_check(
+        "Unused capacity / trailing guard retained",
+        trailing_ok);
+}
+
+//
+// MODE 36 entry.
+//
+int z80_test_main(void)
+{
+    //
+    // Keep Z80 in RESET.
+    //
+    z80_gpio_init();
+
+    stdio_init_all();
+    cdc_wait_connected();
+
+    printf(
+        "\r\n------ rp2350b start ---------------\r\n"
+        "CP/M Step 36-6: XMODEM error test\r\n"
+        "Test mode: 36\r\n"
+        "Core0 only / No Flash access\r\n");
+
+    m36_checks = 0u;
+    m36_errors = 0u;
+
+    uint32_t start = time_us_32();
+
+    m36_test_constants();              // A, B
+    m36_test_build_packets();          // C, D
+    m36_test_validate_packets();       // E, F
+    m36_test_packet_numbers();         // G
+    m36_test_all_packet_numbers();     // H
+    m36_test_stx_number_boundaries();  // I
+
+    m36_test_build_errors();           // J
+    m36_test_validate_errors();        // K
+    m36_test_error_precedence();       // L
+    m36_test_extra_capacity();         // M
+
+    uint32_t elapsed = time_us_32() - start;
+
+    printf(
+        "\r\n"
+        "Checks: %lu\r\n"
+        "Errors: %lu\r\n"
+        "Elapsed: %lu us\r\n"
+        "MODE 36: %s\r\n",
+        (unsigned long)m36_checks,
+        (unsigned long)m36_errors,
+        (unsigned long)elapsed,
+        m36_errors == 0u ? "ALL PASS" : "FAIL");
+
+    for (;;) {
+        tud_task();
+        tight_loop_contents();
+    }
+}
+
+#endif // MODE 36
 
 #endif // MODE >= 35
