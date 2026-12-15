@@ -2,6 +2,7 @@
 #define VUART_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 //
 // Virtual USART status bits.
@@ -23,6 +24,14 @@ uint8_t vuart_read_status(void);
 uint8_t vuart_read_data(void);
 
 void vuart_write_data(uint8_t data);
+
+//
+// Transmit one byte with timeout.
+// Core1 only.
+// Success means that the transmit request has been published.
+//
+bool vuart_putch_timeout(uint8_t data, uint32_t timeout_us);
+
 //
 // Formatted output through virtual USART.
 //

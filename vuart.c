@@ -13,6 +13,7 @@
 #include <stdarg.h>
 
 #include "pico.h"
+#include "pico/time.h"
 #include "hardware/sync.h"
 
 #include "io_shared.h"
@@ -128,6 +129,34 @@ void __time_critical_func(vuart_write_data)(
     __dmb();
 
     IO_VOLATILE(PUTCH_TRIGGER) = 1u;
+}
+
+//
+// Transmit one byte with timeout.
+// Core1 only.
+//
+// Wait until a transmit grant becomes available.
+// Do not modify shared registers on timeout.
+//
+bool vuart_putch_timeout(
+    uint8_t data,
+    uint32_t timeout_us) {
+
+    uint32_t start_us = time_us_32();
+
+    while (!vuart_tx_ready()) {
+
+        if ((uint32_t)(time_us_32() - start_us)
+                >= timeout_us) {
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+
+    vuart_write_data(data);
+
+    return true;
 }
 
 //
