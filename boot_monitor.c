@@ -955,7 +955,15 @@ static const char *bm_xmodem_result_string(
         return "Data source error";
 
     case XMODEM_ERR_PACKET:
-        return "Packet build error";
+        return "Packet error";
+    case XMODEM_ERR_RX_TIMEOUT:
+        return "RX timeout";
+    case XMODEM_ERR_SEQUENCE:
+        return "Error sequence";
+    case XMODEM_ERR_SIZE:
+        return "Error size";
+    case XMODEM_ERR_DESTINATION:
+        return "Error destination";
 
     default:
         return "Unknown error";
@@ -1222,17 +1230,11 @@ static bool bm_xr_execute(char *text) {
         switch (metadata_result) {
 
         case DISK_METADATA_EMPTY:
-
-            vuprintf(
-                "ERROR: Metadata EMPTY\r\n"
-                "Set SIZE using xs or use raw mode.\r\n");
+            vuprintf("ERROR: Metadata EMPTY\r\n");
             break;
 
         case DISK_METADATA_INVALID:
-
-            vuprintf(
-                "ERROR: Metadata INVALID\r\n"
-                "Set SIZE using xs or use raw mode.\r\n");
+            vuprintf("ERROR: Metadata INVALID\r\n");
             break;
 
         default:
@@ -1301,6 +1303,501 @@ static bool bm_xr_execute(char *text) {
 }
 
 //
+// XMODEM verify destination.
+//
+// Core1 only.
+//
+typedef struct {
+    uint32_t size;
+
+    bool cache_valid;
+    uint32_t cache_offset;
+
+    uint32_t raw_error;
+    uint32_t raw_detail;
+
+    bool range_error;
+    bool mismatch;
+
+    uint32_t mismatch_offset;
+    uint8_t expected_data;
+    uint8_t received_data;
+
+} bm_xv_target_t;
+
+static bm_xv_target_t xv_target;
+
+//
+// Compare received DATA against Flash.
+//
+// Called only for a new, validated packet.
+// No Flash write.
+// No console output.
+//
+// Support packets crossing a RAW block boundary.
+//
+static bool bm_xv_compare_data(
+    uint32_t offset,
+    const uint8_t *data,
+    size_t length) {
+    //
+    // Defensive range check.
+    //
+    if (data == NULL ||
+        length == 0u ||
+        offset >= xv_target.size ||
+        length > xv_target.size - offset) {
+
+        xv_target.range_error = true;
+
+        return false;
+    }
+
+    while (length != 0u) {
+
+        uint32_t block_offset =
+            (offset / RAW_BLOCK_SIZE) *
+            RAW_BLOCK_SIZE;
+
+        uint32_t in_block =
+            offset - block_offset;
+
+        size_t count =
+            RAW_BLOCK_SIZE - in_block;
+
+        if (count > length) {
+
+            count = length;
+        }
+
+        //
+        // Load RAW block on cache miss.
+        //
+        if (!xv_target.cache_valid ||
+            xv_target.cache_offset != block_offset) {
+
+            xv_target.cache_valid = false;
+
+            uint32_t error = raw_read(
+                block_offset,
+                RAW_BLOCK_SIZE);
+
+            if (error != RAW_ERR_OK) {
+
+                xv_target.raw_error = error;
+
+                xv_target.raw_detail =
+                    raw_get_detail();
+
+                return false;
+            }
+
+            xv_target.cache_offset =
+                block_offset;
+
+            xv_target.cache_valid = true;
+        }
+
+        //
+        // Compare DATA byte by byte.
+        // Stop at the first mismatch.
+        //
+        for (size_t i = 0u; i < count; ++i) {
+
+            uint8_t expected =
+                raw_buffer[in_block + i];
+
+            if (expected != data[i]) {
+
+                xv_target.mismatch = true;
+
+                xv_target.mismatch_offset =
+                    offset + (uint32_t)i;
+
+                xv_target.expected_data =
+                    expected;
+
+                xv_target.received_data =
+                    data[i];
+
+                return false;
+            }
+        }
+
+        //
+        // Continue into the next RAW block
+        // if the packet crosses a boundary.
+        //
+        offset += (uint32_t)count;
+        data += count;
+        length -= count;
+    }
+
+    return true;
+}
+
+//
+// Execute xv command.
+//
+// xv drive [raw]
+//
+// Core1 only.
+// No Flash write operation.
+//
+static bool bm_xv_execute(char *text) {
+    //
+    // Check monitor state.
+    //
+    if (raw_release_failed) {
+
+        vuprintf(
+            "ERROR: RAW release failure latched.\r\n"
+            "Flash access and Z80 startup disabled.\r\n");
+
+        return false;
+    }
+
+    if (hex_active ||
+        hex_failed ||
+        recovery_required) {
+
+        vuprintf(
+            "ERROR: HEX transfer incomplete\r\n");
+
+        return false;
+    }
+
+    //
+    // Parse arguments.
+    //
+    char *argv[3];
+
+    int argc = bm_split_args(
+        text,
+        argv,
+        sizeof(argv) / sizeof(argv[0]));
+
+    if (argc < 2 ||
+        argc > 3 ||
+        strcmp(argv[0], "xv") != 0) {
+
+        vuprintf(
+            "Usage: xv drive [raw]\r\n");
+
+        return false;
+    }
+
+    uint32_t drive;
+
+    if (strcmp(argv[1], "a") == 0) {
+
+        drive = 0u;
+
+    } else if (strcmp(argv[1], "b") == 0) {
+
+        drive = 1u;
+
+    } else {
+
+        vuprintf(
+            "ERROR: Drive must be a or b\r\n");
+
+        return false;
+    }
+
+    bool raw_mode = false;
+
+    if (argc == 3) {
+
+        if (strcmp(argv[2], "raw") != 0) {
+
+            vuprintf(
+                "Usage: xv drive [raw]\r\n");
+
+            return false;
+        }
+
+        raw_mode = true;
+    }
+
+    const char drive_name =
+        (char)('A' + drive);
+
+    //
+    // Acquire RAW session.
+    //
+    uint32_t acquire_error =
+        raw_acquire(drive);
+
+    if (acquire_error != RAW_ERR_OK) {
+
+        uint32_t acquire_detail =
+            raw_get_detail();
+
+        vuprintf(
+            "ERROR: RAW ACQUIRE=%lu DETAIL=%lu\r\n",
+            (unsigned long)acquire_error,
+            (unsigned long)acquire_detail);
+
+        return false;
+    }
+
+    //
+    // From here, always release RAW session.
+    //
+    disk_metadata_t metadata = {0};
+
+    disk_metadata_error_t metadata_error = {0};
+
+    disk_metadata_result_t metadata_result =
+        DISK_METADATA_OK;
+
+    xmodem_stats_t stats = {0};
+
+    xmodem_result_t transfer_result =
+        XMODEM_ERR_PARAM;
+
+    bool transfer_started = false;
+    bool announce_failed = false;
+
+    uint32_t size = 0u;
+
+    xv_target = (bm_xv_target_t){0};
+
+    //
+    // Determine expected image size.
+    //
+    if (raw_mode) {
+
+        size = (drive == 0u)
+                   ? DRIVE_A_SIZE
+                   : DRIVE_B_SIZE;
+
+    } else {
+
+        metadata_result =
+            disk_metadata_read(
+                drive,
+                &metadata,
+                &metadata_error);
+
+        if (metadata_result == DISK_METADATA_OK) {
+
+            size = metadata.size;
+        }
+    }
+
+    if (size != 0u) {
+
+        xv_target.size = size;
+
+        //
+        // Announce transfer with bounded waits.
+        //
+        if (vuprintf_timeout(
+                BM_TX_TIMEOUT_US,
+                "Drive %c: %lu bytes (%s)\r\n",
+                drive_name,
+                (unsigned long)size,
+                raw_mode ? "RAW" : "IMAGE") < 0) {
+
+            announce_failed = true;
+        }
+
+        if (!announce_failed &&
+            !raw_mode &&
+            metadata.filename[0] != '\0') {
+
+            if (vuprintf_timeout(
+                    BM_TX_TIMEOUT_US,
+                    "FILENAME: %s\r\n",
+                    metadata.filename) < 0) {
+
+                announce_failed = true;
+            }
+        }
+
+        if (!announce_failed) {
+
+            if (vuprintf_timeout(
+                    BM_TX_TIMEOUT_US,
+                    "Start XMODEM send (CRC mode).\r\n") < 0) {
+
+                announce_failed = true;
+            }
+        }
+
+        //
+        // Enter binary communication.
+        //
+        if (!announce_failed) {
+
+            skip_lf = false;
+
+            transfer_started = true;
+
+            transfer_result =
+                xmodem_receive(
+                    size,
+                    bm_xv_compare_data,
+                    &stats);
+        }
+
+        xv_target.cache_valid = false;
+    }
+
+    //
+    // Release RAW before any result output.
+    //
+    uint32_t release_error =
+        raw_release();
+
+    uint32_t release_detail =
+        raw_get_detail();
+
+    if (release_error != RAW_ERR_OK) {
+
+        raw_release_failed = true;
+    }
+
+    //
+    // Final verify result.
+    //
+    bool verify_ok =
+        transfer_started &&
+        transfer_result == XMODEM_OK &&
+        stats.bytes == size &&
+        !xv_target.mismatch &&
+        !xv_target.range_error &&
+        xv_target.raw_error == RAW_ERR_OK &&
+        release_error == RAW_ERR_OK;
+
+    //
+    // Report announcement or metadata errors.
+    //
+    if (announce_failed) {
+
+        vuprintf(
+            "\r\nERROR: Transfer announcement failed.\r\n"
+            "XMODEM transfer not started.\r\n");
+
+    } else if (!transfer_started) {
+
+        switch (metadata_result) {
+
+        case DISK_METADATA_EMPTY:
+            vuprintf("ERROR: Metadata EMPTY\r\n");
+            break;
+
+        case DISK_METADATA_INVALID:
+            vuprintf("ERROR: Metadata INVALID\r\n");
+            break;
+
+        default:
+
+            vuprintf(
+                "ERROR: Metadata READ=%u"
+                " RAW=%lu DETAIL=%lu\r\n",
+                (unsigned)metadata_result,
+                (unsigned long)metadata_error.raw_error,
+                (unsigned long)metadata_error.raw_detail);
+
+            break;
+        }
+
+    } else {
+
+        //
+        // Report transfer statistics.
+        //
+        vuprintf(
+            "\r\nXMODEM receive: %s\r\n",
+            xv_target.mismatch
+                ? "Compare mismatch"
+                : bm_xmodem_result_string(
+                      transfer_result));
+
+        vuprintf(
+            "Bytes   : %lu\r\n"
+            "Packets : %lu\r\n"
+            "Retries : %lu\r\n"
+            "CRC32   : %08lX\r\n"
+            "Elapsed : %lu ms\r\n",
+            (unsigned long)stats.bytes,
+            (unsigned long)stats.packets,
+            (unsigned long)stats.retries,
+            (unsigned long)stats.crc32,
+            (unsigned long)stats.elapsed_ms);
+
+        //
+        // Report first mismatch.
+        //
+        if (xv_target.mismatch) {
+
+            vuprintf(
+                "Offset   : %08lX\r\n"
+                "Expected : %02X\r\n"
+                "Received : %02X\r\n",
+                (unsigned long)xv_target.mismatch_offset,
+                (unsigned)xv_target.expected_data,
+                (unsigned)xv_target.received_data);
+        }
+
+        if (xv_target.range_error) {
+
+            vuprintf(
+                "ERROR: Compare range\r\n");
+        }
+
+        if (xv_target.raw_error != RAW_ERR_OK) {
+
+            vuprintf(
+                "ERROR: RAW READ=%lu DETAIL=%lu\r\n",
+                (unsigned long)xv_target.raw_error,
+                (unsigned long)xv_target.raw_detail);
+        }
+
+        //
+        // XMODEM completion alone does not
+        // guarantee a complete image match.
+        //
+        if (transfer_result == XMODEM_OK &&
+            stats.bytes != size) {
+
+            vuprintf(
+                "ERROR: Size mismatch\r\n"
+                "Expected : %lu bytes\r\n"
+                "Received : %lu bytes\r\n",
+                (unsigned long)size,
+                (unsigned long)stats.bytes);
+        }
+    }
+
+    //
+    // Report release failure independently.
+    //
+    if (release_error != RAW_ERR_OK) {
+
+        vuprintf(
+            "ERROR: RAW RELEASE=%lu DETAIL=%lu\r\n"
+            "WARNING: RAW ownership release"
+            " not confirmed.\r\n"
+            "Flash access and Z80 startup disabled.\r\n",
+            (unsigned long)release_error,
+            (unsigned long)release_detail);
+    }
+
+    if (transfer_started) {
+
+        vuprintf(
+            "Verify  : %s\r\n",
+            verify_ok ? "PASS" : "FAIL");
+    }
+
+    return verify_ok;
+}
+
+//
 // Display boot monitor help.
 //
 // No Flash access.
@@ -1360,6 +1857,26 @@ static void bm_help(void) {
         "Examples:\r\n"
         "  xr a\r\n"
         "  xr b raw\r\n");
+    vuprintf(
+        "\r\n"
+        "XMODEM verify:\r\n"
+        "  xv drive [raw]\r\n"
+        "\r\n"
+        "  drive : a or b\r\n"
+        "  No raw: Verify image using metadata SIZE\r\n"
+        "  raw   : Verify entire drive partition\r\n"
+        "\r\n"
+        "Examples:\r\n"
+        "  xv a\r\n"
+        "  xv b raw\r\n");
+#if XM_RX_TRACE
+
+    vuprintf(
+        "\r\n"
+        "Temporary debug command:\r\n"
+        "  xd : Dump XMODEM RX trace\r\n");
+
+#endif
 }
 
 #if Z80_TEST_8_3_MODE == 35
@@ -1640,6 +2157,16 @@ void boot_monitor_run(void) {
 
             continue;
         }
+#if XM_RX_TRACE
+
+        if (strcmp(line, "xd") == 0) {
+
+            xmodem_trace_dump();
+
+            continue;
+        }
+
+#endif
 
         //
         // RAW release failure interlock.
@@ -1694,6 +2221,19 @@ void boot_monitor_run(void) {
 
             continue;
         }
+
+        //
+        // Identify xv command.
+        //
+        if (strncmp(command, "xv", 2u) == 0 &&
+            (command[2] == '\0' ||
+             command[2] == ' ')) {
+
+            bm_xv_execute(line);
+
+            continue;
+        }
+
         //
         // Reset HEX loader.
         //
