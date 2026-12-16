@@ -31,6 +31,7 @@ void vuart_write_data(uint8_t data);
 // Success means that the transmit request has been published.
 //
 bool vuart_putch_timeout(uint8_t data, uint32_t timeout_us);
+bool vuart_wait_tx_idle(uint32_t timeout_us);
 
 //
 // Formatted output through virtual USART.
@@ -39,5 +40,6 @@ bool vuart_putch_timeout(uint8_t data, uint32_t timeout_us);
 // Blocking, non-reentrant.
 //
 int vuprintf(const char *format, ...) __attribute__((format(printf, 1, 2)));
+int vuprintf_timeout(uint32_t timeout_us, const char *format, ...);
 
 #endif // VUART_H

@@ -13,8 +13,8 @@
 #include "pico/stdlib.h"
 #include "raw_client.h"
 #include "vuart.h"
-#include "z80_pio_internal.h"
 #include "xmodem.h"
+#include "z80_pio_internal.h"
 
 #define BM_DRIVE 0u
 #define BM_TRACK_COUNT 77u
@@ -24,6 +24,11 @@
 #define BM_DMA_ADDRESS 0x0000u
 #define BM_RECORD_MAX (255u + 5u)
 #define BM_LINE_MAX (1u + 2u * BM_RECORD_MAX)
+//
+// Console transmit timeout while holding
+// a RAW session.
+//
+#define BM_TX_TIMEOUT_US 10000000u
 
 typedef struct {
     bool valid;
@@ -854,8 +859,7 @@ static bm_xr_source_t xr_source;
 //
 static const uint8_t *bm_xr_read_data(
     uint32_t offset,
-    size_t length)
-{
+    size_t length) {
     //
     // Validate requested image range.
     //
@@ -926,8 +930,7 @@ static const uint8_t *bm_xr_read_data(
 // Convert XMODEM result to a diagnostic string.
 //
 static const char *bm_xmodem_result_string(
-    xmodem_result_t result)
-{
+    xmodem_result_t result) {
     switch (result) {
 
     case XMODEM_OK:
@@ -969,8 +972,7 @@ static const char *bm_xmodem_result_string(
 //
 // No Flash write operation is performed.
 //
-static bool bm_xr_execute(char *text)
-{
+static bool bm_xr_execute(char *text) {
     //
     // Check monitor state.
     //
@@ -1084,6 +1086,7 @@ static bool bm_xr_execute(char *text)
         XMODEM_ERR_PARAM;
 
     bool transfer_started = false;
+    bool announce_failed = false;
 
     uint32_t size = 0u;
 
@@ -1093,8 +1096,8 @@ static bool bm_xr_execute(char *text)
     if (raw_mode) {
 
         size = (drive == 0u)
-            ? DRIVE_A_SIZE
-            : DRIVE_B_SIZE;
+                   ? DRIVE_A_SIZE
+                   : DRIVE_B_SIZE;
 
     } else {
 
@@ -1122,47 +1125,73 @@ static bool bm_xr_execute(char *text)
         xr_source = (bm_xr_source_t){0};
 
         xr_source.size = size;
-
         //
-        // Announce transfer before entering
-        // binary communication.
+        // Announce transfer with bounded
+        // console transmit waits.
         //
-        vuprintf(
-            "Drive %c: %lu bytes (%s)\r\n",
-            drive_name,
-            (unsigned long)size,
-            raw_mode ? "RAW" : "IMAGE");
+        if (vuprintf_timeout(
+                BM_TX_TIMEOUT_US,
+                "Drive %c: %lu bytes (%s)\r\n",
+                drive_name,
+                (unsigned long)size,
+                raw_mode ? "RAW" : "IMAGE") < 0) {
 
-        if (!raw_mode &&
-            metadata.filename[0] != '\0') {
-
-            vuprintf(
-                "FILENAME: %s\r\n",
-                metadata.filename);
+            announce_failed = true;
         }
 
-        vuprintf(
-            "Start XMODEM receive (CRC mode).\r\n");
+        //
+        // Report filename only in IMAGE mode.
+        //
+        if (!announce_failed &&
+            !raw_mode &&
+            metadata.filename[0] != '\0') {
+
+            if (vuprintf_timeout(
+                    BM_TX_TIMEOUT_US,
+                    "FILENAME: %s\r\n",
+                    metadata.filename) < 0) {
+
+                announce_failed = true;
+            }
+        }
 
         //
-        // XMODEM start wait ignores a trailing LF.
-        // Do not carry CR/LF state across transfer.
+        // Final transfer-start announcement.
         //
-        skip_lf = false;
+        if (!announce_failed) {
+
+            if (vuprintf_timeout(
+                    BM_TX_TIMEOUT_US,
+                    "Start XMODEM receive (CRC mode).\r\n") < 0) {
+
+                announce_failed = true;
+            }
+        }
 
         //
-        // Binary communication.
+        // Enter binary communication only
+        // when all announcements succeeded.
         //
-        transfer_started = true;
+        if (!announce_failed) {
 
-        transfer_result =
-            xmodem_send(
-                size,
-                bm_xr_read_data,
-                &stats);
+            //
+            // Do not carry CR/LF state
+            // across binary communication.
+            //
+            skip_lf = false;
+
+            transfer_started = true;
+
+            transfer_result =
+                xmodem_send(
+                    size,
+                    bm_xr_read_data,
+                    &stats);
+        }
 
         //
-        // End of binary communication.
+        // Invalidate source cache on both
+        // normal and abnormal termination.
         //
         xr_source.cache_valid = false;
     }
@@ -1182,9 +1211,13 @@ static bool bm_xr_execute(char *text)
     }
 
     //
-    // Report metadata errors.
+    // Report announcement or metadata errors.
     //
-    if (!transfer_started) {
+    if (announce_failed) {
+        vuprintf(
+            "\r\nERROR: Transfer announcement failed.\r\n"
+            "XMODEM transfer not started.\r\n");
+    } else if (!transfer_started) {
 
         switch (metadata_result) {
 
@@ -1327,7 +1360,7 @@ static void bm_help(void) {
         "Examples:\r\n"
         "  xr a\r\n"
         "  xr b raw\r\n");
-   }
+}
 
 #if Z80_TEST_8_3_MODE == 35
 

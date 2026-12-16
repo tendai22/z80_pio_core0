@@ -35,6 +35,21 @@ static inline bool vuart_tx_ready(void) {
 }
 
 //
+// Publish one transmit byte.
+// Core1 only.
+// Caller must have obtained a transmit grant.
+//
+static inline __attribute__((always_inline))
+void vuart_tx_publish(uint8_t data) {
+
+    IO_VOLATILE(PUTCH_DATA) = data;
+
+    __dmb();
+
+    IO_VOLATILE(PUTCH_TRIGGER) = 1u;
+}
+
+//
 // Check whether an unread receive byte is available.
 //
 
@@ -109,6 +124,10 @@ uint8_t __time_critical_func(vuart_read_data)(void) {
 // Discard data if no transmit grant is available.
 //
 
+//
+// Write USART transmit data.
+// Discard data if no transmit grant is available.
+//
 void __time_critical_func(vuart_write_data)(
     uint8_t data) {
 
@@ -116,27 +135,18 @@ void __time_critical_func(vuart_write_data)(
         return;
     }
 
-    //
-    // Store transmit data.
-    //
-
-    IO_VOLATILE(PUTCH_DATA) = data;
-
-    //
-    // Publish transmit request.
-    //
-
-    __dmb();
-
-    IO_VOLATILE(PUTCH_TRIGGER) = 1u;
+    vuart_tx_publish(data);
 }
 
 //
-// Transmit one byte with timeout.
+// Publish one transmit byte with timeout.
 // Core1 only.
 //
-// Wait until a transmit grant becomes available.
-// Do not modify shared registers on timeout.
+// true:  Transmit request published.
+// false: Timeout; shared registers unchanged.
+//
+// Success does not mean that Core0 has
+// consumed the transmit request.
 //
 bool vuart_putch_timeout(
     uint8_t data,
@@ -154,7 +164,34 @@ bool vuart_putch_timeout(
         tight_loop_contents();
     }
 
-    vuart_write_data(data);
+    vuart_tx_publish(data);
+
+    return true;
+}
+
+//
+// Wait until Core0 consumes the pending
+// transmit request.
+//
+// Core1 only.
+// Does not wait for PUTCH_TXREADY.
+// Does not modify shared registers.
+//
+bool vuart_wait_tx_idle(uint32_t timeout_us) {
+
+    uint32_t start_us = time_us_32();
+
+    while (IO_VOLATILE(PUTCH_TRIGGER) != 0u) {
+
+        if ((uint32_t)(time_us_32() - start_us)
+                >= timeout_us) {
+            return false;
+        }
+
+        tight_loop_contents();
+    }
+
+    __dmb();
 
     return true;
 }
@@ -208,14 +245,80 @@ int vuprintf(const char *format, ...) {
     //
     // Transmit through virtual USART.
     //
-
     for (int i = 0; i < count; ++i) {
 
-        while ((vuart_read_status() & USART_TXRDY) == 0u) {
+        while (!vuart_tx_ready()) {
             tight_loop_contents();
         }
 
-        vuart_write_data((uint8_t)buffer[i]);
+        vuart_tx_publish((uint8_t)buffer[i]);
+    }
+
+    return length;
+}
+
+//
+// Formatted output with transmit timeout.
+// Core1 only.
+// Blocking with bounded transmit waits.
+// Non-reentrant.
+//
+// Return:
+//   >= 0 : Formatted length (vsnprintf result).
+//     -1 : Formatting error.
+//     -2 : Transmit timeout.
+//
+// Timeout applies to each byte and to the
+// final transmit-request consumption.
+//
+int vuprintf_timeout(
+    uint32_t timeout_us,
+    const char *format,
+    ...) {
+
+    static char buffer[VUPRINTF_BUFFER_SIZE];
+
+    va_list args;
+
+    va_start(args, format);
+
+    int length = vsnprintf(
+        buffer,
+        sizeof(buffer),
+        format,
+        args);
+
+    va_end(args);
+
+    if (length < 0) {
+        return -1;
+    }
+
+    int count = length;
+
+    if (count >= (int)sizeof(buffer)) {
+        count = (int)sizeof(buffer) - 1;
+    }
+
+    //
+    // Transmit formatted characters.
+    //
+    for (int i = 0; i < count; ++i) {
+
+        if (!vuart_putch_timeout(
+                (uint8_t)buffer[i],
+                timeout_us)) {
+
+            return -2;
+        }
+    }
+
+    //
+    // Wait for the final transmit request
+    // to be consumed by Core0.
+    //
+    if (!vuart_wait_tx_idle(timeout_us)) {
+        return -2;
     }
 
     return length;

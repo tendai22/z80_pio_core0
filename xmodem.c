@@ -101,13 +101,14 @@ static xm_event_t xm_wait_event(
 // Send a byte sequence.
 //
 // Each byte has a bounded transmit wait.
+// Wait for Core0 to consume the final
+// transmit request before returning.
 //
 static bool xm_send_bytes(
     const uint8_t *data,
     size_t length)
 {
     for (size_t i = 0; i < length; ++i) {
-
         if (!vuart_putch_timeout(
                 data[i],
                 XM_TX_TIMEOUT_US)) {
@@ -116,25 +117,27 @@ static bool xm_send_bytes(
         }
     }
 
-    return true;
+    return vuart_wait_tx_idle(
+        XM_TX_TIMEOUT_US);
 }
 
 //
 // Best-effort cancellation.
 //
-// Never wait indefinitely.
+// Send two CAN characters with bounded waits.
+// Preserve the original transfer error.
 // Do not modify shared USART registers.
 //
 static void xm_send_cancel(void)
 {
-    if (vuart_putch_timeout(
-            XMODEM_CAN,
-            XM_TX_TIMEOUT_US)) {
+    static const uint8_t cancel[] = {
+        XMODEM_CAN,
+        XMODEM_CAN
+    };
 
-        (void)vuart_putch_timeout(
-            XMODEM_CAN,
-            XM_TX_TIMEOUT_US);
-    }
+    (void)xm_send_bytes(
+        cancel,
+        sizeof(cancel));
 }
 
 //
