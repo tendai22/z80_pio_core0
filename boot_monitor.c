@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "boot_monitor.h"
+#include "crc32.h"
 #include "disk_metadata.h"
 #include "flp_protocol.h"
 #include "hardware/sync.h"
@@ -48,6 +49,8 @@ static bool skip_lf;
 static uint32_t record_count;
 static uint32_t byte_count;
 static uint32_t sector_count;
+
+static bool drive_a_boot_inhibited = false;
 
 //
 // Output one character through virtual USART.
@@ -1798,6 +1801,830 @@ static bool bm_xv_execute(char *text) {
 }
 
 //
+// XMODEM write destination.
+//
+// Core1 only.
+// Reuse the shared RAW buffer.
+// Not reentrant.
+//
+typedef struct {
+
+    uint32_t drive;
+    uint32_t max_size;
+
+    bool raw_mode;
+    bool metadata_invalidated;
+
+    uint32_t position;
+
+    bool cache_valid;
+    bool cache_dirty;
+    uint32_t cache_offset;
+
+    uint32_t raw_error;
+    uint32_t raw_detail;
+
+    disk_metadata_result_t metadata_result;
+    disk_metadata_error_t metadata_error;
+
+    bool range_error;
+} bm_xw_target_t;
+
+static bm_xw_target_t xw_target;
+
+//
+// Discard the current cache.
+//
+// No Flash access.
+// No buffer initialization.
+//
+static void bm_xw_cache_discard(void) {
+
+    xw_target.cache_valid = false;
+    xw_target.cache_dirty = false;
+}
+
+//
+// Flush the current RAW block.
+//
+// RAW mode requires a complete block.
+// No console output.
+//
+static bool bm_xw_cache_flush(void) {
+
+    if (!xw_target.cache_valid)
+        return true;
+
+    if (xw_target.raw_mode &&
+        xw_target.position -
+                xw_target.cache_offset !=
+            RAW_BLOCK_SIZE) {
+
+        xw_target.range_error = true;
+
+        bm_xw_cache_discard();
+
+        return false;
+    }
+
+    //
+    // Skip unchanged data block.
+    //
+    if (!xw_target.cache_dirty) {
+        bm_xw_cache_discard();
+
+        return true;
+    }
+
+    if (xw_target.drive == 0u)
+        drive_a_boot_inhibited = true;
+
+    uint32_t error = raw_write(
+        xw_target.cache_offset,
+        RAW_BLOCK_SIZE);
+
+    if (error != RAW_ERR_OK) {
+
+        xw_target.raw_error = error;
+        xw_target.raw_detail = raw_get_detail();
+
+        bm_xw_cache_discard();
+
+        return false;
+    }
+    bm_xw_cache_discard();
+
+    return true;
+}
+
+//
+// Prepare a new RAW block.
+//
+// IMAGE mode:
+//   Read existing block.
+//
+// RAW mode:
+//   No read and no initialization.
+//
+static bool bm_xw_cache_prepare(
+    uint32_t block_offset) {
+
+    //
+    // Reuse the current block.
+    //
+    if (xw_target.cache_valid &&
+        xw_target.cache_offset == block_offset) {
+
+        return true;
+    }
+
+    //
+    // The previous block must have
+    // been flushed already.
+    //
+    if (xw_target.cache_valid) {
+
+        xw_target.range_error = true;
+
+        return false;
+    }
+
+    //
+    // Preserve existing data in IMAGE mode.
+    //
+    if (!xw_target.raw_mode) {
+
+        uint32_t error = raw_read(
+            block_offset,
+            RAW_BLOCK_SIZE);
+
+        if (error != RAW_ERR_OK) {
+
+            xw_target.raw_error = error;
+            xw_target.raw_detail =
+                raw_get_detail();
+
+            return false;
+        }
+    }
+
+    xw_target.cache_offset = block_offset;
+    xw_target.cache_dirty = false;
+    xw_target.cache_valid = true;
+
+    return true;
+}
+
+//
+// Invalidate metadata before accepting
+// the first IMAGE data packet.
+//
+// Must be called before preparing
+// the first RAW cache.
+//
+static bool bm_xw_invalidate_metadata(void) {
+
+    if (xw_target.raw_mode ||
+        xw_target.metadata_invalidated) {
+
+        return true;
+    }
+
+    //
+    // The metadata operation may modify Flash.
+    //
+    if (xw_target.drive == 0u)
+        drive_a_boot_inhibited = true;
+
+    xw_target.metadata_result =
+        disk_metadata_invalidate(
+            xw_target.drive,
+            &xw_target.metadata_error);
+
+    if (xw_target.metadata_result !=
+        DISK_METADATA_OK) {
+
+        return false;
+    }
+
+    xw_target.metadata_invalidated = true;
+
+    return true;
+}
+
+//
+// Store received DATA into the RAW cache.
+//
+// Called only for a new, validated packet.
+// Support packets crossing a RAW block boundary.
+//
+// No console output.
+//
+static bool bm_xw_write_data(
+    uint32_t offset,
+    const uint8_t *data,
+    size_t length) {
+
+    //
+    // Defensive range and sequence check.
+    //
+    if (data == NULL ||
+        length == 0u ||
+        offset != xw_target.position ||
+        offset >= xw_target.max_size ||
+        length > xw_target.max_size - offset) {
+
+        xw_target.range_error = true;
+
+        return false;
+    }
+
+    //
+    // Invalidate metadata before loading
+    // the first IMAGE block.
+    //
+    if (!bm_xw_invalidate_metadata())
+        return false;
+
+    while (length != 0u) {
+
+        uint32_t block_offset =
+            (offset / RAW_BLOCK_SIZE) *
+            RAW_BLOCK_SIZE;
+
+        uint32_t in_block =
+            offset - block_offset;
+
+        size_t count =
+            RAW_BLOCK_SIZE - in_block;
+
+        if (count > length)
+            count = length;
+
+        //
+        // Prepare the containing block.
+        //
+        if (!bm_xw_cache_prepare(block_offset))
+            return false;
+
+        //
+        // RAW mode:
+        //   Always copy received DATA.
+        //
+        // IMAGE mode:
+        //   Copy only changed DATA.
+        //
+        if (xw_target.raw_mode ||
+            memcmp(
+                &raw_buffer[in_block],
+                data,
+                count) != 0) {
+
+            memcpy(
+                &raw_buffer[in_block],
+                data,
+                count);
+
+            xw_target.cache_dirty = true;
+        }
+
+        //
+        // Advance the receive position.
+        //
+        offset += (uint32_t)count;
+        data += count;
+        length -= count;
+
+        xw_target.position = offset;
+
+        //
+        // Flush a complete block immediately.
+        //
+        if (in_block + count == RAW_BLOCK_SIZE) {
+
+            if (!bm_xw_cache_flush())
+                return false;
+        }
+    }
+
+    return true;
+}
+
+//
+// Calculate CRC32 from Flash after writing.
+//
+// Reuse raw_buffer.
+// The caller holds the RAW session.
+// No console output.
+//
+static bool bm_xw_readback_crc32(
+    uint32_t size,
+    uint32_t *crc32) {
+
+    if (crc32 == NULL ||
+        size == 0u ||
+        size > xw_target.max_size) {
+
+        xw_target.range_error = true;
+
+        return false;
+    }
+
+    //
+    // The write cache must no longer be active.
+    //
+    if (xw_target.cache_valid) {
+
+        xw_target.range_error = true;
+
+        return false;
+    }
+
+    uint32_t crc = crc32_init();
+
+    for (uint32_t offset = 0u;
+         offset < size;) {
+
+        uint32_t count = size - offset;
+
+        if (count > RAW_BLOCK_SIZE)
+            count = RAW_BLOCK_SIZE;
+
+        uint32_t error = raw_read(
+            offset,
+            RAW_BLOCK_SIZE);
+
+        if (error != RAW_ERR_OK) {
+
+            xw_target.raw_error = error;
+            xw_target.raw_detail =
+                raw_get_detail();
+
+            return false;
+        }
+
+        //
+        // Include only received image bytes.
+        //
+        crc = crc32_update(
+            crc,
+            raw_buffer,
+            count);
+
+        offset += count;
+    }
+
+    *crc32 = crc32_finish(crc);
+
+    return true;
+}
+
+//
+// Execute xw command.
+//
+// xw drive [raw]
+//
+// Core1 only.
+// Core0 must continuously poll RAW and CDC.
+//
+static bool bm_xw_execute(char *text) {
+
+    //
+    // Check monitor state.
+    //
+    if (raw_release_failed) {
+
+        vuprintf(
+            "ERROR: RAW release failure latched.\r\n"
+            "Flash access and Z80 startup disabled.\r\n");
+
+        return false;
+    }
+
+    if (hex_active ||
+        hex_failed ||
+        recovery_required) {
+
+        vuprintf(
+            "ERROR: HEX transfer incomplete\r\n");
+
+        return false;
+    }
+
+    //
+    // Parse arguments.
+    //
+    char *argv[3];
+
+    int argc = bm_split_args(
+        text,
+        argv,
+        sizeof(argv) / sizeof(argv[0]));
+
+    if (argc < 2 ||
+        argc > 3 ||
+        strcmp(argv[0], "xw") != 0) {
+
+        vuprintf(
+            "Usage: xw drive [raw]\r\n");
+
+        return false;
+    }
+
+    uint32_t drive;
+
+    if (strcmp(argv[1], "a") == 0) {
+
+        drive = 0u;
+
+    } else if (strcmp(argv[1], "b") == 0) {
+
+        drive = 1u;
+
+    } else {
+
+        vuprintf(
+            "ERROR: Drive must be a or b\r\n");
+
+        return false;
+    }
+
+    bool raw_mode = false;
+
+    if (argc == 3) {
+
+        if (strcmp(argv[2], "raw") != 0) {
+
+            vuprintf(
+                "Usage: xw drive [raw]\r\n");
+
+            return false;
+        }
+
+        raw_mode = true;
+    }
+
+    const char drive_name =
+        (char)('A' + drive);
+
+    //
+    // Determine maximum receive size.
+    //
+    uint32_t capacity =
+        (drive == 0u)
+            ? DRIVE_A_SIZE
+            : DRIVE_B_SIZE;
+
+    uint32_t max_size = capacity;
+
+    if (!raw_mode) {
+
+        max_size =
+            ((capacity - DISK_METADATA_SIZE) /
+             DISK_IMAGE_SIZE_UNIT) *
+            DISK_IMAGE_SIZE_UNIT;
+    }
+
+    //
+    // Acquire RAW session.
+    //
+    uint32_t acquire_error =
+        raw_acquire(drive);
+
+    if (acquire_error != RAW_ERR_OK) {
+
+        uint32_t acquire_detail =
+            raw_get_detail();
+
+        vuprintf(
+            "ERROR: RAW ACQUIRE=%lu DETAIL=%lu\r\n",
+            (unsigned long)acquire_error,
+            (unsigned long)acquire_detail);
+
+        return false;
+    }
+
+    //
+    // From here, always release the RAW session.
+    //
+    xw_target = (bm_xw_target_t){0};
+
+    xw_target.drive = drive;
+    xw_target.raw_mode = raw_mode;
+    xw_target.max_size = max_size;
+
+    xmodem_stats_t stats = {0};
+
+    xmodem_result_t transfer_result =
+        XMODEM_ERR_PARAM;
+
+    bool transfer_started = false;
+    bool announce_failed = false;
+
+    bool size_ok = false;
+    bool flush_ok = false;
+    bool readback_ok = false;
+    bool crc_ok = false;
+    bool metadata_ok = false;
+
+    uint32_t readback_crc32 = 0u;
+
+    //
+    // Announce transfer.
+    //
+    if (vuprintf_timeout(
+            BM_TX_TIMEOUT_US,
+            "Drive %c: %lu bytes (%s)\r\n",
+            drive_name,
+            (unsigned long)max_size,
+            raw_mode ? "RAW" : "MAX") < 0) {
+
+        announce_failed = true;
+    }
+
+    if (!announce_failed) {
+
+        if (vuprintf_timeout(
+                BM_TX_TIMEOUT_US,
+                "Start XMODEM send (CRC mode).\r\n") < 0) {
+
+            announce_failed = true;
+        }
+    }
+
+    //
+    // Receive image.
+    //
+    if (!announce_failed) {
+
+        skip_lf = false;
+
+        transfer_started = true;
+
+        transfer_result =
+            xmodem_receive(
+                max_size,
+                bm_xw_write_data,
+                &stats);
+    }
+
+    //
+    // Validate received size.
+    //
+    if (transfer_started &&
+        transfer_result == XMODEM_OK) {
+
+        size_ok =
+            stats.bytes != 0u &&
+            stats.bytes <= max_size &&
+            stats.bytes % DISK_IMAGE_SIZE_UNIT == 0u &&
+            stats.bytes == xw_target.position;
+
+        if (raw_mode) {
+
+            size_ok =
+                size_ok &&
+                stats.bytes == capacity;
+
+        } else {
+
+            size_ok =
+                size_ok &&
+                xw_target.metadata_invalidated;
+        }
+    }
+
+    //
+    // Flush the final partial block
+    // only after successful reception.
+    //
+    if (size_ok) {
+
+        flush_ok =
+            bm_xw_cache_flush();
+    }
+
+    //
+    // Discard cache on every termination path.
+    //
+    bm_xw_cache_discard();
+
+    //
+    // Read back the complete received image.
+    //
+    if (flush_ok) {
+
+        readback_ok =
+            bm_xw_readback_crc32(
+                stats.bytes,
+                &readback_crc32);
+    }
+
+    //
+    // Compare received and read-back CRC32.
+    //
+    if (readback_ok) {
+
+        crc_ok =
+            readback_crc32 == stats.crc32;
+    }
+
+    //
+    // Commit metadata only after verification.
+    //
+    if (crc_ok) {
+
+        if (raw_mode) {
+
+            //
+            // RAW includes the metadata area.
+            //
+            metadata_ok = true;
+
+        } else {
+
+            disk_metadata_t metadata = {0};
+
+            metadata.size = stats.bytes;
+
+            //
+            // Empty filename.
+            //
+            metadata.filename[0] = '\0';
+
+            xw_target.metadata_result =
+                disk_metadata_write(
+                    drive,
+                    &metadata,
+                    &xw_target.metadata_error);
+
+            metadata_ok =
+                xw_target.metadata_result ==
+                DISK_METADATA_OK;
+        }
+    }
+
+    //
+    // Release RAW session before reporting.
+    //
+    uint32_t release_error =
+        raw_release();
+
+    uint32_t release_detail =
+        raw_get_detail();
+
+    if (release_error != RAW_ERR_OK) {
+
+        raw_release_failed = true;
+    }
+
+    //
+    // Determine final result.
+    //
+    bool verify_ok =
+        transfer_started &&
+        transfer_result == XMODEM_OK &&
+        size_ok &&
+        flush_ok &&
+        readback_ok &&
+        crc_ok &&
+        metadata_ok &&
+        !xw_target.range_error &&
+        xw_target.raw_error == RAW_ERR_OK &&
+        release_error == RAW_ERR_OK;
+
+    //
+    // Clear Drive A boot inhibit only
+    // after complete success.
+    //
+    if (verify_ok && drive == 0u) {
+
+        drive_a_boot_inhibited = false;
+    }
+
+    //
+    // Report transfer result.
+    //
+    if (announce_failed) {
+
+        vuprintf(
+            "\r\nERROR: Transfer announcement failed.\r\n"
+            "XMODEM transfer not started.\r\n");
+
+    } else if (transfer_started) {
+
+        vuprintf(
+            "\r\nXMODEM receive: %s\r\n",
+            bm_xmodem_result_string(
+                transfer_result));
+
+        vuprintf(
+            "Bytes   : %lu\r\n"
+            "Packets : %lu\r\n"
+            "Retries : %lu\r\n"
+            "CRC32   : %08lX\r\n"
+            "Elapsed : %lu ms\r\n",
+            (unsigned long)stats.bytes,
+            (unsigned long)stats.packets,
+            (unsigned long)stats.retries,
+            (unsigned long)stats.crc32,
+            (unsigned long)stats.elapsed_ms);
+
+        //
+        // Report size error.
+        //
+        if (transfer_result == XMODEM_OK &&
+            !size_ok) {
+
+            vuprintf(
+                "ERROR: Size mismatch\r\n");
+
+            if (raw_mode) {
+
+                vuprintf(
+                    "Expected: %lu bytes\r\n"
+                    "Received: %lu bytes\r\n",
+                    (unsigned long)capacity,
+                    (unsigned long)stats.bytes);
+            }
+        }
+
+        //
+        // Report cache range error.
+        //
+        if (xw_target.range_error) {
+
+            vuprintf(
+                "ERROR: RAW cache range\r\n");
+        }
+
+        //
+        // Report RAW access error.
+        //
+        if (xw_target.raw_error != RAW_ERR_OK) {
+
+            vuprintf(
+                "ERROR: RAW access=%lu DETAIL=%lu\r\n",
+                (unsigned long)xw_target.raw_error,
+                (unsigned long)xw_target.raw_detail);
+        }
+
+        //
+        // Report read-back CRC32.
+        //
+        if (readback_ok) {
+
+            vuprintf(
+                "Readback CRC32: %08lX\r\n",
+                (unsigned long)readback_crc32);
+
+            if (!crc_ok) {
+
+                vuprintf(
+                    "ERROR: CRC32 mismatch\r\n");
+            }
+        }
+
+        //
+        // Report metadata result.
+        //
+        if (xw_target.metadata_result !=
+            DISK_METADATA_OK) {
+
+            vuprintf(
+                "ERROR: Metadata %s=%u"
+                " RAW=%lu DETAIL=%lu\r\n",
+                xw_target.metadata_invalidated
+                    ? "COMMIT"
+                    : "INVALIDATE",
+                (unsigned)xw_target.metadata_result,
+                (unsigned long)
+                    xw_target.metadata_error.raw_error,
+                (unsigned long)
+                    xw_target.metadata_error.raw_detail);
+
+            if (xw_target.metadata_result ==
+                DISK_METADATA_ERR_WRITE) {
+
+                vuprintf(
+                    "WARNING: Last 4 KiB block"
+                    " integrity not guaranteed.\r\n");
+            }
+
+        } else if (!raw_mode && metadata_ok) {
+
+            vuprintf(
+                "Metadata: OK\r\n");
+        }
+    }
+
+    //
+    // Report release failure independently.
+    //
+    if (release_error != RAW_ERR_OK) {
+
+        vuprintf(
+            "ERROR: RAW RELEASE=%lu DETAIL=%lu\r\n"
+            "WARNING: RAW ownership release"
+            " not confirmed.\r\n"
+            "Flash access and Z80 startup disabled.\r\n",
+            (unsigned long)release_error,
+            (unsigned long)release_detail);
+    }
+
+    //
+    // Report final verification result.
+    //
+    if (transfer_started) {
+        vuprintf(
+            "Verify  : %s\r\n",
+            verify_ok ? "PASS" : "FAIL");
+    }
+
+    return verify_ok;
+}
+
+//
 // Display boot monitor help.
 //
 // No Flash access.
@@ -1869,6 +2696,18 @@ static void bm_help(void) {
         "Examples:\r\n"
         "  xv a\r\n"
         "  xv b raw\r\n");
+    vuprintf(
+        "\r\n"
+        "XMODEM write:\r\n"
+        "  xw drive [raw]\r\n"
+        "\r\n"
+        "  drive : a or b\r\n"
+        "  No raw: Write image and update metadata\r\n"
+        "  raw   : Write entire drive partition\r\n"
+        "\r\n"
+        "Examples:\r\n"
+        "  xw a\r\n"
+        "  xw b raw\r\n");
 }
 
 #if Z80_TEST_8_3_MODE == 35
@@ -2214,7 +3053,17 @@ void boot_monitor_run(void) {
 
             continue;
         }
+        //
+        // Identify xw command.
+        //
+        if (strncmp(command, "xw", 2u) == 0 &&
+            (command[2] == '\0' ||
+             command[2] == ' ')) {
 
+            bm_xw_execute(line);
+
+            continue;
+        }
         //
         // Reset HEX loader.
         //
@@ -2242,6 +3091,18 @@ void boot_monitor_run(void) {
 
                 vuprintf(
                     "ERROR: HEX transfer incomplete\r\n");
+
+                continue;
+            }
+
+            //
+            // Drive A image write interlock.
+            //
+            if (drive_a_boot_inhibited) {
+
+                vuprintf(
+                    "ERROR: Drive A image write incomplete.\r\n"
+                    "Use xw a or xw a raw to recover.\r\n");
 
                 continue;
             }
