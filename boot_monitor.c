@@ -2131,17 +2131,17 @@ void boot_monitor_run(void) {
         // Read one command line.
         //
         if (!bm_getline()) {
-
-            vuprintf(
-                "ERROR: Invalid or oversized line\r\n");
+            vuprintf("ERROR: Invalid or oversized line\r\n");
 
             //
             // Preserve the existing HEX error policy,
             // except when RAW release failure is latched.
             //
-            if (!raw_release_failed)
+            if (!raw_release_failed &&
+                (hex_active || hex_failed || recovery_required ||
+                 line[0] == ':')) {
                 hex_failed = recovery_required = true;
-
+            }
             continue;
         }
 
