@@ -1869,14 +1869,6 @@ static void bm_help(void) {
         "Examples:\r\n"
         "  xv a\r\n"
         "  xv b raw\r\n");
-#if XM_RX_TRACE
-
-    vuprintf(
-        "\r\n"
-        "Temporary debug command:\r\n"
-        "  xd : Dump XMODEM RX trace\r\n");
-
-#endif
 }
 
 #if Z80_TEST_8_3_MODE == 35
@@ -2157,17 +2149,6 @@ void boot_monitor_run(void) {
 
             continue;
         }
-#if XM_RX_TRACE
-
-        if (strcmp(line, "xd") == 0) {
-
-            xmodem_trace_dump();
-
-            continue;
-        }
-
-#endif
-
         //
         // RAW release failure interlock.
         //

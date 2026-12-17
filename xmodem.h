@@ -113,15 +113,4 @@ xmodem_result_t xmodem_receive(
     xmodem_write_func_t write_func,
     xmodem_stats_t *stats);
 
-//
-// Temporary XMODEM receive trace.
-//
-#define XM_RX_TRACE 1
-
-#if XM_RX_TRACE
-
-void xmodem_trace_dump(void);
-
-#endif //XM_RX_TRACE 1
-
 #endif // XMODEM_H

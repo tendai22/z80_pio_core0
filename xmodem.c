@@ -17,158 +17,6 @@
 #include "xmodem_packet.h"
 
 //
-// Temporary XMODEM receive trace.
-//
-#if XM_RX_TRACE
-
-#define XM_TRACE_MAX 256u
-
-typedef enum {
-    XM_TR_START = 0,
-    XM_TR_RX_CONTROL,
-    XM_TR_RX_PACKET,
-    XM_TR_RX_TIMEOUT,
-    XM_TR_VALIDATE,
-    XM_TR_SIZE_ERROR,
-    XM_TR_DEST_ERROR,
-    XM_TR_TX_CONTROL,
-    XM_TR_TX_CANCEL,
-    XM_TR_FINISH,
-    XM_TR_CONTROL_TIMEOUT,
-    XM_TR_SEQUENCE_ERROR,
-    XM_TR_DUPLICATE
-} xm_trace_event_t;
-
-typedef struct {
-    uint32_t time_us;
-    uint32_t event;
-    uint32_t arg1;
-    uint32_t arg2;
-} xm_trace_t;
-
-static xm_trace_t xm_trace_buffer[XM_TRACE_MAX];
-
-static uint32_t xm_trace_count;
-static uint32_t xm_trace_start_us;
-static uint32_t xm_trace_dropped;
-static bool xm_trace_active;
-
-static void xm_trace_reset(void) {
-    xm_trace_count = 0u;
-    xm_trace_dropped = 0u;
-    xm_trace_start_us = time_us_32();
-    xm_trace_active = true;
-}
-
-static void xm_trace_record(
-    xm_trace_event_t event,
-    uint32_t arg1,
-    uint32_t arg2) {
-    if (!xm_trace_active) {
-        return;
-    }
-
-    if (xm_trace_count >= XM_TRACE_MAX) {
-        ++xm_trace_dropped;
-        return;
-    }
-
-    xm_trace_t *entry =
-        &xm_trace_buffer[xm_trace_count++];
-
-    entry->time_us =
-        time_us_32() - xm_trace_start_us;
-
-    entry->event = (uint32_t)event;
-    entry->arg1 = arg1;
-    entry->arg2 = arg2;
-}
-
-#define XM_TRACE(event, arg1, arg2) \
-    xm_trace_record((event), (arg1), (arg2))
-
-#define XM_TRACE_RESET() xm_trace_reset()
-
-#define XM_TRACE_STOP()          \
-    do {                         \
-        xm_trace_active = false; \
-    } while (0)
-
-#else
-
-#define XM_TRACE(event, arg1, arg2) ((void)0)
-#define XM_TRACE_RESET() ((void)0)
-#define XM_TRACE_STOP() ((void)0)
-
-#endif
-#if XM_RX_TRACE
-
-void xmodem_trace_dump(void) {
-    static const char *const names[] = {
-        "START",
-        "RX_CONTROL",
-        "RX_PACKET",
-        "RX_TIMEOUT",
-        "VALIDATE",
-        "SIZE_ERROR",
-        "DEST_ERROR",
-        "TX_CONTROL",
-        "TX_CANCEL",
-        "FINISH",
-        "CTRL_TIMEOUT",
-        "SEQ_ERROR",
-        "DUPLICATE"};
-
-    vuprintf("\r\nXMODEM RX trace:\r\n");
-
-    vuprintf("Records: %lu  Dropped: %lu\r\n",
-             (unsigned long)xm_trace_count,
-             (unsigned long)xm_trace_dropped);
-
-    vuprintf(
-        " No.    Time(us) Event"
-        "            Arg1     Arg2\r\n");
-
-    for (uint32_t i = 0u;
-         i < xm_trace_count;
-         ++i) {
-
-        const xm_trace_t *entry =
-            &xm_trace_buffer[i];
-
-        const char *name =
-            entry->event <
-                    sizeof(names) / sizeof(names[0])
-                ? names[entry->event]
-                : "UNKNOWN";
-
-        vuprintf(
-            "%4lu %11lu %-12s %08lX %08lX\r\n",
-            (unsigned long)i,
-            (unsigned long)entry->time_us,
-            name,
-            (unsigned long)entry->arg1,
-            (unsigned long)entry->arg2);
-    }
-
-    vuprintf("End of trace.\r\n");
-}
-
-#endif
-
-#define XM_TRACE_MAX 256u
-
-//typedef struct {
-//    uint32_t time_us;
-//    uint32_t event;
-//    uint32_t arg1;
-//    uint32_t arg2;
-//} xm_trace_t;
-
-//static xm_trace_t xm_trace_buffer[XM_TRACE_MAX];
-static uint32_t xm_trace_count;
-
-//
 // Transfer parameters.
 //
 #define XM_START_TIMEOUT_US 60000000u
@@ -283,7 +131,6 @@ static void xm_send_cancel(void) {
         XMODEM_CAN,
         XMODEM_CAN};
     bool ok = xm_send_bytes(cancel, sizeof(cancel));
-    XM_TRACE(XM_TR_TX_CANCEL, ok, 0u);
     (void)ok;
 }
 
@@ -521,7 +368,6 @@ static bool xm_receive_byte(
 //
 static bool xm_send_control(uint8_t data) {
     bool ok = xm_send_bytes(&data, 1u);
-    XM_TRACE(XM_TR_TX_CONTROL, data, ok);
     return ok;
 }
 
@@ -663,21 +509,9 @@ static bool xm_receive_packet(
         if (!xm_receive_byte(
                 &packet[i],
                 XM_RX_TIMEOUT_US)) {
-
-            XM_TRACE(
-                XM_TR_RX_TIMEOUT,
-                i,
-                packet_length);
-
             return false;
         }
     }
-
-    XM_TRACE(
-        XM_TR_RX_PACKET,
-        packet[1],
-        packet_length);
-
     return true;
 }
 
@@ -726,21 +560,12 @@ xmodem_result_t xmodem_receive(
         return XMODEM_ERR_PARAM;
     }
 
-    XM_TRACE_RESET();
-
-    XM_TRACE(XM_TR_START, max_size, 0u);
-
     uint64_t start_us = time_us_64();
-
     uint32_t crc = crc32_init();
-
     uint8_t expected_no =
         XMODEM_FIRST_PACKET_NO;
-
     uint32_t retry_count = 0u;
-
     bool can_pending = false;
-
     uint8_t control;
 
     //
@@ -757,11 +582,7 @@ xmodem_result_t xmodem_receive(
     // Receive DATA packets.
     //
     while (true) {
-
-        XM_TRACE(XM_TR_RX_CONTROL, control, expected_no);
-
         if (control == XMODEM_CAN) {
-
             result = XMODEM_ERR_CANCELLED;
             goto finish;
         }
@@ -821,10 +642,7 @@ xmodem_result_t xmodem_receive(
                 packet_length,
                 &info);
 
-        XM_TRACE(XM_TR_VALIDATE, packet_result, 0u);
-
         if (packet_result != XMODEM_PACKET_OK) {
-
             result = xm_receive_retry(
                 &retry_count,
                 stats,
@@ -843,8 +661,6 @@ xmodem_result_t xmodem_receive(
             // Duplicate packet.
             // ACK without processing DATA again.
             //
-            XM_TRACE(XM_TR_DUPLICATE, info.packet_no, expected_no);
-
             result = xm_receive_retry(
                 &retry_count,
                 stats,
@@ -860,8 +676,6 @@ xmodem_result_t xmodem_receive(
             // Check sequence number.
             //
             if (info.packet_no != expected_no) {
-                XM_TRACE(XM_TR_SEQUENCE_ERROR, info.packet_no, expected_no);
-
                 result = XMODEM_ERR_SEQUENCE;
                 goto finish;
             }
@@ -872,9 +686,6 @@ xmodem_result_t xmodem_receive(
             //
             if (info.data_length >
                 max_size - stats->bytes) {
-
-                XM_TRACE(XM_TR_SIZE_ERROR, stats->bytes, info.data_length);
-
                 result = XMODEM_ERR_SIZE;
                 goto finish;
             }
@@ -886,8 +697,6 @@ xmodem_result_t xmodem_receive(
                     stats->bytes,
                     info.data,
                     info.data_length)) {
-                XM_TRACE(XM_TR_DEST_ERROR, stats->bytes, info.data_length);
-
                 result = XMODEM_ERR_DESTINATION;
                 goto finish;
             }
@@ -928,8 +737,6 @@ xmodem_result_t xmodem_receive(
             &control,
             XM_REPLY_TIMEOUT_US,
             &can_pending)) {
-            XM_TRACE(XM_TR_CONTROL_TIMEOUT, stats->bytes, retry_count);
-
             can_pending = false;
 
             result = xm_receive_retry(
@@ -958,13 +765,6 @@ finish:
     stats->crc32 = crc32_finish(crc);
 
     stats->elapsed_ms = (uint32_t)((time_us_64() - start_us) / 1000u);
-
-    XM_TRACE(
-        XM_TR_FINISH,
-        result,
-        stats->bytes);
-
-    XM_TRACE_STOP();
 
     return result;
 }
