@@ -132,9 +132,10 @@ def main():
         for k in ('PICO_COMPILER', 'PICO_PLATFORM', 'picotool_DIR', 'PICO_USB_BACKGROUND_TASK'):
             if cache.get(k) and not cache[k].endswith('-NOTFOUND'):
                 cmd.append(f'-D{k}={cache[k]}')
-        # RP-6 hardcodes this definition; RP-8 will use the CMake option.
-        if 'Z80_BUILD_TEST' in cache or 'option(Z80_BUILD_TEST' in (ROOT/'CMakeLists.txt').read_text(encoding='utf-8-sig'):
-            cmd.append('-DZ80_BUILD_TEST=ON')
+        # Production firmware is the default CMake configuration.
+        # Always enable the test build explicitly so that the selected
+        # MODE and fault-injection settings are actually compiled.
+        cmd.append('-DZ80_BUILD_TEST=ON')
         cmd.append('-DCMAKE_EXPORT_COMPILE_COMMANDS=ON')
         print(f'Run directory: {work}', flush=True)
         print(f'Original SHA256: {digest(original)}', flush=True)
@@ -142,18 +143,137 @@ def main():
             raise RuntimeError('Configure failed; see configure.log')
         if not get_compiler(build/'CMakeCache.txt').samefile(compiler):
             raise RuntimeError('Configured compiler differs from reference')
-        commands = json.loads((build/'compile_commands.json').read_text(encoding='utf-8'))
-        core = [x for x in commands if Path(x['file']).name == 'z80_pio_core0.c']
-        if len(core) != 1 or '-DZ80_BUILD_TEST=1' not in core[0].get('command', ' '.join(core[0].get('arguments', []))).split():
+
+        # Verify the effective CMake option rather than assuming that
+        # the requested command-line option was accepted.
+        configured_cache = cache_values(build/'CMakeCache.txt')
+
+        if configured_cache.get('Z80_BUILD_TEST') != 'ON':
+            raise RuntimeError('CMake test build option is not ON')
+
+        # Verify that the CMake option reaches the C compiler.
+        # A successful production build must not be mistaken for
+        # a successful development or regression test build.
+        commands = json.loads(
+            (build/'compile_commands.json').read_text(encoding='utf-8')
+        )
+
+        core = [
+            x for x in commands
+            if Path(x['file']).name == 'z80_pio_core0.c'
+        ]
+
+        if len(core) != 1 or '-DZ80_BUILD_TEST=1' not in core[0].get(
+            'command', ' '.join(core[0].get('arguments', []))
+        ).split():
             raise RuntimeError('Test build definition not verified')
+
+        # Verify that all required test translation units are registered.
+        # The compile definition alone does not guarantee that the
+        # development test framework is included in the build.
+        expected_test_sources = {
+            (ROOT/'test'/name).resolve()
+            for name in (
+                'z80_test.c',
+                'z80_test2.c',
+                'z80_test3.c',
+                'z80_test_code.c',
+            )
+        }
+
+        actual_test_sources = []
+
+        for entry in commands:
+            source = Path(entry['file'])
+
+            if not source.is_absolute():
+                source = Path(entry['directory'])/source
+
+            source = source.resolve()
+
+            if source.is_relative_to((ROOT/'test').resolve()):
+                actual_test_sources.append(source)
+
+        if (
+            len(actual_test_sources) != len(expected_test_sources)
+            or set(actual_test_sources) != expected_test_sources
+        ):
+            raise RuntimeError('Test source registration not verified')
+
+        print('CMake test build option: PASS', flush=True)
+        print('Test build definition: PASS', flush=True)
+        print('Test source registration: PASS (4 files)', flush=True)
+
         for i, (c, data) in enumerate(zip(cases, configs), 1):
             label = ' '.join(f'{k}={v}' for k,v in c.items())
             log = work/f'{i:02d}_mode{c[MODE]:02d}.log'
             atomic_write(header, data)
             start = time.monotonic()
+
             # Clean each case to prevent stale objects masking build failures.
-            rc = run([cmake, '--build', str(build), '--clean-first', '--parallel', str(a.jobs)], log)
-            result = dict(config=c, returncode=rc, seconds=round(time.monotonic()-start, 2), log=log.name)
+            rc = run(
+                [cmake, '--build', str(build), '--clean-first',
+                 '--parallel', str(a.jobs)],
+                log
+            )
+
+            # A successful build must produce test firmware, not
+            # production firmware. Verify the artifact naming contract
+            # for every case before reporting a successful result.
+            if rc == 0:
+                suffixes = (
+                    '.bin',
+                    '.dis',
+                    '.elf',
+                    '.elf.map',
+                    '.hex',
+                    '.uf2',
+                )
+
+                missing_artifacts = []
+                unexpected_artifacts = []
+
+                for suffix in suffixes:
+                    artifact = build/f'z80_pio_core0_test{suffix}'
+
+                    if not artifact.is_file() or artifact.stat().st_size == 0:
+                        missing_artifacts.append(artifact.name)
+
+                    production_artifact = build/f'z80_pio_core0{suffix}'
+
+                    if production_artifact.exists():
+                        unexpected_artifacts.append(
+                            production_artifact.name
+                        )
+
+                with log.open('a', encoding='utf-8') as f:
+                    f.write('\n--- Artifact validation ---\n')
+
+                    if missing_artifacts or unexpected_artifacts:
+                        f.write(f'Missing or empty: {missing_artifacts}\n')
+                        f.write(f'Unexpected: {unexpected_artifacts}\n')
+                        f.write('Artifact validation: FAIL\n')
+
+                        # Treat an invalid artifact set as a failed case
+                        # even when CMake returned success.
+                        rc = 1
+                    else:
+                        for suffix in suffixes:
+                            artifact = build/f'z80_pio_core0_test{suffix}'
+                            f.write(
+                                f'{artifact.name}: '
+                                f'{artifact.stat().st_size} bytes\n'
+                            )
+
+                        f.write('Artifact validation: PASS\n')
+
+            result = dict(
+                config=c,
+                returncode=rc,
+                seconds=round(time.monotonic()-start, 2),
+                log=log.name
+            )
+
             results.append(result)
             print(f'[{i:02d}] {"PASS" if rc == 0 else "FAIL"}: {label} ({result["seconds"]} s)', flush=True)
             (work/'results.json').write_text(json.dumps(results, indent=2), encoding='utf-8')

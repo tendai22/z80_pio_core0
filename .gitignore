@@ -2,3 +2,4 @@ build
 !.vscode/*
 # Generated artifacts and logs from automated test builds.
 build_validation/
+build_test/

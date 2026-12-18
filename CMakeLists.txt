@@ -38,12 +38,36 @@ project(z80_pio_core0 C CXX ASM)
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
 
-# Add executable. Default name is the project name, version 0.1
+#
+# Build configuration
+#
+# Production firmware is the default.
+# Development tests must be explicitly enabled to prevent
+# test hooks and fault injection from entering release builds.
+#
+option(Z80_BUILD_TEST
+    "Build Z80 development and regression tests"
+    OFF
+)
 
 #
 # Target definition
 #
 add_executable(z80_pio_core0)
+
+#
+# Separate production and test firmware artifact names.
+#
+# Keep the logical target name unchanged so that existing
+# SDK integration and target-specific settings remain valid.
+# Distinct output names reduce the risk of accidentally
+# flashing development firmware as a production release.
+#
+if(Z80_BUILD_TEST)
+    set_target_properties(z80_pio_core0 PROPERTIES
+        OUTPUT_NAME z80_pio_core0_test
+    )
+endif()
 
 #
 # Z80 bus control
@@ -56,12 +80,18 @@ target_sources(z80_pio_core0 PRIVATE
 #
 # Z80 test framework
 #
-target_sources(z80_pio_core0 PRIVATE
-    test/z80_test.c
-    test/z80_test2.c
-    test/z80_test3.c
-    test/z80_test_code.c
-)
+# Register test sources only when explicitly requested.
+# Production builds must not depend on the test directory,
+# even when it is absent from the source tree.
+#
+if(Z80_BUILD_TEST)
+    target_sources(z80_pio_core0 PRIVATE
+        test/z80_test.c
+        test/z80_test2.c
+        test/z80_test3.c
+        test/z80_test_code.c
+    )
+endif()
 
 #
 # Core0-1 interface
@@ -120,8 +150,24 @@ target_sources(z80_pio_core0 PRIVATE
 
 target_compile_definitions(z80_pio_core0 PRIVATE
     PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=0
-    Z80_BUILD_TEST=1
 )
+
+#
+# Explicitly select the C-level build configuration.
+#
+# CMake uses boolean option values, whereas the common
+# configuration header requires a numeric value of 0 or 1.
+# Always define the macro to avoid ambiguous build selection.
+#
+if(Z80_BUILD_TEST)
+    target_compile_definitions(z80_pio_core0 PRIVATE
+        Z80_BUILD_TEST=1
+    )
+else()
+    target_compile_definitions(z80_pio_core0 PRIVATE
+        Z80_BUILD_TEST=0
+    )
+endif()
 
 pico_set_program_name(z80_pio_core0 "z80_pio_core0")
 pico_set_program_version(z80_pio_core0 "0.1")
