@@ -25,7 +25,7 @@
 #include "pt_qmi_floppy.h"
 #include "qmi_flash.h"
 
-#include "test/z80_test_config.h"
+#include "z80_build_config.h"
 #include "test/raw_test.h"
 
 //

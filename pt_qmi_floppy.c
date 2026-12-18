@@ -19,7 +19,7 @@
 #include "pt_qmi_floppy_table.h"
 #include "qmi_flash.h"
 
-#include "test/z80_test_config.h"
+#include "z80_build_config.h"
 
 #define FLOPPY_CMD_NONE 0
 #define FLOPPY_CMD_READ 1

@@ -50,7 +50,6 @@
 //
 #define XS35_SUBTEST 1
 
-
 //
 // MODE 35 SUBTEST 6 fault selection.
 //
@@ -58,6 +57,99 @@
 // 1: READ followed by RELEASE failure.
 //
 #define M356_DOUBLE_FAULT 1
+
+//
+// MODE 34 subtest selection.
+//
+// 1: Non-destructive metadata READ / parameters
+// 2: Metadata WRITE / INVALIDATE / write skip
+// 3: FLOPPY boundary / metadata protection
+// 4: Metadata fault injection / restoration
+//
+#define RAW34_SUBTEST 4
+
+//
+// MODE 34 SUBTEST 3 geometry selection.
+//
+#define M343_SECTOR_SIZE 128u
+
+// MODE 34 Subtext2 flash recover process
+#define M342_RECOVERY_ONLY 0
+
+
+#define M342_RECOVERY_BEFORE_CRC 0x53D9EEBBu
+#define M342_RECOVERY_TARGET_CRC 0x8DA151AFu
+
+//
+//
+//
+#define TEST_8_8_SUBTEST 1
+
+//
+// MODE 31 subtest selection.
+//
+// 1: Invalid requests / exclusion
+// 2: Non-destructive fault injection
+// 3: Destructive fault injection
+//
+#define RAW31_SUBTEST 1
+
+//
+//
+//
+#define CPM18_FAULT_CASE 0
+
+//
+// Restrict MODE 24 writes to the designated test sector
+// (Drive B, LBA 2001, 128-byte sector geometry).
+//
+// This prevents the test from modifying unrelated sectors.
+//
+#if Z80_TEST_8_3_MODE == 24
+#define FLP_TEST_LIMIT_WRITE_LBA2001 1
+#else
+#define FLP_TEST_LIMIT_WRITE_LBA2001 0
+#endif
+
+//
+// Prevent lower-layer erase and program operations
+// during MODE 31 floppy requests.
+//
+// The RAW service has its own independent test guards.
+//
+#if Z80_TEST_8_3_MODE == 31
+#define FLP_TEST_BLOCK_DESTRUCTIVE 1
+#else
+#define FLP_TEST_BLOCK_DESTRUCTIVE 0
+#endif
+
+//
+// Enable the additional floppy write restrictions
+// required by metadata and monitor command tests.
+//
+// Apply these restrictions at request acceptance and
+// again before lower-layer erase/program operations.
+//
+#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
+#define FLP_TEST_METADATA_GUARD 1
+#else
+#define FLP_TEST_METADATA_GUARD 0
+#endif
+
+//
+// Permit only the designated last logical sector
+// during the MODE 34 boundary protection test.
+//
+// All other metadata-guarded tests prohibit floppy writes.
+// This flag does not bypass permanent metadata protection.
+//
+#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 3
+#define FLP_TEST_ALLOW_LAST_SECTOR 1
+#else
+#define FLP_TEST_ALLOW_LAST_SECTOR 0
+#endif
+
+
 
 #if Z80_TEST_8_3_MODE == 35 && XS35_SUBTEST == 6
 
@@ -75,20 +167,6 @@
 
 #endif
 
-//
-// MODE 34 subtest selection.
-//
-// 1: Non-destructive metadata READ / parameters
-// 2: Metadata WRITE / INVALIDATE / write skip
-// 3: FLOPPY boundary / metadata protection
-// 4: Metadata fault injection / restoration
-//
-#define RAW34_SUBTEST 4
-
-//
-// MODE 34 SUBTEST 3 geometry selection.
-//
-#define M343_SECTOR_SIZE 128u
 
 #if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 3
 
@@ -98,25 +176,8 @@
 
 #endif
 
-// MODE 34 Subtext2 flash recover process
-#define M342_RECOVERY_ONLY 0
 
 
-#define M342_RECOVERY_BEFORE_CRC 0x53D9EEBBu
-#define M342_RECOVERY_TARGET_CRC 0x8DA151AFu
-//
-//
-//
-#define TEST_8_8_SUBTEST 1
-
-//
-// MODE 31 subtest selection.
-//
-// 1: Invalid requests / exclusion
-// 2: Non-destructive fault injection
-// 3: Destructive fault injection
-//
-#define RAW31_SUBTEST 1
 
 //
 // Validate MODE 34 subtest selection.
@@ -129,9 +190,6 @@
 
 #endif
 
-
-
-#define CPM18_FAULT_CASE 0
 
 #if Z80_TEST_8_3_MODE < 0 || Z80_TEST_8_3_MODE > 36
 #error "Invalid Z80_TEST_8_3_MODE"
@@ -225,6 +283,115 @@
 #endif
 
 #endif
+
+// =====================================================
+// Floppy test safety guards.
+//
+// These guards restrict destructive operations during
+// development tests. They are independent of the
+// permanent range and metadata protection mechanisms.
+//
+// Preserve the original MODE/SUBTEST conditions so
+// that existing tests retain their safety boundaries.
+//
+
+//
+// RAW test safety guards.
+//
+// Keep command rejection, write inhibition, address
+// restrictions, and destructive-operation blocking
+// independent because they protect different stages
+// of the RAW request processing sequence.
+//
+
+//
+// Reject the RAW WRITE command during MODE 28.
+//
+// This test must not enter the destructive write path.
+//
+#if Z80_TEST_8_3_MODE == 28
+#define RAW_TEST_REJECT_WRITE_COMMAND 1
+#else
+#define RAW_TEST_REJECT_WRITE_COMMAND 0
+#endif
+
+
+//
+// Inhibit RAW writes during non-destructive metadata
+// and monitor command tests.
+//
+// Write inhibition takes precedence over the address
+// restriction when both guards are enabled.
+//
+#if (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1) || \
+    (Z80_TEST_8_3_MODE == 35 && \
+     (XS35_SUBTEST <= 2 || XS35_SUBTEST >= 5))
+#define RAW_TEST_WRITE_INHIBITED 1
+#else
+#define RAW_TEST_WRITE_INHIBITED 0
+#endif
+
+//
+// Restrict RAW writes to the last physical erase block
+// of Drive B during the designated development tests.
+//
+// Keep this restriction enabled even when write
+// inhibition is active, preserving the original
+// compile-time geometry checks.
+//
+#if Z80_TEST_8_3_MODE == 29 || \
+    Z80_TEST_8_3_MODE == 30 || \
+    Z80_TEST_8_3_MODE == 31 || \
+    Z80_TEST_8_3_MODE == 34 || \
+    Z80_TEST_8_3_MODE == 35
+#define RAW_TEST_LIMIT_WRITE_LAST_BLOCK 1
+#else
+#define RAW_TEST_LIMIT_WRITE_LAST_BLOCK 0
+#endif
+
+//
+// Block actual erase and program operations during
+// the non-destructive MODE 31 subtests.
+//
+// SUBTEST 3 explicitly requires destructive operations
+// and therefore must not enable this guard.
+//
+#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
+#define RAW_TEST_BLOCK_DESTRUCTIVE 1
+#else
+#define RAW_TEST_BLOCK_DESTRUCTIVE 0
+#endif
+
+//
+// Boot monitor test interface.
+//
+// Expose the internal XS command test entry points
+// only to MODE 35.
+//
+// These entry points are not part of the production
+// boot monitor interface.
+//
+#if Z80_TEST_8_3_MODE == 35
+#define BOOT_MONITOR_TEST_ENABLE_XS 1
+#else
+#define BOOT_MONITOR_TEST_ENABLE_XS 0
+#endif
+
+//
+// Test guard consistency checks.
+//
+// A last-sector exception is meaningful only within
+// the metadata guard. RAW write inhibition must retain
+// the associated geometry restriction.
+//
+#if FLP_TEST_ALLOW_LAST_SECTOR && !FLP_TEST_METADATA_GUARD
+#error "Last-sector exception requires floppy metadata guard"
+#endif
+
+#if RAW_TEST_WRITE_INHIBITED && !RAW_TEST_LIMIT_WRITE_LAST_BLOCK
+#error "RAW write inhibition requires last-block guard"
+#endif
+
 //
 // Select real floppy service.
 //

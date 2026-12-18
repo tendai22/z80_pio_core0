@@ -19,6 +19,7 @@
 #include "cpm_io.h"
 #include "boot_monitor.h"
 
+#include "z80_build_config.h"
 #include "test/z80_test.h"
 
 //

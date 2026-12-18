@@ -7,7 +7,7 @@
 
 #include "disk_metadata.h"
 
-#include "test/z80_test_config.h"
+#include "z80_build_config.h"
 
 //
 // xs command arguments.

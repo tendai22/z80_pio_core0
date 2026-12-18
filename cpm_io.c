@@ -13,7 +13,7 @@
 #include "vuart.h"
 #include "z80_pio_internal.h"
 
-#include "test/z80_test_config.h"
+#include "z80_build_config.h"
 
 //
 // Virtual FDC definitions.
