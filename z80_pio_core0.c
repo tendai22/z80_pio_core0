@@ -18,6 +18,7 @@
 #include "z80_rp2350a.pio.h"
 #include "cpm_io.h"
 #include "boot_monitor.h"
+#include "cpm_system.h"
 
 #include "z80_build_config.h"
 #include "test/z80_test.h"
@@ -1442,6 +1443,24 @@ bool z80_request_restart(void) {
     }
 }
 
+
+//
+// Select the system entry point at compile time.
+//
+// The production build starts the CP/M system directly.
+// The test build retains the existing MODE-based entry
+// point for development and regression testing.
+//
+// MODE 26 delegates to the same CP/M system entry point
+// as the production build, avoiding duplicate startup
+// and service implementations.
+//
+
 int main(void) {
+
+#if Z80_BUILD_TEST
     return z80_test_main();
+#else
+    return cpm_system_main();
+#endif
 }

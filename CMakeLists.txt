@@ -74,6 +74,7 @@ target_sources(z80_pio_core0 PRIVATE
 # CP/M virtual I/O devices
 #
 target_sources(z80_pio_core0 PRIVATE
+    cpm_system.c
     cpm_io.c
     vuart.c
     cdc_console.c
