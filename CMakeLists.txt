@@ -57,10 +57,10 @@ target_sources(z80_pio_core0 PRIVATE
 # Z80 test framework
 #
 target_sources(z80_pio_core0 PRIVATE
-    z80_test.c
-    z80_test2.c
-    z80_test3.c
-    z80_test_code.c
+    test/z80_test.c
+    test/z80_test2.c
+    test/z80_test3.c
+    test/z80_test_code.c
 )
 
 #

@@ -13,15 +13,18 @@
 
 #include "hardware/pio.h"
 #include "hardware/sync.h"
+#include "tusb.h"
 
 #include "z80_clk.h"
 #include "z80_pio_internal.h"
 #include "z80_test_code.h"
 
+#include "cdc_console.h"
 #include "cpm_io.h"
 #include "flp_protocol.h"
 #include "io_shared.h"
 #include "vuart.h"
+
 #include "z80_test.h"
 
 #if Z80_TEST_8_3_MODE <= 18
@@ -8690,7 +8693,6 @@ typedef struct {
     uint32_t last_tx_progress_elapsed_us;
     uint32_t max_tx_progress_gap_us;
 
-
 } cpm18_k_result_t;
 
 static cpm18_k_result_t cpm18_k_result;
@@ -12160,6 +12162,7 @@ int z80_test_main(void) {
 #endif
 
     while (true) {
+        tud_task();
         tight_loop_contents();
     }
 }
@@ -13109,6 +13112,7 @@ int z80_test_main(void) {
 #endif
 
     while (true) {
+        tud_task();
         tight_loop_contents();
     }
 
@@ -13162,7 +13166,13 @@ fail:
                &z80_error_code,
                memory_order_relaxed));
 
+    //
+    // Keep USB CDC serviced after test completion.
+    // Background USB IRQ processing is disabled.
+    //
+
     while (true) {
+        tud_task();
         tight_loop_contents();
     }
 }

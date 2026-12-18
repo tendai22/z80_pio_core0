@@ -14,6 +14,8 @@
 #include "z80_clk.h"
 #include "z80_rp2350a.pio.h"
 
+#include "cdc_console.h"
+
 //
 // Z80 GPIO assignment
 //

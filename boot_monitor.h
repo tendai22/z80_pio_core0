@@ -5,8 +5,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "z80_test_config.h"
 #include "disk_metadata.h"
+
+#include "test/z80_test_config.h"
 
 //
 // xs command arguments.

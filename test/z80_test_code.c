@@ -524,6 +524,15 @@ void z80_test_code(void) {
     memset(io_test, 0x00, sizeof(io_test));
     LOAD_TEST_CODE(test6_3_program);
 #endif
+
+//
+// Select exactly one test program per mode.
+//
+// Keep all mode-specific program loaders in a single
+// mutually exclusive conditional chain to prevent
+// a selected program from being overwritten by
+// another loader or the default program.
+//
 #if Z80_TEST_8_3_MODE == 1 || Z80_TEST_8_3_MODE == 8
     LOAD_TEST_CODE(test8_3_read_program);
     mem[0x4000u] = 0x55u;
@@ -626,8 +635,7 @@ void z80_test_code(void) {
            0xCC, 256u);
 
     mem[TEST_CPM_IO_RESULT_ADDR] = 0x00u;
-#endif
-#if Z80_TEST_8_3_MODE == 19
+#elif Z80_TEST_8_3_MODE == 19
 
 //
 // CP/M Step 4-4:

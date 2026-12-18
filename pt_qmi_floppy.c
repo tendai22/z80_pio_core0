@@ -11,7 +11,6 @@
 #include "pico/time.h"
 
 #include "protothread.h"
-
 #include "conf.h"
 #include "flash_owner.h"
 #include "memprt.h"
@@ -20,7 +19,7 @@
 #include "pt_qmi_floppy_table.h"
 #include "qmi_flash.h"
 
-#include "z80_test_config.h"
+#include "test/z80_test_config.h"
 
 #define FLOPPY_CMD_NONE 0
 #define FLOPPY_CMD_READ 1

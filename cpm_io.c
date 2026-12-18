@@ -4,15 +4,16 @@
 #include <stdint.h>
 
 #include "hardware/sync.h"
+
 #include "io_shared.h"
 
 #include "cpm_io.h"
 #include "flp_protocol.h"
 #include "pico.h"
 #include "vuart.h"
-
 #include "z80_pio_internal.h"
-#include "z80_test_config.h"
+
+#include "test/z80_test_config.h"
 
 //
 // Virtual FDC definitions.

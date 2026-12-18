@@ -18,15 +18,15 @@
 #include "conf.h"
 #include "raw_protocol.h"
 #include "raw_service.h"
-#include "raw_test.h"
-
 #include "crc32.h"
 #include "flash_owner.h"
 #include "flp_service.h"
 #include "pt_qmi.h"
 #include "pt_qmi_floppy.h"
 #include "qmi_flash.h"
-#include "z80_test_config.h"
+
+#include "test/z80_test_config.h"
+#include "test/raw_test.h"
 
 //
 // Compile-time geometry checks.

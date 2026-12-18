@@ -16,10 +16,10 @@
 #include "z80_clk.h"
 #include "z80_pio_internal.h"
 #include "z80_rp2350a.pio.h"
-#include "z80_test.h"
-
 #include "cpm_io.h"
 #include "boot_monitor.h"
+
+#include "test/z80_test.h"
 
 //
 // Core0 -> Core1
