@@ -21,7 +21,15 @@
 #include "cpm_system.h"
 
 #include "z80_build_config.h"
-#include "test/z80_test.h"
+
+//
+// Keep the bus controller independent of development test
+// headers while preserving the original hook behavior.
+//
+// Production builds use compile-time no-op hooks.
+// Test builds retain the existing MODE-specific hooks.
+//
+#include "z80_test_hooks.h"
 
 //
 // Core0 -> Core1

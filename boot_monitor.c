@@ -2710,7 +2710,16 @@ static void bm_help(void) {
         "  xw b raw\r\n");
 }
 
-#if Z80_TEST_8_3_MODE == 35
+//
+// Expose internal XS operations only when the dedicated
+// regression test interface is enabled.
+//
+// The feature selection is defined by the build configuration,
+// keeping MODE-specific knowledge out of the boot monitor.
+//
+// Legacy condition: Z80_TEST_8_3_MODE == 35.
+//
+#if BOOT_MONITOR_TEST_ENABLE_XS
 
 xs_build_result_t bm_test_xs_build_metadata(
     const xs_args_t *args,

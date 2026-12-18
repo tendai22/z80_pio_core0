@@ -66,9 +66,12 @@ typedef enum {
 void boot_monitor_run(void);
 
 //
-// MODE 35 test interface.
+// Keep test-only declarations under the same feature guard
+// as their implementations in boot_monitor.c.
 //
-#if Z80_TEST_8_3_MODE == 35
+// Legacy condition: Z80_TEST_8_3_MODE == 35.
+//
+#if BOOT_MONITOR_TEST_ENABLE_XS
 
 xs_parse_result_t bm_test_xs_parse_args(char *line, xs_args_t *args);
 xs_build_result_t bm_test_xs_build_metadata(const xs_args_t *args, disk_metadata_result_t old_result,

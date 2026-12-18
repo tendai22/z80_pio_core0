@@ -11,7 +11,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "z80_test_config.h"
+//
+// Use the common build configuration as the single entry
+// point for feature selection.
+//
+#include "z80_build_config.h"
 
 #if RAW_TEST_ENABLE_FAULT
 

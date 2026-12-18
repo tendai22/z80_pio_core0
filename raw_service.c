@@ -26,7 +26,14 @@
 #include "qmi_flash.h"
 
 #include "z80_build_config.h"
+
+//
+// Test-only statistics and fault injection interfaces must
+// not introduce a dependency on test headers in production.
+//
+#if Z80_BUILD_TEST
 #include "test/raw_test.h"
+#endif
 
 //
 // Compile-time geometry checks.
@@ -509,11 +516,10 @@ void raw_test_get_stats(raw_test_stats_t *stats)
 // Restrict destructive operations to the
 // last 4 KiB block of Drive B.
 //
-#if Z80_TEST_8_3_MODE == 29 || \
-    Z80_TEST_8_3_MODE == 30 || \
-    Z80_TEST_8_3_MODE == 31 || \
-    Z80_TEST_8_3_MODE == 34 || \
-    Z80_TEST_8_3_MODE == 35
+// Enable the physical block limits required by the
+// destructive RAW regression tests.
+// Legacy condition: MODE 29, 30, 31, 34 or 35.
+#if RAW_TEST_LIMIT_WRITE_LAST_BLOCK
 
 #define RAW_M29_TEST_DRIVE 1u
 #define RAW_M29_TEST_OFFSET 0x0003F000u
@@ -907,19 +913,21 @@ static bool raw_crc_poll(void) {
 
 static bool raw_write_allowed(void) {
 
-#if (Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 1) || \
-    (Z80_TEST_8_3_MODE == 35 && (XS35_SUBTEST <= 2 || XS35_SUBTEST >= 5))
+// Complete write inhibition takes precedence over
+// the restricted write range when both guards are enabled.
+// Legacy condition: MODE 34 SUBTEST 1,
+// or MODE 35 SUBTEST 1, 2, 5 or 6.
+#if RAW_TEST_WRITE_INHIBITED
 
     //
     // Non-destructive tests.
     //
     return false;
 
-#elif Z80_TEST_8_3_MODE == 29 || \
-      Z80_TEST_8_3_MODE == 30 || \
-      Z80_TEST_8_3_MODE == 31 || \
-      Z80_TEST_8_3_MODE == 34 || \
-      Z80_TEST_8_3_MODE == 35
+// Apply the restricted write range only when writes
+// are not completely inhibited.
+// Legacy condition: MODE 29, 30, 31, 34 or 35.
+#elif RAW_TEST_LIMIT_WRITE_LAST_BLOCK
 
     //
     // Restrict destructive tests to the
@@ -1036,7 +1044,10 @@ static void raw_accept(void) {
 
     case RAW_CMD_WRITE:
 
-#if Z80_TEST_8_3_MODE == 28
+// Reject WRITE at command acceptance so that the
+// non-destructive regression test cannot initiate a write.
+// Legacy condition: MODE 28.
+#if RAW_TEST_REJECT_WRITE_COMMAND
 
         //
         // Keep MODE28 non-destructive.
@@ -1158,7 +1169,10 @@ static void raw_execute_poll(void) {
 
             break;
         }
-#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
+// Independently prevent destructive lower-layer operations
+// even if an earlier command check has been passed.
+// Legacy condition: MODE 31, RAW31_SUBTEST <= 2.
+#if RAW_TEST_BLOCK_DESTRUCTIVE
 
         //
         // SUBTEST 1 must never erase Flash.
@@ -1242,7 +1256,10 @@ static void raw_execute_poll(void) {
 
             break;
         }
-#if Z80_TEST_8_3_MODE == 31 && RAW31_SUBTEST <= 2
+// Independently prevent destructive lower-layer operations
+// even if an earlier command check has been passed.
+// Legacy condition: MODE 31, RAW31_SUBTEST <= 2.
+#if RAW_TEST_BLOCK_DESTRUCTIVE
 
         //
         // Independent PROGRAM safety guard.

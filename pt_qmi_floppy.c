@@ -122,14 +122,16 @@ static bool valid_request(int drive, uint32_t lba, const uint8_t *buffer) {
            lba < drive_size[drive];
 }
 
-#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
+// Apply the dedicated metadata regression test write guard.
+// Legacy condition: MODE 34 or MODE 35.
+#if FLP_TEST_METADATA_GUARD
 
 //
 // MODE34 destructive test limits.
 //
-#define M34_FLOPPY_TEST_DRIVE        1
-#define M34_FLOPPY_TEST_BASE         0x003C0000u
-#define M34_FLOPPY_TEST_ERASE_ADDR   0x003FF000u
+#define M34_FLOPPY_TEST_DRIVE 1
+#define M34_FLOPPY_TEST_BASE 0x003C0000u
+#define M34_FLOPPY_TEST_ERASE_ADDR 0x003FF000u
 
 _Static_assert(FLASH_SIZE == 0x00400000u,
                "MODE34 requires 4 MiB Flash");
@@ -140,16 +142,17 @@ _Static_assert(DRIVE_B_SIZE == 0x00040000u,
 _Static_assert(DISK_METADATA_SIZE == 32u,
                "MODE34 requires 32-byte metadata");
 
-
 //
 // Check whether a logical FLOPPY WRITE
 // is permitted in MODE34.
 //
 static bool m34_floppy_write_allowed(
     int drive,
-    uint32_t lba)
-{
-#if Z80_TEST_8_3_MODE == 34 && RAW34_SUBTEST == 3
+    uint32_t lba) {
+// Allow only the last valid logical sector to be written
+// during the metadata boundary regression test.
+// Legacy condition: MODE 34, RAW34_SUBTEST == 3.
+#if FLP_TEST_ALLOW_LAST_SECTOR
 
     //
     // Only Drive B is writable.
@@ -206,7 +209,6 @@ static bool m34_floppy_write_allowed(
 #endif
 }
 
-
 //
 // Recheck the active WRITE context before
 // issuing a destructive lower-layer operation.
@@ -214,8 +216,7 @@ static bool m34_floppy_write_allowed(
 // Core0 only.
 //
 static bool m34_floppy_destructive_allowed(
-    uint32_t erase_address)
-{
+    uint32_t erase_address) {
     if (load_command() != FLOPPY_CMD_WRITE)
         return false;
 
@@ -255,8 +256,10 @@ static bool m34_floppy_destructive_allowed(
 #endif // MODE34
 
 static bool issue(int command, int drive, uint32_t lba, uint8_t *buffer) {
-    // MODE24: Restrict destructive operations.
-#if Z80_TEST_8_3_MODE == 24
+// Restrict writes to the designated test sector so that
+// the regression test cannot modify unrelated sectors.
+// Legacy condition: MODE 24.
+#if FLP_TEST_LIMIT_WRITE_LBA2001
     if (command == FLOPPY_CMD_WRITE) {
 
         if (drive != 1 || lba != 2001u)
@@ -271,7 +274,9 @@ static bool issue(int command, int drive, uint32_t lba, uint8_t *buffer) {
     if (!valid_request(drive, lba, buffer))
         return false;
 
-#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
+// Apply the dedicated metadata regression test write guard.
+// Legacy condition: MODE 34 or MODE 35.
+#if FLP_TEST_METADATA_GUARD
 
     //
     // Reject prohibited WRITE requests before
@@ -343,7 +348,10 @@ static bool lower_read(uint32_t address) {
 static bool lower_erase(uint32_t address) {
     if (!pt->lower_issued) {
 
-#if Z80_TEST_8_3_MODE == 31
+        // Prevent destructive lower-layer operations during
+        // the dedicated RAW service regression tests.
+        // Legacy condition: MODE 31.
+#if FLP_TEST_BLOCK_DESTRUCTIVE
         //
         // MODE31 all subtests:
         // Destructive operations through the
@@ -353,7 +361,9 @@ static bool lower_erase(uint32_t address) {
         return true;
 #endif
 
-#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
+// Apply the dedicated metadata regression test write guard.
+// Legacy condition: MODE 34 or MODE 35.
+#if FLP_TEST_METADATA_GUARD
 
         //
         // Independent ERASE safety guard.
@@ -386,7 +396,10 @@ static bool lower_erase(uint32_t address) {
 static bool lower_program(uint32_t address, uint32_t offset) {
     if (!pt->lower_issued) {
 
-#if Z80_TEST_8_3_MODE == 31
+// Prevent destructive lower-layer operations during
+// the dedicated RAW service regression tests.
+// Legacy condition: MODE 31.
+#if FLP_TEST_BLOCK_DESTRUCTIVE
         //
         // MODE31 all subtests:
         // Destructive operations through the
@@ -395,7 +408,9 @@ static bool lower_program(uint32_t address, uint32_t offset) {
         pt->error = PT_FLOPPY_RESULT_ISSUE;
         return true;
 #endif
-#if Z80_TEST_8_3_MODE == 34 || Z80_TEST_8_3_MODE == 35
+        // Apply the dedicated metadata regression test write guard.
+        // Legacy condition: MODE 34 or MODE 35.
+#if FLP_TEST_METADATA_GUARD
 
         //
         // Independent PROGRAM safety guard.
