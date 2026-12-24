@@ -12,4 +12,8 @@ UseTab: Never
 ColumnLimit: 0
 
 # 短い if 文も複数行にする
-AllowShortIfStatementsOnASingleLine: Never
+#AllowShortIfStatementsOnASingleLine: Never
+
+# 関数引数1つごとの改行をやめさせる
+BinPackArguments: true
+BinPackParameters: true
