@@ -192,35 +192,26 @@ static bool raw_release_failed = false;
 // The input buffer is modified.
 // Returns -1 if too many arguments are found.
 //
-static int bm_split_args(
-    char *text,
-    char *argv[],
-    size_t max_args) {
+static int bm_split_args(char *text, char *argv[], size_t max_args) {
     size_t argc = 0u;
     char *p = text;
 
     while (*p != '\0') {
-
         // Skip delimiters.
         while (*p == ' ')
             ++p;
-
         if (*p == '\0')
             break;
-
         if (argc >= max_args)
             return -1;
-
         argv[argc++] = p;
 
         // Find the end of this argument.
         while (*p != '\0' && *p != ' ')
             ++p;
-
         if (*p != '\0')
             *p++ = '\0';
     }
-
     return (int)argc;
 }
 
@@ -233,13 +224,10 @@ static bool bm_is_decimal_string(const char *text) {
         return false;
 
     while (*text != '\0') {
-
         if (*text < '0' || *text > '9')
             return false;
-
         ++text;
     }
-
     return true;
 }
 
@@ -256,25 +244,20 @@ static uint32_t bm_max_image_size(uint32_t drive) {
 //
 // Validate and parse SIZE.
 //
-static xs_parse_result_t bm_xs_parse_size(
-    const char *text,
-    uint32_t drive,
-    uint32_t *size) {
+static xs_parse_result_t bm_xs_parse_size(const char *text, uint32_t drive,
+                                          uint32_t *size) {
     uint32_t value;
 
-    if (!parse_decimal_u32(
-            text, strlen(text), &value))
+    if (!parse_decimal_u32(text, strlen(text), &value))
         return XS_PARSE_ERR_SIZE_FORMAT;
 
-    if (value == 0u ||
-        value > bm_max_image_size(drive))
+    if (value == 0u || value > bm_max_image_size(drive))
         return XS_PARSE_ERR_SIZE_RANGE;
 
     if (value % DISK_IMAGE_SIZE_UNIT != 0u)
         return XS_PARSE_ERR_SIZE_ALIGNMENT;
 
     *size = value;
-
     return XS_PARSE_OK;
 }
 
@@ -283,13 +266,9 @@ static xs_parse_result_t bm_xs_parse_size(
 //
 // A single '*' clears the filename.
 //
-static xs_parse_result_t bm_xs_parse_filename(
-    const char *text,
-    const char **filename) {
+static xs_parse_result_t bm_xs_parse_filename(const char *text, const char **filename) {
     if (strcmp(text, "*") == 0) {
-
         *filename = "";
-
         return XS_PARSE_OK;
     }
 
@@ -297,22 +276,14 @@ static xs_parse_result_t bm_xs_parse_filename(
         return XS_PARSE_ERR_FILENAME_LENGTH;
 
     for (const char *p = text; *p != '\0'; ++p) {
-
         char ch = *p;
-
-        if ((ch >= 'A' && ch <= 'Z') ||
-            (ch >= 'a' && ch <= 'z') ||
-            (ch >= '0' && ch <= '9') ||
-            ch == '.' ||
-            ch == '-' ||
-            ch == '_')
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+            (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_')
             continue;
 
         return XS_PARSE_ERR_FILENAME_CHAR;
     }
-
     *filename = text;
-
     return XS_PARSE_OK;
 }
 
@@ -344,7 +315,6 @@ static xs_parse_result_t bm_xs_parse_args(char *text, xs_args_t *args) {
         return XS_PARSE_ERR_ARG_COUNT;
 
     xs_args_t parsed = {0};
-
     //
     // Drive.
     //
@@ -356,28 +326,22 @@ static xs_parse_result_t bm_xs_parse_args(char *text, xs_args_t *args) {
         return XS_PARSE_ERR_DRIVE;
 
     xs_parse_result_t result;
-
     //
     // SIZE or FILENAME.
     //
     if (argc == 3) {
-
         if (bm_is_decimal_string(argv[2])) {
             result = bm_xs_parse_size(argv[2], parsed.drive, &parsed.size);
             if (result != XS_PARSE_OK)
                 return result;
-
             parsed.size_specified = true;
-
         } else {
             result = bm_xs_parse_filename(argv[2], &parsed.filename);
             if (result != XS_PARSE_OK)
                 return result;
-
             parsed.filename_specified = true;
         }
     }
-
     //
     // Explicit SIZE and FILENAME.
     //
@@ -386,15 +350,12 @@ static xs_parse_result_t bm_xs_parse_args(char *text, xs_args_t *args) {
 
         if (result != XS_PARSE_OK)
             return result;
-
         parsed.size_specified = true;
         result = bm_xs_parse_filename(argv[3], &parsed.filename);
         if (result != XS_PARSE_OK)
             return result;
-
         parsed.filename_specified = true;
     }
-
     //
     // Publish only on success.
     //
@@ -414,93 +375,68 @@ static xs_parse_result_t bm_xs_parse_args(char *text, xs_args_t *args) {
 //
 // On failure, new_metadata remains unchanged.
 //
-static xs_build_result_t bm_xs_build_metadata(
-    const xs_args_t *args,
-    disk_metadata_result_t old_result,
-    const disk_metadata_t *old_metadata,
-    disk_metadata_t *new_metadata) {
-
+static xs_build_result_t bm_xs_build_metadata(const xs_args_t *args,
+                                              disk_metadata_result_t old_result,
+                                              const disk_metadata_t *old_metadata,
+                                              disk_metadata_t *new_metadata) {
     //
     // Validate parameters.
     //
-    if (args == NULL ||
-        new_metadata == NULL ||
-        args->drive >= NUM_DRIVE)
+    if (args == NULL || new_metadata == NULL || args->drive >= NUM_DRIVE)
         return XS_BUILD_ERR_PARAM;
 
     // Display-only requests are not build requests.
-    if (!args->size_specified &&
-        !args->filename_specified)
+    if (!args->size_specified && !args->filename_specified)
         return XS_BUILD_ERR_PARAM;
 
-    if (args->filename_specified &&
-        args->filename == NULL)
+    if (args->filename_specified && args->filename == NULL)
         return XS_BUILD_ERR_PARAM;
 
     disk_metadata_t metadata = {0};
-
     //
     // Initialize from existing metadata.
     //
     switch (old_result) {
-
     case DISK_METADATA_OK:
-
         if (old_metadata == NULL)
             return XS_BUILD_ERR_PARAM;
 
         metadata = *old_metadata;
-
         break;
-
     case DISK_METADATA_EMPTY:
     case DISK_METADATA_INVALID:
-
         if (!args->size_specified)
             return XS_BUILD_ERR_SIZE_REQUIRED;
-
         break;
-
     default:
-
         return XS_BUILD_ERR_OLD_STATUS;
     }
-
     //
     // Apply explicitly specified SIZE.
     //
     if (args->size_specified)
         metadata.size = args->size;
-
     //
     // Apply explicitly specified FILENAME.
     //
     if (args->filename_specified) {
-
         size_t length = strlen(args->filename);
-
         if (length > DISK_METADATA_FILENAME_MAX)
             return XS_BUILD_ERR_METADATA;
-
-        memset(metadata.filename, 0,
-               sizeof(metadata.filename));
-
-        memcpy(metadata.filename,
-               args->filename, length);
+        memset(metadata.filename, 0, sizeof(metadata.filename));
+        memcpy(metadata.filename, args->filename, length);
     }
 
     //
     // Validate the resulting metadata.
     //
-    if (disk_metadata_validate(
-            args->drive, &metadata) != DISK_METADATA_OK)
+    if (disk_metadata_validate(args->drive, &metadata) != DISK_METADATA_OK)
         return XS_BUILD_ERR_METADATA;
 
     //
     // Publish only on success.
     //
     *new_metadata = metadata;
-
     return XS_BUILD_OK;
 }
 
@@ -520,21 +456,13 @@ static bool bm_xs_execute(char *text) {
     // Check monitor state before parsing.
     //
     if (raw_release_failed) {
-
-        vuprintf(
-            "ERROR: RAW release failure latched.\r\n"
-            "Flash access and Z80 startup disabled.\r\n");
-
+        vuprintf("ERROR: RAW release failure latched.\r\n"
+                 "Flash access and Z80 startup disabled.\r\n");
         return false;
     }
 
-    if (hex_active ||
-        hex_failed ||
-        recovery_required) {
-
-        vuprintf(
-            "ERROR: HEX transfer incomplete\r\n");
-
+    if (hex_active || hex_failed || recovery_required) {
+        vuprintf("ERROR: HEX transfer incomplete\r\n");
         return false;
     }
 
@@ -542,34 +470,20 @@ static bool bm_xs_execute(char *text) {
     // Parse command arguments.
     //
     xs_args_t args;
-
-    xs_parse_result_t parse_result =
-        bm_xs_parse_args(text, &args);
+    xs_parse_result_t parse_result = bm_xs_parse_args(text, &args);
 
     if (parse_result != XS_PARSE_OK) {
-
         switch (parse_result) {
-
         case XS_PARSE_ERR_ARG_COUNT:
-
-            vuprintf(
-                "Usage: xs drive [SIZE] [FILENAME]\r\n");
+            vuprintf("Usage: xs drive [SIZE] [FILENAME]\r\n");
             break;
-
         case XS_PARSE_ERR_DRIVE:
-
-            vuprintf(
-                "ERROR: Drive must be a or b\r\n");
+            vuprintf("ERROR: Drive must be a or b\r\n");
             break;
-
         case XS_PARSE_ERR_SIZE_FORMAT:
-
-            vuprintf(
-                "ERROR: SIZE must be decimal\r\n");
+            vuprintf("ERROR: SIZE must be decimal\r\n");
             break;
-
         case XS_PARSE_ERR_SIZE_RANGE:
-
             vuprintf(
                 "ERROR: SIZE out of range\r\n"
                 "Drive A: %lu - %lu bytes\r\n"
@@ -579,61 +493,37 @@ static bool bm_xs_execute(char *text) {
                 (unsigned long)DISK_IMAGE_SIZE_UNIT,
                 (unsigned long)bm_max_image_size(1u));
             break;
-
         case XS_PARSE_ERR_SIZE_ALIGNMENT:
-
-            vuprintf(
-                "ERROR: SIZE must be a multiple of %lu\r\n",
-                (unsigned long)DISK_IMAGE_SIZE_UNIT);
+            vuprintf("ERROR: SIZE must be a multiple of %lu\r\n",
+                     (unsigned long)DISK_IMAGE_SIZE_UNIT);
             break;
-
         case XS_PARSE_ERR_FILENAME_LENGTH:
-
-            vuprintf(
-                "ERROR: FILENAME maximum length is %lu\r\n",
-                (unsigned long)DISK_METADATA_FILENAME_MAX);
+            vuprintf("ERROR: FILENAME maximum length is %lu\r\n",
+                     (unsigned long)DISK_METADATA_FILENAME_MAX);
             break;
-
         case XS_PARSE_ERR_FILENAME_CHAR:
-
-            vuprintf(
-                "ERROR: Invalid FILENAME character\r\n");
+            vuprintf("ERROR: Invalid FILENAME character\r\n");
             break;
-
         default:
-
-            vuprintf(
-                "ERROR: xs argument error (%u)\r\n",
-                (unsigned)parse_result);
+            vuprintf("ERROR: xs argument error (%u)\r\n",
+                     (unsigned)parse_result);
             break;
         }
-
         return false;
     }
 
-    const bool display_only =
-        !args.size_specified &&
-        !args.filename_specified;
-
-    const char drive_name =
-        (char)('A' + args.drive);
+    const bool display_only = !args.size_specified && !args.filename_specified;
+    const char drive_name = (char)('A' + args.drive);
 
     //
     // Acquire RAW session.
     //
-    uint32_t acquire_error =
-        raw_acquire(args.drive);
-
+    uint32_t acquire_error = raw_acquire(args.drive);
     if (acquire_error != RAW_ERR_OK) {
-
-        uint32_t acquire_detail =
-            raw_get_detail();
-
-        vuprintf(
-            "ERROR: RAW ACQUIRE=%lu DETAIL=%lu\r\n",
-            (unsigned long)acquire_error,
-            (unsigned long)acquire_detail);
-
+        uint32_t acquire_detail = raw_get_detail();
+        vuprintf("ERROR: RAW ACQUIRE=%lu DETAIL=%lu\r\n",
+                 (unsigned long)acquire_error,
+                 (unsigned long)acquire_detail);
         return false;
     }
 
@@ -646,20 +536,13 @@ static bool bm_xs_execute(char *text) {
     disk_metadata_error_t read_error = {0};
     disk_metadata_error_t write_error = {0};
 
-    xs_build_result_t build_result =
-        XS_BUILD_OK;
-
-    disk_metadata_result_t write_result =
-        DISK_METADATA_OK;
+    xs_build_result_t build_result = XS_BUILD_OK;
+    disk_metadata_result_t write_result = DISK_METADATA_OK;
 
     //
     // Read existing metadata.
     //
-    disk_metadata_result_t old_result =
-        disk_metadata_read(
-            args.drive,
-            &old_metadata,
-            &read_error);
+    disk_metadata_result_t old_result = disk_metadata_read(args.drive, &old_metadata, &read_error);
 
     const bool read_ok =
         old_result == DISK_METADATA_OK ||
@@ -670,32 +553,17 @@ static bool bm_xs_execute(char *text) {
     // Build and write only for update requests.
     //
     if (read_ok && !display_only) {
-
-        build_result =
-            bm_xs_build_metadata(
-                &args,
-                old_result,
-                &old_metadata,
-                &new_metadata);
-
+        build_result = bm_xs_build_metadata(&args, old_result, &old_metadata, &new_metadata);
         if (build_result == XS_BUILD_OK) {
-
-            write_result =
-                disk_metadata_write(
-                    args.drive,
-                    &new_metadata,
-                    &write_error);
+            write_result = disk_metadata_write(args.drive, &new_metadata, &write_error);
         }
     }
 
     //
     // Release RAW session.
     //
-    uint32_t release_error =
-        raw_release();
-
-    uint32_t release_detail =
-        raw_get_detail();
+    uint32_t release_error = raw_release();
+    uint32_t release_detail = raw_get_detail();
 
     if (release_error != RAW_ERR_OK)
         raw_release_failed = true;
@@ -704,111 +572,75 @@ static bool bm_xs_execute(char *text) {
     // Report results after release.
     //
     bool operation_ok = false;
-
     if (!read_ok) {
-
-        vuprintf(
-            "ERROR: Metadata READ=%u"
-            " RAW=%lu DETAIL=%lu\r\n",
-            (unsigned)old_result,
-            (unsigned long)read_error.raw_error,
-            (unsigned long)read_error.raw_detail);
-
+        vuprintf("ERROR: Metadata READ=%u"
+                 " RAW=%lu DETAIL=%lu\r\n",
+                 (unsigned)old_result,
+                 (unsigned long)read_error.raw_error,
+                 (unsigned long)read_error.raw_detail);
     } else {
-
         //
         // Display current / previous metadata.
         //
-        vuprintf(
-            "Drive %c metadata:\r\n",
-            drive_name);
-
+        vuprintf("Drive %c metadata:\r\n", drive_name);
         if (!display_only)
             vuprintf("Before:\r\n");
 
         switch (old_result) {
-
         case DISK_METADATA_OK:
-
-            vuprintf(
-                "Status   : VALID\r\n"
-                "SIZE     : %lu bytes\r\n"
-                "FILENAME : %s\r\n",
-                (unsigned long)old_metadata.size,
-                old_metadata.filename[0] != '\0'
-                    ? old_metadata.filename
-                    : "(none)");
+            vuprintf("Status   : VALID\r\n"
+                     "SIZE     : %lu bytes\r\n"
+                     "FILENAME : %s\r\n",
+                     (unsigned long)old_metadata.size,
+                     old_metadata.filename[0] != '\0' ? old_metadata.filename : "(none)");
             break;
 
         case DISK_METADATA_EMPTY:
-
-            vuprintf(
-                "Status   : EMPTY\r\n");
+            vuprintf("Status   : EMPTY\r\n");
             break;
 
         case DISK_METADATA_INVALID:
-
-            vuprintf(
-                "Status   : INVALID\r\n");
+            vuprintf("Status   : INVALID\r\n");
             break;
 
         default:
-
             break;
         }
 
         if (display_only) {
-
             operation_ok = true;
 
         } else if (build_result != XS_BUILD_OK) {
-
-            if (build_result ==
-                XS_BUILD_ERR_SIZE_REQUIRED) {
-
-                vuprintf(
-                    "ERROR: SIZE required"
-                    " for EMPTY or INVALID metadata\r\n");
-
+            if (build_result == XS_BUILD_ERR_SIZE_REQUIRED) {
+                vuprintf("ERROR: SIZE required"
+                         " for EMPTY or INVALID metadata\r\n");
             } else {
-
-                vuprintf(
-                    "ERROR: Metadata build=%u\r\n",
-                    (unsigned)build_result);
+                vuprintf("ERROR: Metadata build=%u\r\n",
+                         (unsigned)build_result);
             }
-
         } else if (write_result != DISK_METADATA_OK) {
-
-            vuprintf(
-                "ERROR: Metadata WRITE=%u"
-                " RAW=%lu DETAIL=%lu\r\n",
-                (unsigned)write_result,
-                (unsigned long)write_error.raw_error,
-                (unsigned long)write_error.raw_detail);
-
-            if (write_result ==
-                DISK_METADATA_ERR_WRITE) {
-
-                vuprintf(
-                    "WARNING: Last 4 KiB block"
-                    " integrity not guaranteed.\r\n");
+            vuprintf("ERROR: Metadata WRITE=%u"
+                     " RAW=%lu DETAIL=%lu\r\n",
+                     (unsigned)write_result,
+                     (unsigned long)write_error.raw_error,
+                     (unsigned long)write_error.raw_detail);
+            if (write_result == DISK_METADATA_ERR_WRITE) {
+                vuprintf("WARNING: Last 4 KiB block"
+                         " integrity not guaranteed.\r\n");
             }
-
         } else {
-
             //
             // Metadata update succeeded.
             //
-            vuprintf(
-                "After:\r\n"
-                "Status   : VALID\r\n"
-                "SIZE     : %lu bytes\r\n"
-                "FILENAME : %s\r\n"
-                "Metadata update: OK\r\n",
-                (unsigned long)new_metadata.size,
-                new_metadata.filename[0] != '\0'
-                    ? new_metadata.filename
-                    : "(none)");
+            vuprintf("After:\r\n"
+                     "Status   : VALID\r\n"
+                     "SIZE     : %lu bytes\r\n"
+                     "FILENAME : %s\r\n"
+                     "Metadata update: OK\r\n",
+                     (unsigned long)new_metadata.size,
+                     new_metadata.filename[0] != '\0'
+                         ? new_metadata.filename
+                         : "(none)");
 
             operation_ok = true;
         }
@@ -819,7 +651,6 @@ static bool bm_xs_execute(char *text) {
     // of the metadata operation result.
     //
     if (release_error != RAW_ERR_OK) {
-
         vuprintf(
             "ERROR: RAW RELEASE=%lu DETAIL=%lu\r\n"
             "WARNING: RAW ownership release"
